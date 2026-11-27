@@ -15,8 +15,10 @@ axum = { version = "0.8.9", default-features = false, features = [
   "query",
   "tokio",
 ] }
+bytes = "1.12.2"
 crabby-config = { path = "crates/config" }
-serde = { version = "1.0.229", features = ["derive"] }
+httpdate = "1.0.3"
+serde = { version = "1.0.228", features = ["derive"] }
 tokio = { version = "1.54.1", features = [
   "macros",
   "net",
@@ -31,6 +33,19 @@ toml = { version = "1.2.3", default-features = false, features = [
   "std",
 ] }
 url = "2.5.8"
+wreq = { version = "0.16.4", features = [
+  "brotli",
+  "deflate",
+  "gzip",
+  "json",
+  "query",
+  "stream",
+  "zstd",
+] }
+wreq-util = { version = "0.2.1", default-features = false, features = [
+  "emulation",
+  "emulation-compression",
+] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

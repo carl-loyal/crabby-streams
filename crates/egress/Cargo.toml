@@ -1,0 +1,25 @@
+[package]
+name = "crabby-egress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+crabby-config.workspace = true
+httpdate.workspace = true
+tokio.workspace = true
+url.workspace = true
+wreq.workspace = true
+wreq-util.workspace = true
+
+[build-dependencies]
+crabby-config.workspace = true
+
+[dev-dependencies]
+crabby-config = { workspace = true, features = ["test-secrets"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+
+[lints]
+workspace = true
