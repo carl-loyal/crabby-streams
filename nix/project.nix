@@ -13,6 +13,13 @@ let
       nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
     });
 
+  trash = withJobserver (pkgs.callPackage ./trash.nix { });
+
+  trashEnvironment = {
+    CRABBY_TRASH_GUIDES = "${trash}/docs/json";
+    CRABBY_TRASH_REVISION = trash.rev;
+  };
+
   pname = "crabby-streams";
   version = "0.1.0";
 
@@ -37,7 +44,7 @@ let
       )
     );
 
-  crateArgs = {
+  crateArgs = trashEnvironment // {
     inherit src pname version;
 
     strictDeps = true;
@@ -94,6 +101,34 @@ let
       }
       ''
         grep -q 'invalid build setting' $failure/testBuildFailure.log
+        touch $out
+      '';
+
+  refusedTrash =
+    name: edit: message:
+    let
+      guides = pkgs.runCommand "crabby-streams-trash-${name}" { nativeBuildInputs = [ jobserver ]; } ''
+        cp -r ${trash}/docs/json $out
+        chmod -R u+w $out
+        ${edit}
+      '';
+      attempt = craneLib.cargoBuild (
+        crateArgs
+        // {
+          inherit cargoArtifacts;
+          CRABBY_TRASH_GUIDES = guides;
+          cargoExtraArgs = "--locked --package crabby-trash";
+          doCheck = false;
+        }
+      );
+    in
+    pkgs.runCommand "crabby-streams-refuses-trash-${name}"
+      {
+        nativeBuildInputs = [ jobserver ];
+        failure = pkgs.testers.testBuildFailure attempt;
+      }
+      ''
+        grep -q '${message}' $failure/testBuildFailure.log
         touch $out
       '';
 
@@ -183,6 +218,15 @@ in
       ];
     };
 
+    trash-refuse-unknown-condition =
+      refusedTrash "unknown-condition"
+        "sed -i 's/ResolutionSpecification/YearSpecification/' $out/radarr/cf/x265-hd.json"
+        "unknown condition type YearSpecification";
+
+    trash-refuse-bad-expression =
+      refusedTrash "bad-expression" "sed -i 's/HEVC(/HEVC((/' $out/sonarr/cf/x265-hd.json"
+        "the regular expression does not compile";
+
     lint =
       pkgs.runCommand "crabby-streams-lint"
         {
@@ -222,10 +266,13 @@ in
         '';
   };
 
-  devShell = craneLib.devShell {
-    packages = crateArgs.nativeBuildInputs ++ [
-      pkgs.cargo-deny
-      pkgs.taplo
-    ];
-  };
+  devShell = craneLib.devShell (
+    trashEnvironment
+    // {
+      packages = crateArgs.nativeBuildInputs ++ [
+        pkgs.cargo-deny
+        pkgs.taplo
+      ];
+    }
+  );
 }

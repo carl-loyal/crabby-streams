@@ -290,6 +290,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabby-trash"
+version = "0.1.0"
+dependencies = [
+ "crabby-parse",
+ "crabby-regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

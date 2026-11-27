@@ -17,6 +17,7 @@ axum = { version = "0.8.9", default-features = false, features = [
 ] }
 bytes = "1.12.2"
 crabby-config = { path = "crates/config" }
+crabby-parse = { path = "crates/parse" }
 crabby-regex = { path = "crates/regex" }
 httpdate = "1.0.3"
 serde = { version = "1.0.228", features = ["derive"] }
