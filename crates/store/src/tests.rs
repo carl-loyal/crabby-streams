@@ -534,3 +534,292 @@ async fn a_full_pending_map_commits_at_once() {
     wait_for_commits(&store, before + 1).await;
     assert_eq!(store.statistics().pending, 0);
 }
+
+fn position(state: Option<WatchState>) -> Option<i64> {
+    state.map(|state| state.position_ticks)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn watch_states_see_their_own_writes_during_flushes() {
+    let directory = TestDirectory::new();
+    let store = Arc::new(open(&directory));
+    let alice = user(&store, "alice").await;
+    for index in 0..200 {
+        store
+            .set_watch_state(alice.id, &format!("filler-{index}"), WatchState::default())
+            .expect("deferred");
+    }
+    store.flush().await.expect("flushed");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flusher = {
+        let store = Arc::clone(&store);
+        let stop = Arc::clone(&stop);
+        tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                store.flush().await.expect("flushed");
+            }
+        })
+    };
+    for round in 1..=500 {
+        let state = WatchState {
+            position_ticks: round,
+            ..WatchState::default()
+        };
+        store
+            .set_watch_state(alice.id, "movie-1", state)
+            .expect("deferred");
+        let states = store.watch_states(alice.id).expect("states");
+        let found = states
+            .iter()
+            .find(|(item, _)| item == "movie-1")
+            .map(|(_, state)| *state);
+        assert_eq!(position(found), Some(round));
+    }
+    stop.store(true, Ordering::Relaxed);
+    flusher.await.expect("the flusher");
+}
+
+#[tokio::test]
+async fn watch_states_list_the_last_played_first() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let alice = user(&store, "alice").await;
+    for (item, last_played) in [("b", Some(NOW)), ("a", None), ("c", Some(NOW + 5))] {
+        let state = WatchState {
+            last_played,
+            ..WatchState::default()
+        };
+        store
+            .set_watch_state(alice.id, item, state)
+            .expect("deferred");
+    }
+    store.flush().await.expect("flushed");
+    let items: Vec<String> = store
+        .watch_states(alice.id)
+        .expect("states")
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect();
+    assert_eq!(items, ["c", "b", "a"]);
+}
+
+#[tokio::test]
+async fn a_deferred_last_seen_is_visible_before_the_flush() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let alice = user(&store, "alice").await;
+    for (device_id, token) in [("tv", 1), ("phone", 2)] {
+        let device = NewDevice {
+            user: alice.id,
+            device_id,
+            name: "Device",
+            client: "Client",
+            version: "1",
+            token_hash: hash(token),
+        };
+        store.put_device(device, NOW).await.expect("stored");
+    }
+    store.touch_device(&hash(2), NOW + 100).expect("touched");
+    assert_eq!(
+        store
+            .device_by_token(&hash(2))
+            .expect("read")
+            .expect("a device")
+            .last_seen,
+        NOW + 100
+    );
+    let devices = store.devices(alice.id).expect("devices");
+    assert_eq!(devices[0].device_id, "phone");
+    assert_eq!(devices[0].last_seen, NOW + 100);
+}
+
+#[tokio::test]
+async fn a_closed_store_keeps_no_refused_value() {
+    let directory = TestDirectory::new();
+    let mut store = open(&directory);
+    let alice = user(&store, "alice").await;
+    store.shut_down();
+    let state = WatchState {
+        position_ticks: 7,
+        ..WatchState::default()
+    };
+    assert!(matches!(
+        store.set_watch_state(alice.id, "movie-1", state),
+        Err(Error::Closed)
+    ));
+    assert_eq!(store.watch_state(alice.id, "movie-1").expect("read"), None);
+}
+
+#[tokio::test]
+async fn a_flush_reports_dropped_writes() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    store
+        .set_watch_state(UserId(9_999), "ghost", WatchState::default())
+        .expect("deferred");
+    assert!(matches!(
+        store.flush().await,
+        Err(Error::Dropped { count: 1 })
+    ));
+    store.flush().await.expect("nothing is left");
+}
+
+#[tokio::test]
+async fn updates_of_missing_records_report_not_found() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let alice = user(&store, "alice").await;
+    let token = Secret::from("refresh-token".to_owned());
+    assert!(matches!(
+        store.set_refresh_token(UserId(77), Some(&token), NOW).await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        store.revoke_device(alice.id, "missing").await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        store.delete_user(UserId(77)).await,
+        Err(Error::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn replacing_a_device_keeps_its_creation_time() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let alice = user(&store, "alice").await;
+    let device = |token| NewDevice {
+        user: alice.id,
+        device_id: "tv",
+        name: "TV",
+        client: "Client",
+        version: "1",
+        token_hash: hash(token),
+    };
+    store.put_device(device(1), NOW).await.expect("stored");
+    store
+        .put_device(device(2), NOW + 500)
+        .await
+        .expect("replaced");
+    let found = store
+        .device_by_token(&hash(2))
+        .expect("read")
+        .expect("a device");
+    assert_eq!((found.created_at, found.last_seen), (NOW, NOW + 500));
+}
+
+#[test]
+fn a_negative_schema_version_is_invalid_and_the_file_is_not_changed() {
+    let directory = TestDirectory::new();
+    let connection = Connection::open(directory.database()).expect("a connection");
+    connection
+        .pragma_update(None, "user_version", -1)
+        .expect("the version changes");
+    drop(connection);
+    let result = Store::open(&directory.database(), &Secret::from(TEST_SECRET.to_owned()));
+    assert!(matches!(result, Err(Error::InvalidSchema { found: -1 })));
+    let connection = Connection::open(directory.database()).expect("a connection");
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("a journal mode");
+    assert_eq!(mode, "delete");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_durable_writes_share_a_commit() {
+    const WRITES: usize = 50;
+    const MAX_COMMITS: u64 = 3;
+    let directory = TestDirectory::new();
+    let store = Arc::new(open(&directory));
+    let alice = user(&store, "alice").await;
+    let before = store.statistics().commits;
+    let blocker = Connection::open(directory.database()).expect("a connection");
+    blocker
+        .execute_batch("BEGIN EXCLUSIVE")
+        .expect("the write lock");
+    let tasks: Vec<_> = (0..WRITES)
+        .map(|index| {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move {
+                store
+                    .set_favourite(alice.id, &format!("item-{index}"), true, NOW)
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    blocker
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    for task in tasks {
+        task.await.expect("a task").expect("stored");
+    }
+    let commits = store.statistics().commits - before;
+    assert!(commits <= MAX_COMMITS, "{commits} commits");
+    assert_eq!(
+        store.favourites(alice.id).expect("favourites").len(),
+        WRITES
+    );
+}
+
+#[tokio::test]
+async fn a_large_backlog_is_refused() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let data: Arc<[u8]> = vec![0; writer::MAX_PENDING_BYTES + 1].into();
+    assert!(matches!(
+        store.put_probe("big", data, NOW),
+        Err(Error::Backlog)
+    ));
+    assert!(store.probe("big").expect("read").is_none());
+}
+
+#[tokio::test]
+async fn deleting_a_user_removes_the_user_data() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let alice = user(&store, "alice").await;
+    let device = NewDevice {
+        user: alice.id,
+        device_id: "tv",
+        name: "TV",
+        client: "Client",
+        version: "1",
+        token_hash: hash(1),
+    };
+    store.put_device(device, NOW).await.expect("stored");
+    store
+        .set_favourite(alice.id, "movie-1", true, NOW)
+        .await
+        .expect("stored");
+    store
+        .set_watch_state(alice.id, "movie-1", WatchState::default())
+        .expect("deferred");
+    store.flush().await.expect("flushed");
+    store.delete_user(alice.id).await.expect("deleted");
+    assert!(store.user(alice.id).expect("read").is_none());
+    assert!(store.device_by_token(&hash(1)).expect("read").is_none());
+    assert!(store.favourites(alice.id).expect("read").is_empty());
+    assert!(store.watch_states(alice.id).expect("read").is_empty());
+}
+
+#[tokio::test]
+async fn old_cache_entries_are_pruned() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    store
+        .put_probe("old", Arc::from(&b"old"[..]), NOW)
+        .expect("deferred");
+    store
+        .put_probe("new", Arc::from(&b"new"[..]), NOW + 10)
+        .expect("deferred");
+    store
+        .put_segments("old", Arc::from(&b"old"[..]), NOW)
+        .expect("deferred");
+    store.flush().await.expect("flushed");
+    store.prune_cache(NOW + 5).await.expect("pruned");
+    assert!(store.probe("old").expect("read").is_none());
+    assert!(store.probe("new").expect("read").is_some());
+    assert!(store.segments("old").expect("read").is_none());
+}

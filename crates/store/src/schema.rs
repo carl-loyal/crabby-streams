@@ -63,20 +63,18 @@ pub(crate) const MIGRATIONS: &[&str] = &["
 
 pub(crate) fn version(connection: &Connection) -> Result<usize, Error> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    usize::try_from(version).map_err(|_| Error::NewerSchema {
-        found: version,
-        known: MIGRATIONS.len(),
-    })
+    let current = usize::try_from(version).map_err(|_| Error::InvalidSchema { found: version })?;
+    if current > MIGRATIONS.len() {
+        return Err(Error::NewerSchema {
+            found: version,
+            known: MIGRATIONS.len(),
+        });
+    }
+    Ok(current)
 }
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), Error> {
     let current = version(connection)?;
-    if current > MIGRATIONS.len() {
-        return Err(Error::NewerSchema {
-            found: i64::try_from(current).unwrap_or(i64::MAX),
-            known: MIGRATIONS.len(),
-        });
-    }
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(current) {
         let transaction = connection.transaction()?;
         transaction.execute_batch(migration)?;

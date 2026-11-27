@@ -43,7 +43,7 @@ each secret as a file with one of these names:
 - ``indexer-<name>`` for each indexer that needs an API key
 
 The ``storage-key`` encrypts the refresh tokens in the database. It must have
-32 characters or more. Make a random key one time and keep it. If you change
+32 bytes or more. Make a random key one time and keep it. If you change
 the key, the users must log in again:
 
 .. code-block:: console

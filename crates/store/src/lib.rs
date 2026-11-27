@@ -2,6 +2,7 @@ mod key;
 mod schema;
 mod writer;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -81,10 +82,15 @@ pub struct WriteStatistics {
 pub enum Error {
     Database(rusqlite::Error),
     NewerSchema { found: i64, known: usize },
+    InvalidSchema { found: i64 },
     WeakKey { minimum: usize },
     Crypto,
     Closed,
     Mismatch,
+    NotFound,
+    Backlog,
+    Dropped { count: u64 },
+    Unavailable { reason: String },
     Thread(std::io::Error),
 }
 
@@ -96,6 +102,12 @@ impl fmt::Display for Error {
                 formatter,
                 "the database has schema version {found}, this program knows only {known}"
             ),
+            Self::InvalidSchema { found } => {
+                write!(
+                    formatter,
+                    "the database has the invalid schema version {found}"
+                )
+            }
             Self::WeakKey { minimum } => {
                 write!(
                     formatter,
@@ -105,6 +117,14 @@ impl fmt::Display for Error {
             Self::Crypto => formatter.write_str("the stored data cannot be encrypted or decrypted"),
             Self::Closed => formatter.write_str("the store is closed"),
             Self::Mismatch => formatter.write_str("a pending write has the wrong kind"),
+            Self::NotFound => formatter.write_str("the record does not exist"),
+            Self::Backlog => formatter.write_str("too many writes wait for the database"),
+            Self::Dropped { count } => {
+                write!(formatter, "the database refused {count} deferred writes")
+            }
+            Self::Unavailable { reason } => {
+                write!(formatter, "the database is not available: {reason}")
+            }
             Self::Thread(error) => write!(formatter, "cannot start the writer thread: {error}"),
         }
     }
@@ -130,7 +150,6 @@ pub struct Store {
 fn configure(connection: &Connection) -> Result<(), Error> {
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(())
 }
 
@@ -149,7 +168,12 @@ fn read_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     })
 }
 
-fn read_device(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
+fn read_device(
+    row: &rusqlite::Row<'_>,
+    seen: &HashMap<TokenHash, i64>,
+) -> rusqlite::Result<Device> {
+    let token_hash: TokenHash = row.get(7)?;
+    let stored: i64 = row.get(6)?;
     Ok(Device {
         user: UserId(row.get(0)?),
         device_id: row.get(1)?,
@@ -157,7 +181,9 @@ fn read_device(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
         client: row.get(3)?,
         version: row.get(4)?,
         created_at: row.get(5)?,
-        last_seen: row.get(6)?,
+        last_seen: seen
+            .get(&token_hash)
+            .map_or(stored, |pending| stored.max(*pending)),
     })
 }
 
@@ -171,7 +197,8 @@ fn read_watch_state(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<W
 }
 
 const USER_COLUMNS: &str = "id, subject, name, preferences, created_at, refreshed_at";
-const DEVICE_COLUMNS: &str = "user_id, device_id, name, client, version, created_at, last_seen";
+const DEVICE_COLUMNS: &str =
+    "user_id, device_id, name, client, version, created_at, last_seen, token_hash";
 
 impl Store {
     pub fn open(path: &Path, secret: &Secret) -> Result<Self, Error> {
@@ -186,7 +213,9 @@ impl Store {
         let key = StorageKey::derive(secret.expose())?;
         let mut connection = Connection::open(path)?;
         configure(&connection)?;
+        schema::version(&connection)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
         schema::migrate(&mut connection)?;
 
         let reader = Connection::open_with_flags(
@@ -241,8 +270,13 @@ impl Store {
     }
 
     fn defer(&self, key: PendingKey, value: Deferred) -> Result<(), Error> {
-        self.pending.insert(key, value);
-        self.send(Message::Nudge)
+        let sender = self.sender.as_ref().ok_or(Error::Closed)?;
+        let inserted = self.pending.insert(key.clone(), value)?;
+        if inserted.nudge && sender.send(Message::Nudge).is_err() {
+            self.pending.settle(&[(key, inserted.generation)]);
+            return Err(Error::Closed);
+        }
+        Ok(())
     }
 
     pub async fn flush(&self) -> Result<(), Error> {
@@ -273,7 +307,11 @@ impl Store {
             now,
         })
         .await?;
-        self.user_by_subject(subject)?.ok_or(Error::Mismatch)
+        self.user_by_subject(subject)?.ok_or(Error::NotFound)
+    }
+
+    pub async fn delete_user(&self, user: UserId) -> Result<(), Error> {
+        self.durable(Durable::DeleteUser { user }).await
     }
 
     pub fn user_by_subject(&self, subject: &str) -> Result<Option<User>, Error> {
@@ -353,23 +391,33 @@ impl Store {
     }
 
     pub fn device_by_token(&self, token_hash: &TokenHash) -> Result<Option<Device>, Error> {
+        let seen = self.pending.seen();
         Ok(self
             .reader()
             .prepare_cached(&format!(
                 "SELECT {DEVICE_COLUMNS} FROM devices WHERE token_hash = ?1"
             ))?
-            .query_row(params![&token_hash[..]], read_device)
+            .query_row(params![&token_hash[..]], |row| read_device(row, &seen))
             .optional()?)
     }
 
     pub fn devices(&self, user: UserId) -> Result<Vec<Device>, Error> {
-        let reader = self.reader();
-        let mut statement = reader.prepare_cached(&format!(
-            "SELECT {DEVICE_COLUMNS} FROM devices WHERE user_id = ?1 ORDER BY last_seen DESC, device_id"
-        ))?;
-        let devices = statement
-            .query_map(params![user.0], read_device)?
-            .collect::<Result<_, _>>()?;
+        let seen = self.pending.seen();
+        let mut devices: Vec<Device> = {
+            let reader = self.reader();
+            let mut statement = reader.prepare_cached(&format!(
+                "SELECT {DEVICE_COLUMNS} FROM devices WHERE user_id = ?1"
+            ))?;
+            statement
+                .query_map(params![user.0], |row| read_device(row, &seen))?
+                .collect::<Result<_, _>>()?
+        };
+        devices.sort_by(|left, right| {
+            right
+                .last_seen
+                .cmp(&left.last_seen)
+                .then_with(|| left.device_id.cmp(&right.device_id))
+        });
         Ok(devices)
     }
 
@@ -418,7 +466,8 @@ impl Store {
     }
 
     pub fn watch_states(&self, user: UserId) -> Result<Vec<(String, WatchState)>, Error> {
-        let mut states: std::collections::BTreeMap<String, WatchState> = {
+        let pending = self.pending.watch_states(user);
+        let mut states: HashMap<String, WatchState> = {
             let reader = self.reader();
             let mut statement = reader.prepare_cached(
                 "SELECT item, position_ticks, played, play_count, last_played FROM watch_state
@@ -430,8 +479,15 @@ impl Store {
                 })?
                 .collect::<Result<_, _>>()?
         };
-        states.extend(self.pending.watch_states(user));
-        Ok(states.into_iter().collect())
+        states.extend(pending);
+        let mut states: Vec<(String, WatchState)> = states.into_iter().collect();
+        states.sort_by(|(left_item, left), (right_item, right)| {
+            right
+                .last_played
+                .cmp(&left.last_played)
+                .then_with(|| left_item.cmp(right_item))
+        });
+        Ok(states)
     }
 
     pub async fn set_favourite(
@@ -496,6 +552,10 @@ impl Store {
 
     pub async fn prune_failures(&self, now: i64) -> Result<(), Error> {
         self.durable(Durable::PruneFailures { now }).await
+    }
+
+    pub async fn prune_cache(&self, before: i64) -> Result<(), Error> {
+        self.durable(Durable::PruneCache { before }).await
     }
 
     pub fn put_probe(&self, key: &str, data: Arc<[u8]>, now: i64) -> Result<(), Error> {

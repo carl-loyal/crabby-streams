@@ -20,11 +20,6 @@ impl Secret {
     pub fn expose(&self) -> &str {
         &self.0
     }
-
-    #[cfg(any(test, feature = "test-secrets"))]
-    pub fn for_tests(value: &str) -> Self {
-        Self(value.to_owned())
-    }
 }
 
 impl fmt::Debug for Secret {

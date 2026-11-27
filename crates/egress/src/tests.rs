@@ -63,7 +63,7 @@ fn ok_response() -> String {
 fn plain_http_client(address: SocketAddr, placement: Placement) -> Credentialed {
     Credentialed::for_plain_http_tests(
         &[&format!("http://{address}/")],
-        Secret::for_tests(SECRET),
+        Secret::from(SECRET.to_owned()),
         placement,
     )
     .expect("make the client")
@@ -77,7 +77,7 @@ fn indexer_client(url: &'static str) -> Credentialed {
     };
     Credentialed::indexer(IndexerKey {
         indexer,
-        key: Secret::for_tests(SECRET),
+        key: Secret::from(SECRET.to_owned()),
     })
     .expect("make the client")
 }
@@ -94,7 +94,7 @@ fn the_profile_is_the_newest_chrome_profile_of_wreq_util() {
 
 #[test]
 fn torbox_credentials_refuse_other_hosts() {
-    let client = Credentialed::torbox(Secret::for_tests(SECRET)).expect("make the client");
+    let client = Credentialed::torbox(Secret::from(SECRET.to_owned())).expect("make the client");
     for host in torbox::CREDENTIAL_HOSTS {
         assert!(
             client
@@ -153,7 +153,7 @@ fn an_indexer_key_goes_only_to_its_indexer() {
 
 #[test]
 fn a_request_cannot_set_identifying_headers() {
-    let client = Credentialed::torbox(Secret::for_tests(SECRET)).expect("make the client");
+    let client = Credentialed::torbox(Secret::from(SECRET.to_owned())).expect("make the client");
     for name in [USER_AGENT, AUTHORIZATION] {
         let request = client
             .get("https://api.torbox.app/v1/api/user/me")
@@ -190,7 +190,7 @@ fn the_anonymous_client_accepts_only_public_https_names() {
 
 #[test]
 fn the_debug_output_hides_the_secret() {
-    let client = Credentialed::torbox(Secret::for_tests(SECRET)).expect("make the client");
+    let client = Credentialed::torbox(Secret::from(SECRET.to_owned())).expect("make the client");
     assert!(!format!("{client:?}").contains(SECRET));
     let request = client
         .get("https://api.torbox.app/v1/api/user/me")
@@ -205,7 +205,7 @@ async fn a_refused_request_makes_no_connection() {
     let (other, other_address) = listen(OTHER_ADDRESS).await;
     let client = Credentialed::for_plain_http_tests(
         &["http://127.0.0.1:1/"],
-        Secret::for_tests(SECRET),
+        Secret::from(SECRET.to_owned()),
         Placement::Bearer,
     )
     .expect("make the client");

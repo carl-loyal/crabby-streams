@@ -19,15 +19,22 @@ pub(crate) fn hkdf_sha256(
     secret: &[u8],
     info: &[u8],
 ) -> Result<[u8; KEY_BYTES], Error> {
-    let pseudo_random_key = hmac_sha256(salt, secret).map_err(|_| Error::Crypto)?;
+    let mut pseudo_random_key = hmac_sha256(salt, secret).map_err(|_| Error::Crypto)?;
     let mut block = Vec::with_capacity(info.len() + 1);
     block.extend_from_slice(info);
     block.push(FIRST_BLOCK);
-    hmac_sha256(&pseudo_random_key, &block).map_err(|_| Error::Crypto)
+    let key = hmac_sha256(&pseudo_random_key, &block).map_err(|_| Error::Crypto);
+    clear(&mut pseudo_random_key);
+    key
+}
+
+fn clear(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
 }
 
 pub struct StorageKey {
-    bytes: [u8; KEY_BYTES],
+    context: AeadCtx,
 }
 
 impl StorageKey {
@@ -37,14 +44,11 @@ impl StorageKey {
                 minimum: MINIMUM_SECRET_BYTES,
             });
         }
-        Ok(Self {
-            bytes: hkdf_sha256(KEY_SALT, secret.as_bytes(), KEY_INFO)?,
-        })
-    }
-
-    fn context(&self) -> Result<AeadCtx, Error> {
-        AeadCtx::new_default_tag(&Algorithm::xchacha20_poly1305(), &self.bytes)
-            .map_err(|_| Error::Crypto)
+        let mut bytes = hkdf_sha256(KEY_SALT, secret.as_bytes(), KEY_INFO)?;
+        let context = AeadCtx::new_default_tag(&Algorithm::xchacha20_poly1305(), &bytes)
+            .map_err(|_| Error::Crypto);
+        clear(&mut bytes);
+        Ok(Self { context: context? })
     }
 
     fn associated_data(purpose: &[u8]) -> Vec<u8> {
@@ -63,7 +67,7 @@ impl StorageKey {
         let (body, tag) = rest.split_at_mut(plaintext.len());
         body.copy_from_slice(plaintext);
         let written = self
-            .context()?
+            .context
             .seal_in_place(nonce, body, tag, &Self::associated_data(purpose))
             .map_err(|_| Error::Crypto)?
             .len();
@@ -80,7 +84,7 @@ impl StorageKey {
         let (header, rest) = sealed.split_at(HEADER_BYTES);
         let (body, tag) = rest.split_at(rest.len() - TAG_BYTES);
         let mut plaintext = body.to_vec();
-        self.context()?
+        self.context
             .open_in_place(
                 &header[1..],
                 &mut plaintext,
@@ -89,12 +93,5 @@ impl StorageKey {
             )
             .map_err(|_| Error::Crypto)?;
         Ok(plaintext)
-    }
-}
-
-impl Drop for StorageKey {
-    fn drop(&mut self) {
-        self.bytes.fill(0);
-        std::hint::black_box(&self.bytes);
     }
 }

@@ -1,16 +1,18 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, ErrorCode, Transaction, params};
 use tokio::sync::oneshot;
 
 use crate::{Error, TokenHash, UserId, WatchState};
 
 pub(crate) const FLUSH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_PENDING: usize = 1024;
+pub(crate) const MAX_PENDING_ENTRIES: usize = 8 * MAX_PENDING;
+pub(crate) const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BATCH: usize = 256;
 
 pub(crate) enum Durable {
@@ -19,6 +21,9 @@ pub(crate) enum Durable {
         name: String,
         preferences: String,
         now: i64,
+    },
+    DeleteUser {
+        user: UserId,
     },
     SetRefreshToken {
         user: UserId,
@@ -55,6 +60,9 @@ pub(crate) enum Durable {
     PruneFailures {
         now: i64,
     },
+    PruneCache {
+        before: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -73,32 +81,73 @@ pub(crate) enum Deferred {
     Seen(i64),
 }
 
+impl Deferred {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Probe(data, _) | Self::Segments(data, _) => data.len(),
+            Self::Watch(_) | Self::Seen(_) => 0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Entries {
+    map: HashMap<PendingKey, (u64, Deferred)>,
+    bytes: usize,
+    generation: u64,
+}
+
+impl Entries {
+    fn remove(&mut self, key: &PendingKey) {
+        if let Some((_, old)) = self.map.remove(key) {
+            self.bytes -= old.bytes();
+        }
+    }
+}
+
+pub(crate) struct Inserted {
+    pub(crate) generation: u64,
+    pub(crate) nudge: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Pending {
-    entries: Mutex<HashMap<PendingKey, (u64, Deferred)>>,
-    generation: AtomicU64,
+    entries: Mutex<Entries>,
+    nudged: AtomicBool,
 }
 
 impl Pending {
-    fn lock(&self) -> MutexGuard<'_, HashMap<PendingKey, (u64, Deferred)>> {
+    fn lock(&self) -> MutexGuard<'_, Entries> {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(crate) fn insert(&self, key: PendingKey, value: Deferred) -> usize {
-        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn insert(&self, key: PendingKey, value: Deferred) -> Result<Inserted, Error> {
         let mut entries = self.lock();
-        entries.insert(key, (generation, value));
-        entries.len()
+        let replaced = entries.map.get(&key).map_or(0, |(_, old)| old.bytes());
+        let bytes = entries.bytes - replaced + value.bytes();
+        let grows = !entries.map.contains_key(&key);
+        if (grows && entries.map.len() >= MAX_PENDING_ENTRIES) || bytes > MAX_PENDING_BYTES {
+            return Err(Error::Backlog);
+        }
+        entries.generation += 1;
+        let generation = entries.generation;
+        entries.bytes = bytes;
+        entries.map.insert(key, (generation, value));
+        Ok(Inserted {
+            generation,
+            nudge: !self.nudged.swap(true, Ordering::AcqRel),
+        })
     }
 
     pub(crate) fn get(&self, key: &PendingKey) -> Option<Deferred> {
-        self.lock().get(key).map(|(_, value)| value.clone())
+        self.lock().map.get(key).map(|(_, value)| value.clone())
     }
 
     pub(crate) fn watch_states(&self, user: UserId) -> Vec<(String, WatchState)> {
         self.lock()
+            .map
             .iter()
             .filter_map(|(key, (_, value))| match (key, value) {
                 (PendingKey::Watch(owner, item), Deferred::Watch(state)) if *owner == user => {
@@ -109,17 +158,30 @@ impl Pending {
             .collect()
     }
 
+    pub(crate) fn seen(&self) -> HashMap<TokenHash, i64> {
+        self.lock()
+            .map
+            .iter()
+            .filter_map(|(key, (_, value))| match (key, value) {
+                (PendingKey::Seen(token_hash), Deferred::Seen(now)) => Some((*token_hash, *now)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn snapshot(&self) -> Vec<(PendingKey, u64, Deferred)> {
         self.lock()
+            .map
             .iter()
             .map(|(key, (generation, value))| (key.clone(), *generation, value.clone()))
             .collect()
     }
 
-    fn settle(&self, written: &[(PendingKey, u64)]) {
+    pub(crate) fn settle(&self, written: &[(PendingKey, u64)]) {
         let mut entries = self.lock();
         for (key, generation) in written {
             if entries
+                .map
                 .get(key)
                 .is_some_and(|(current, _)| current == generation)
             {
@@ -128,8 +190,12 @@ impl Pending {
         }
     }
 
+    fn clear_nudge(&self) {
+        self.nudged.store(false, Ordering::Release);
+    }
+
     pub(crate) fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().map.len()
     }
 }
 
@@ -155,6 +221,36 @@ pub(crate) struct Writer {
     pub(crate) flush_interval: Duration,
 }
 
+fn transient(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Database(rusqlite::Error::SqliteFailure(failure, _))
+            if matches!(
+                failure.code,
+                ErrorCode::DatabaseBusy
+                    | ErrorCode::DatabaseLocked
+                    | ErrorCode::SystemIoFailure
+                    | ErrorCode::DiskFull
+                    | ErrorCode::OutOfMemory
+                    | ErrorCode::CannotOpen
+            )
+    )
+}
+
+fn copy(outcome: &Result<(), Error>) -> Result<(), Error> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(Error::Dropped { count }) => Err(Error::Dropped { count: *count }),
+        Err(error) => Err(unavailable(error)),
+    }
+}
+
+fn unavailable(error: &Error) -> Error {
+    Error::Unavailable {
+        reason: error.to_string(),
+    }
+}
+
 impl Writer {
     pub(crate) fn run(mut self) {
         let mut deadline: Option<Instant> = None;
@@ -170,9 +266,10 @@ impl Writer {
             };
             match received {
                 Ok(Message::Nudge) => {
+                    self.pending.clear_nudge();
                     if self.pending.len() >= MAX_PENDING {
-                        self.commit(Vec::new());
-                        deadline = None;
+                        let _ = self.commit(Vec::new());
+                        deadline = self.next_deadline();
                     } else if deadline.is_none() {
                         deadline = Some(Instant::now() + self.flush_interval);
                     }
@@ -184,46 +281,55 @@ impl Writer {
                         match self.receiver.try_recv() {
                             Ok(Message::Durable(write, reply)) => batch.push((write, reply)),
                             Ok(Message::Flush(reply)) => flushes.push(reply),
-                            Ok(Message::Nudge) => {}
+                            Ok(Message::Nudge) => self.pending.clear_nudge(),
                             Err(_) => break,
                         }
                     }
-                    self.commit(batch);
+                    let outcome = self.commit(batch);
                     for reply in flushes {
-                        let _ = reply.send(Ok(()));
+                        let _ = reply.send(copy(&outcome));
                     }
-                    deadline = None;
+                    deadline = self.next_deadline();
                 }
                 Ok(Message::Flush(reply)) => {
-                    self.commit(Vec::new());
-                    let _ = reply.send(Ok(()));
-                    deadline = None;
+                    let _ = reply.send(self.commit(Vec::new()));
+                    deadline = self.next_deadline();
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.commit(Vec::new());
-                    deadline = None;
+                    let _ = self.commit(Vec::new());
+                    deadline = self.next_deadline();
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.commit(Vec::new());
+                    let _ = self.commit(Vec::new());
                     return;
                 }
             }
         }
     }
 
-    fn commit(&mut self, batch: Vec<(Durable, Reply)>) {
+    fn next_deadline(&self) -> Option<Instant> {
+        (self.pending.len() > 0).then(|| Instant::now() + self.flush_interval)
+    }
+
+    fn commit(&mut self, batch: Vec<(Durable, Reply)>) -> Result<(), Error> {
         let deferred = self.pending.snapshot();
         if batch.is_empty() && deferred.is_empty() {
-            return;
+            return Ok(());
         }
-        let together = self.apply_all(&batch, &deferred);
-        match together {
+        match self.apply_all(&batch, &deferred) {
             Ok(()) => {
                 self.statistics.commits.fetch_add(1, Ordering::Relaxed);
                 self.settle(&deferred);
                 for (_, reply) in batch {
                     let _ = reply.send(Ok(()));
                 }
+                Ok(())
+            }
+            Err(error) if transient(&error) => {
+                for (_, reply) in batch {
+                    let _ = reply.send(Err(unavailable(&error)));
+                }
+                Err(unavailable(&error))
             }
             Err(_) => self.commit_one_by_one(batch, deferred),
         }
@@ -257,24 +363,36 @@ impl Writer {
         &mut self,
         batch: Vec<(Durable, Reply)>,
         deferred: Vec<(PendingKey, u64, Deferred)>,
-    ) {
+    ) -> Result<(), Error> {
         let mut replies = Vec::with_capacity(batch.len());
         for (write, reply) in batch {
             let result = self.single(|transaction| apply_durable(transaction, &write));
             replies.push((reply, result));
         }
+        let mut dropped = 0;
+        let mut failure = None;
         for entry in deferred {
             let (key, _, value) = &entry;
-            if self
-                .single(|transaction| apply_deferred(transaction, key, value))
-                .is_err()
-            {
-                self.statistics.dropped.fetch_add(1, Ordering::Relaxed);
+            match self.single(|transaction| apply_deferred(transaction, key, value)) {
+                Ok(()) => {}
+                Err(error) if transient(&error) => {
+                    failure.get_or_insert_with(|| unavailable(&error));
+                    continue;
+                }
+                Err(_) => dropped += 1,
             }
             self.settle(std::slice::from_ref(&entry));
         }
+        self.statistics
+            .dropped
+            .fetch_add(dropped, Ordering::Relaxed);
         for (reply, result) in replies {
             let _ = reply.send(result);
+        }
+        match (failure, dropped) {
+            (Some(error), _) => Err(error),
+            (None, 0) => Ok(()),
+            (None, count) => Err(Error::Dropped { count }),
         }
     }
 
@@ -286,6 +404,14 @@ impl Writer {
         apply(&transaction)?;
         transaction.commit()?;
         self.statistics.commits.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+fn changed(rows: usize) -> Result<(), Error> {
+    if rows == 0 {
+        Err(Error::NotFound)
+    } else {
         Ok(())
     }
 }
@@ -305,12 +431,21 @@ fn apply_durable(transaction: &Transaction<'_>, write: &Durable) -> Result<(), E
                 )?
                 .execute(params![subject, name, preferences, now])?;
         }
+        Durable::DeleteUser { user } => {
+            changed(
+                transaction
+                    .prepare_cached("DELETE FROM users WHERE id = ?1")?
+                    .execute(params![user.0])?,
+            )?;
+        }
         Durable::SetRefreshToken { user, sealed, now } => {
-            transaction
-                .prepare_cached(
-                    "UPDATE users SET refresh_token = ?2, refreshed_at = ?3 WHERE id = ?1",
-                )?
-                .execute(params![user.0, sealed, now])?;
+            changed(
+                transaction
+                    .prepare_cached(
+                        "UPDATE users SET refresh_token = ?2, refreshed_at = ?3 WHERE id = ?1",
+                    )?
+                    .execute(params![user.0, sealed, now])?,
+            )?;
         }
         Durable::PutDevice {
             user,
@@ -327,15 +462,16 @@ fn apply_durable(transaction: &Transaction<'_>, write: &Durable) -> Result<(), E
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
                      ON CONFLICT (user_id, device_id) DO UPDATE SET name = excluded.name,
                          client = excluded.client, version = excluded.version,
-                         token_hash = excluded.token_hash, created_at = excluded.created_at,
-                         last_seen = excluded.last_seen",
+                         token_hash = excluded.token_hash, last_seen = excluded.last_seen",
                 )?
                 .execute(params![user.0, device_id, name, client, version, &token_hash[..], now])?;
         }
         Durable::RevokeDevice { user, device_id } => {
-            transaction
-                .prepare_cached("DELETE FROM devices WHERE user_id = ?1 AND device_id = ?2")?
-                .execute(params![user.0, device_id])?;
+            changed(
+                transaction
+                    .prepare_cached("DELETE FROM devices WHERE user_id = ?1 AND device_id = ?2")?
+                    .execute(params![user.0, device_id])?,
+            )?;
         }
         Durable::RevokeDevices { user } => {
             transaction
@@ -381,6 +517,14 @@ fn apply_durable(transaction: &Transaction<'_>, write: &Durable) -> Result<(), E
             transaction
                 .prepare_cached("DELETE FROM failure_marks WHERE until <= ?1")?
                 .execute(params![now])?;
+        }
+        Durable::PruneCache { before } => {
+            transaction
+                .prepare_cached("DELETE FROM probe_results WHERE stored_at < ?1")?
+                .execute(params![before])?;
+            transaction
+                .prepare_cached("DELETE FROM segment_results WHERE stored_at < ?1")?
+                .execute(params![before])?;
         }
     }
     Ok(())

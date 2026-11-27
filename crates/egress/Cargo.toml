@@ -20,7 +20,7 @@ wreq-util.workspace = true
 crabby-config.workspace = true
 
 [dev-dependencies]
-crabby-config = { workspace = true, features = ["test-secrets"] }
+crabby-config.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 
 [lints]
