@@ -3,7 +3,7 @@ use std::mem::Discriminant;
 use crabby_parse::{
     Definition, Flavor, Language, Modifier, ParsedEpisode, ParsedMovie, QualityModel, Source,
 };
-use crabby_regex::Regex;
+use crabby_regex::{Haystack, Regex};
 
 use crate::data::{Condition, Format, Test};
 
@@ -139,8 +139,24 @@ pub(crate) fn known_language(flavor: Flavor, language: Language) -> Language {
     }
 }
 
-fn found(regex: &Regex, text: Option<&str>) -> bool {
-    text.is_some_and(|text| regex.is_match(text).unwrap_or(false))
+fn found(regex: &Regex, text: Option<&Haystack>) -> bool {
+    text.is_some_and(|text| regex.is_match_in(text).unwrap_or(false))
+}
+
+pub(crate) struct Texts<'a> {
+    title: Option<Haystack<'a>>,
+    filename: Option<Haystack<'a>>,
+    group: Option<Haystack<'a>>,
+}
+
+impl<'a> Texts<'a> {
+    pub(crate) fn new(release: &Release<'a>) -> Self {
+        Self {
+            title: release.title.map(Haystack::new),
+            filename: release.filename.map(Haystack::new),
+            group: release.group.map(Haystack::new),
+        }
+    }
 }
 
 struct Compiled {
@@ -181,13 +197,13 @@ impl Compiled {
         }
     }
 
-    fn satisfied(&self, release: &Release) -> bool {
+    fn satisfied(&self, release: &Release, texts: &Texts) -> bool {
         let definition = &release.quality.definition;
         let hit = match (&self.condition.test, &self.regex) {
             (Test::ReleaseTitle(_), Some(regex)) => {
-                found(regex, release.title) || found(regex, release.filename)
+                found(regex, texts.title.as_ref()) || found(regex, texts.filename.as_ref())
             }
-            (Test::ReleaseGroup(_), Some(regex)) => found(regex, release.group),
+            (Test::ReleaseGroup(_), Some(regex)) => found(regex, texts.group.as_ref()),
             (Test::Source(id), _) => source_id(release.flavor, definition) == *id,
             (Test::Resolution(id), _) => i64::from(definition.resolution) == i64::from(*id),
             (Test::QualityModifier(id), _) => modifier_id(definition.modifier) == *id,
@@ -198,11 +214,57 @@ impl Compiled {
         };
         hit != self.condition.negate
     }
+
+    fn cost(&self) -> u8 {
+        match self.condition.test {
+            Test::ReleaseTitle(_) => 2,
+            Test::ReleaseGroup(_) => 1,
+            _ => 0,
+        }
+    }
+}
+
+struct Kind {
+    conditions: Vec<Compiled>,
+    required: usize,
+}
+
+impl Kind {
+    fn new(mut conditions: Vec<Compiled>) -> Self {
+        conditions.sort_by_key(|compiled| !compiled.condition.required);
+        let required = conditions
+            .iter()
+            .filter(|compiled| compiled.condition.required)
+            .count();
+        Self {
+            conditions,
+            required,
+        }
+    }
+
+    fn cost(&self) -> u8 {
+        self.conditions
+            .iter()
+            .map(Compiled::cost)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn satisfied(&self, release: &Release, texts: &Texts) -> bool {
+        let (required, optional) = self.conditions.split_at(self.required);
+        required
+            .iter()
+            .all(|compiled| compiled.satisfied(release, texts))
+            && (!required.is_empty()
+                || optional
+                    .iter()
+                    .any(|compiled| compiled.satisfied(release, texts)))
+    }
 }
 
 pub struct CustomFormat {
     format: &'static Format,
-    kinds: Vec<Vec<Compiled>>,
+    kinds: Vec<Kind>,
 }
 
 impl CustomFormat {
@@ -216,13 +278,12 @@ impl CustomFormat {
                 None => kinds.push((kind, vec![compiled])),
             }
         }
-        Self {
-            format,
-            kinds: kinds
-                .into_iter()
-                .map(|(_, conditions)| conditions)
-                .collect(),
-        }
+        let mut kinds: Vec<Kind> = kinds
+            .into_iter()
+            .map(|(_, conditions)| Kind::new(conditions))
+            .collect();
+        kinds.sort_by_key(Kind::cost);
+        Self { format, kinds }
     }
 
     pub fn id(&self) -> &'static str {
@@ -248,16 +309,10 @@ impl CustomFormat {
     }
 
     pub fn matches(&self, release: &Release) -> bool {
-        self.kinds.iter().all(|conditions| {
-            let mut any = false;
-            for compiled in conditions {
-                let satisfied = compiled.satisfied(release);
-                if compiled.condition.required && !satisfied {
-                    return false;
-                }
-                any |= satisfied;
-            }
-            any
-        })
+        self.matches_in(release, &Texts::new(release))
+    }
+
+    pub(crate) fn matches_in(&self, release: &Release, texts: &Texts) -> bool {
+        self.kinds.iter().all(|kind| kind.satisfied(release, texts))
     }
 }

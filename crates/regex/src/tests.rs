@@ -449,3 +449,105 @@ fn letters_and_digits_follow_dotnet() {
         assert!(!crate::is_letter_or_digit(letter), "{letter:?}");
     }
 }
+
+fn literals(pattern: &str) -> Vec<String> {
+    let syntax = crate::syntax::parse(pattern).expect("a valid pattern");
+    crate::literal::required(&syntax.root)
+        .iter()
+        .map(|literal| String::from_utf8_lossy(literal).into_owned())
+        .collect()
+}
+
+fn unfiltered(pattern: &Regex, text: &str) -> bool {
+    let mut exec = crate::exec::Exec::new(text);
+    pattern.scan(&mut exec, text, 0).is_some()
+}
+
+const PREFILTER_PATTERNS: [&str; 14] = [
+    r"(?i:\b(AnimeKuro)\b)",
+    r"(?i:\[Ari\]|-Ari\b)",
+    r"(?i:\b(Anime[ .-]?Chap)\b)",
+    r"(?i:(?<=\b[12]\d{3}\b.*?)(?<!repac)[^0-9]2[ .]0\b|\bStereo\b)",
+    r"(?i:^(FraMeSToR)$)",
+    r"(?i:(?=.*\b(Blu[-_. ]?ray|BD)\b)(?=.*\b(AVC|H[ ._-]?26[45])\b))",
+    r"(?i:^(?!.*\b(REMUX|BDRip)\b).*\b(BR[-_. ]?DISK|ISO)\b)",
+    r"(?i:(?<=Kelvin)\.(Show)|\b(Remux)\b)",
+    r"(?i:\b(Dis[ck]|COMPLETE)\b|^$)",
+    r"(?i:(ab)?cd|ef)",
+    r"Exact(Case)",
+    r"(?i:x(?:yz){2}w)",
+    r"(?i:(?<!\bweb[ ._-]?(dl|rip)?\b.*)-(EVO)\b)",
+    r"(?i:\bDV\b|\b(DoVi|Dolby[ .]?Vision)\b)",
+];
+
+const PREFILTER_TEXTS: [&str; 16] = [
+    "",
+    "Movie.2019.1080p.BluRay.x264-AnimeKuro",
+    "[Ari] Show - 01 [1080p]",
+    "Show.S01E01.Anime-Chap.1080p",
+    "Show.S01E01.AnimeChap.1080p",
+    "Movie.2019.1080p.WEB-DL.DDP2.0.H.264-GROUP",
+    "Movie.Repack.2.0.1999",
+    "framestor",
+    "Show.S01.COMPLETE.BluRay.AVC-GROUP",
+    "Show.S01.BR-DISK.ISO",
+    "Show.S01.Remux.BR-DISK",
+    "Kelvin.Show.and.REMUX",
+    "\u{212a}elvin.show",
+    "abcd ef ExactCase exactcase",
+    "XYZYZW xyzw",
+    "Movie.2020.WEB-DL.Dolby.Vision-EVO",
+];
+
+#[test]
+fn the_prefilter_finds_required_literals() {
+    assert_eq!(literals(r"(?i:\b(AnimeKuro)\b)"), ["animekuro"]);
+    assert_eq!(literals(r"(?i:\[Ari\]|-Ari\b)"), ["[ari]", "-ari"]);
+    assert_eq!(
+        literals(r"(?i:\b(Anime[ .-]?Chap)\b)"),
+        ["anime chap", "anime-chap", "anime.chap", "animechap"]
+    );
+    assert_eq!(
+        literals(r"(?i:(?<=\b[12]\d{3}\b.*?)(?<!repac)[^0-9]2[ .]0\b|\bStereo\b)"),
+        ["2 0", "2.0", "stereo"]
+    );
+    assert!(literals(r"(?i:a?b?)").is_empty());
+    assert!(literals(r"(?i:\b(Dis[ck]|COMPLETE)\b|^$)").is_empty());
+    assert!(literals(r"(\w+)\1").is_empty());
+}
+
+#[test]
+fn the_prefilter_never_changes_a_result() {
+    for pattern in PREFILTER_PATTERNS {
+        let compiled = regex(pattern);
+        for text in PREFILTER_TEXTS {
+            let expected = unfiltered(&compiled.0, text);
+            assert_eq!(compiled.is_match(text), expected, "{pattern} on {text:?}");
+            let prepared = crate::Haystack::new(text);
+            assert_eq!(
+                compiled.0.is_match_in(&prepared),
+                Ok(expected),
+                "{pattern} on {text:?} with a haystack"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_prefilter_ignores_non_ascii_text() {
+    let compiled = regex(r"(?i:kelvin)");
+    assert!(compiled.is_match("\u{212a}elvin"));
+    assert!(
+        compiled
+            .0
+            .is_match_in(&crate::Haystack::new("\u{212a}elvin"))
+            .expect("a search within the budget")
+    );
+}
+
+#[test]
+fn only_positive_lookarounds_give_literals() {
+    assert_eq!(literals(r"(?i:(?=.*\bRemux\b))"), ["remux"]);
+    assert!(literals(r"(?i:(?!.*\bRemux\b))").is_empty());
+    assert!(literals(r"(?i:(?<!Remux))").is_empty());
+}

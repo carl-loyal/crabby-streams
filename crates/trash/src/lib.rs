@@ -48,10 +48,11 @@ impl Catalog {
     }
 
     pub fn matching(&self, release: &Release) -> Vec<&CustomFormat> {
+        let texts = format::Texts::new(release);
         let mut found: Vec<&CustomFormat> = self
             .formats
             .iter()
-            .filter(|format| format.matches(release))
+            .filter(|format| format.matches_in(release, &texts))
             .collect();
         found.sort_by_key(|format| format.name());
         found

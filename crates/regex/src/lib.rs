@@ -1,5 +1,6 @@
 mod class;
 mod exec;
+mod literal;
 mod syntax;
 mod tables;
 
@@ -25,6 +26,7 @@ pub struct Regex {
     first: Option<u128>,
     leading_any: Option<bool>,
     required: Vec<Requirement>,
+    literals: Vec<Box<[u8]>>,
 }
 
 fn distinct(required: Vec<Requirement>) -> Vec<Requirement> {
@@ -35,6 +37,63 @@ fn distinct(required: Vec<Requirement>) -> Vec<Requirement> {
         }
     }
     kept
+}
+
+fn summary(text: &str) -> (u128, bool) {
+    let mut seen = 0u128;
+    let mut non_ascii = false;
+    for byte in text.bytes() {
+        if byte.is_ascii() {
+            seen |= 1 << byte;
+        } else {
+            non_ascii = true;
+        }
+    }
+    (seen, non_ascii)
+}
+
+const PAIR_WORDS: usize = 128 * 128 / 64;
+
+pub struct Haystack<'t> {
+    text: &'t str,
+    seen: u128,
+    non_ascii: bool,
+    pairs: [u64; PAIR_WORDS],
+}
+
+fn pair_index(first: u8, second: u8) -> usize {
+    usize::from(first.to_ascii_lowercase() & 0x7f) << 7
+        | usize::from(second.to_ascii_lowercase() & 0x7f)
+}
+
+impl<'t> Haystack<'t> {
+    pub fn new(text: &'t str) -> Self {
+        let (seen, non_ascii) = summary(text);
+        let mut pairs = [0u64; PAIR_WORDS];
+        if !non_ascii {
+            for window in text.as_bytes().windows(2) {
+                let index = pair_index(window[0], window[1]);
+                pairs[index / 64] |= 1 << (index % 64);
+            }
+        }
+        Self {
+            text,
+            seen,
+            non_ascii,
+            pairs,
+        }
+    }
+
+    pub fn text(&self) -> &'t str {
+        self.text
+    }
+
+    fn contains(&self, literal: &[u8]) -> bool {
+        literal.windows(2).all(|window| {
+            let index = pair_index(window[0], window[1]);
+            self.pairs[index / 64] >> (index % 64) & 1 == 1
+        }) && literal::contains(self.text.as_bytes(), literal)
+    }
 }
 
 fn starts_anchored(node: &Node) -> bool {
@@ -56,6 +115,7 @@ impl Regex {
             first: (!first.nullable).then_some(first.letters),
             leading_any: syntax.root.leading_any(),
             required: distinct(syntax.root.required()),
+            literals: literal::required(&syntax.root),
             root: syntax.root,
             group_count: syntax.group_count,
             names: syntax.names,
@@ -94,6 +154,31 @@ impl Regex {
         }
     }
 
+    pub fn is_match_in(&self, haystack: &Haystack<'_>) -> Result<bool, Exhausted> {
+        if !self.possible(haystack.seen, haystack.non_ascii, |literal| {
+            haystack.contains(literal)
+        }) {
+            return Ok(false);
+        }
+        let mut exec = Exec::new(haystack.text);
+        let found = self.scan(&mut exec, haystack.text, 0).is_some();
+        if exec.exhausted {
+            Err(Exhausted)
+        } else {
+            Ok(found)
+        }
+    }
+
+    fn possible(&self, seen: u128, non_ascii: bool, contains: impl Fn(&[u8]) -> bool) -> bool {
+        let present = |requirement: &Requirement| {
+            seen & requirement.letters != 0 || (non_ascii && requirement.non_ascii)
+        };
+        self.required.iter().all(present)
+            && (non_ascii
+                || self.literals.is_empty()
+                || self.literals.iter().any(|literal| contains(literal)))
+    }
+
     fn search<'r, 't>(
         &'r self,
         exec: &mut Exec<'t>,
@@ -101,22 +186,20 @@ impl Regex {
         from: usize,
     ) -> Option<Match<'r, 't>> {
         if !self.required.is_empty() {
-            let mut seen = 0u128;
-            let mut non_ascii = false;
-            for byte in text.bytes() {
-                if byte.is_ascii() {
-                    seen |= 1 << byte;
-                } else {
-                    non_ascii = true;
-                }
-            }
-            let present = |requirement: &Requirement| {
-                seen & requirement.letters != 0 || (non_ascii && requirement.non_ascii)
-            };
-            if !self.required.iter().all(present) {
+            let (seen, non_ascii) = summary(text);
+            if !self.possible(seen, non_ascii, |_| true) {
                 return None;
             }
         }
+        self.scan(exec, text, from)
+    }
+
+    fn scan<'r, 't>(
+        &'r self,
+        exec: &mut Exec<'t>,
+        text: &'t str,
+        from: usize,
+    ) -> Option<Match<'r, 't>> {
         let mut start = from;
         loop {
             if self.anchored && start > 0 {

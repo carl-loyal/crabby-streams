@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use crabby_parse::{Definition, Flavor, Quality};
 
 use crate::data::{self, Sizes};
-use crate::format::{CustomFormat, Release};
+use crate::format::{CustomFormat, Release, Texts};
 use crate::{catalog, guide};
 
 const MOVIE_MAXIMUM_LIMIT: f64 = 2000.0;
@@ -550,9 +550,10 @@ impl Profile {
     }
 
     pub fn matched(&self, release: &Release) -> Vec<(&'static CustomFormat, i32)> {
+        let texts = Texts::new(release);
         self.formats
             .iter()
-            .filter(|(format, _)| format.matches(release))
+            .filter(|(format, _)| format.matches_in(release, &texts))
             .copied()
             .collect()
     }
