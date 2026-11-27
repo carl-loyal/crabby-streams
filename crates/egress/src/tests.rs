@@ -398,3 +398,66 @@ fn public_and_bearer_requests_keep_the_host_check() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn a_key_in_the_query_replaces_the_bearer_header() {
+    let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once(allowed, ok_response());
+    let client = plain_http_client(allowed_address, Placement::Bearer);
+    client
+        .with_key_in_query(
+            Method::GET,
+            &format!("http://{allowed_address}/torrents/requestdl?token=other"),
+            "token",
+        )
+        .expect("allowed")
+        .query("torrent_id", "1")
+        .send()
+        .await
+        .expect("get the response");
+    let head = request.await.expect("read the request");
+    assert!(head.contains(&format!("token={SECRET}")), "{head}");
+    assert_eq!(head.matches("token=").count(), 1, "{head}");
+    assert!(head.contains("torrent_id=1"), "{head}");
+    assert!(!head.contains("authorization"), "{head}");
+}
+
+#[tokio::test]
+async fn a_limited_body_refuses_a_large_response() {
+    const LIMIT: u64 = 4;
+    let (first, first_address) = listen(ALLOWED_ADDRESS).await;
+    let declared = answer_once(
+        first,
+        ok_response()
+            .replace("content-length: 2", "content-length: 5")
+            .replace("\r\n\r\nok", "\r\n\r\nhello"),
+    );
+    let client = plain_http_client(first_address, Placement::Bearer);
+    let refused = client
+        .get(&format!("http://{first_address}/large"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect("get the response")
+        .bytes_limited(LIMIT)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::TooLarge(LIMIT))),
+        "{refused:?}"
+    );
+    declared.await.expect("read the request");
+    let (second, second_address) = listen(ALLOWED_ADDRESS).await;
+    let small = answer_once(second, ok_response());
+    let client = plain_http_client(second_address, Placement::Bearer);
+    let body = client
+        .get(&format!("http://{second_address}/small"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect("get the response")
+        .bytes_limited(LIMIT)
+        .await
+        .expect("a small body");
+    assert_eq!(&body[..], b"ok");
+    small.await.expect("read the request");
+}

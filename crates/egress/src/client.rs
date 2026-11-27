@@ -545,6 +545,20 @@ impl Credentialed {
         Ok(Request::new(&self.client, method, url, Some(credential)))
     }
 
+    pub fn with_key_in_query(
+        &self,
+        method: Method,
+        url: &str,
+        parameter: &'static str,
+    ) -> Result<Request<'_>, Error> {
+        let url = self.checked(url)?;
+        let credential = Credential {
+            secret: &self.secret,
+            placement: Placement::Query(parameter),
+        };
+        Ok(Request::new(&self.client, method, url, Some(credential)))
+    }
+
     pub fn get(&self, url: &str) -> Result<Request<'_>, Error> {
         self.request(Method::GET, url)
     }

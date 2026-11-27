@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, ErrorCode, Transaction, params};
 use tokio::sync::oneshot;
 
-use crate::{Error, TokenHash, UserId, WatchState};
+use crate::{DownloadKind, Error, TokenHash, UserId, WatchState};
 
 pub(crate) const FLUSH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_PENDING: usize = 1024;
@@ -62,6 +62,21 @@ pub(crate) enum Durable {
     },
     PruneCache {
         before: i64,
+    },
+    AddDownload {
+        kind: DownloadKind,
+        remote_id: i64,
+        hash: String,
+        now: i64,
+    },
+    UseDownload {
+        kind: DownloadKind,
+        remote_id: i64,
+        now: i64,
+    },
+    RemoveDownload {
+        kind: DownloadKind,
+        remote_id: i64,
     },
 }
 
@@ -525,6 +540,37 @@ fn apply_durable(transaction: &Transaction<'_>, write: &Durable) -> Result<(), E
             transaction
                 .prepare_cached("DELETE FROM segment_results WHERE stored_at < ?1")?
                 .execute(params![before])?;
+        }
+        Durable::AddDownload {
+            kind,
+            remote_id,
+            hash,
+            now,
+        } => {
+            transaction
+                .prepare_cached(
+                    "INSERT INTO added_downloads (kind, remote_id, hash, added_at, used_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4)
+                     ON CONFLICT (kind, remote_id) DO UPDATE SET used_at = excluded.used_at",
+                )?
+                .execute(params![kind.code(), remote_id, hash, now])?;
+        }
+        Durable::UseDownload {
+            kind,
+            remote_id,
+            now,
+        } => {
+            transaction
+                .prepare_cached(
+                    "UPDATE added_downloads SET used_at = MAX(used_at, ?3)
+                     WHERE kind = ?1 AND remote_id = ?2",
+                )?
+                .execute(params![kind.code(), remote_id, now])?;
+        }
+        Durable::RemoveDownload { kind, remote_id } => {
+            transaction
+                .prepare_cached("DELETE FROM added_downloads WHERE kind = ?1 AND remote_id = ?2")?
+                .execute(params![kind.code(), remote_id])?;
         }
     }
     Ok(())

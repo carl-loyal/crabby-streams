@@ -308,6 +308,19 @@ name = "crabby-regex"
 version = "0.1.0"
 
 [[package]]
+name = "crabby-sources"
+version = "0.1.0"
+dependencies = [
+ "crabby-config",
+ "crabby-egress",
+ "crabby-parse",
+ "crabby-store",
+ "crabby-trash",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "crabby-store"
 version = "0.1.0"
 dependencies = [
@@ -326,6 +339,7 @@ dependencies = [
  "crabby-auth",
  "crabby-config",
  "crabby-meta",
+ "crabby-sources",
  "crabby-store",
  "serde_json",
  "tokio",

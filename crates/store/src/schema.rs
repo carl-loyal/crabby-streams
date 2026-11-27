@@ -2,7 +2,8 @@ use rusqlite::Connection;
 
 use crate::Error;
 
-pub(crate) const MIGRATIONS: &[&str] = &["
+pub(crate) const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE users (
         id INTEGER PRIMARY KEY,
         subject TEXT NOT NULL UNIQUE,
@@ -59,7 +60,20 @@ pub(crate) const MIGRATIONS: &[&str] = &["
         data BLOB NOT NULL,
         stored_at INTEGER NOT NULL
     ) STRICT, WITHOUT ROWID;
-"];
+",
+    "
+    CREATE TABLE added_downloads (
+        kind INTEGER NOT NULL,
+        remote_id INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        used_at INTEGER NOT NULL,
+        PRIMARY KEY (kind, remote_id)
+    ) STRICT, WITHOUT ROWID;
+
+    CREATE INDEX added_downloads_used ON added_downloads (used_at);
+",
+];
 
 pub(crate) fn version(connection: &Connection) -> Result<usize, Error> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;

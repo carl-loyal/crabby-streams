@@ -1,0 +1,42 @@
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    Transport(String),
+    Timeout,
+    Status(u16),
+    RateLimited,
+    Malformed(&'static str),
+    Api(String),
+    NotCached,
+    Gone,
+    NoFile,
+    NoLink,
+    Store(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(reason) => write!(formatter, "the request failed: {reason}"),
+            Self::Timeout => formatter.write_str("the source did not answer in time"),
+            Self::Status(status) => write!(formatter, "the source answered with status {status}"),
+            Self::RateLimited => formatter.write_str("the rate limit does not permit the request"),
+            Self::Malformed(what) => write!(formatter, "the answer is not valid: {what}"),
+            Self::Api(code) => write!(formatter, "TorBox refused the request: {code}"),
+            Self::NotCached => formatter.write_str("TorBox does not have the release cached"),
+            Self::Gone => formatter.write_str("the download is no longer in the TorBox account"),
+            Self::NoFile => formatter.write_str("the release has no matching video file"),
+            Self::NoLink => formatter.write_str("the release has no NZB link"),
+            Self::Store(reason) => write!(formatter, "the store failed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<crabby_store::Error> for Error {
+    fn from(error: crabby_store::Error) -> Self {
+        Self::Store(error.to_string())
+    }
+}

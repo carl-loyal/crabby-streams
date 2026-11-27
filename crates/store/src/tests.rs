@@ -823,3 +823,70 @@ async fn old_cache_entries_are_pruned() {
     assert!(store.probe("new").expect("read").is_some());
     assert!(store.segments("old").expect("read").is_none());
 }
+
+#[tokio::test]
+async fn added_downloads_become_idle_and_are_removed() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    store
+        .add_download(DownloadKind::Torrent, 7, "abc", NOW)
+        .await
+        .expect("added");
+    store
+        .add_download(DownloadKind::Usenet, 7, "def", NOW + 10)
+        .await
+        .expect("added");
+    store
+        .use_download(DownloadKind::Torrent, 7, NOW + 100)
+        .await
+        .expect("used");
+    store
+        .use_download(DownloadKind::Torrent, 7, NOW + 50)
+        .await
+        .expect("used");
+    let idle = store.idle_downloads(NOW + 60).expect("idle downloads");
+    assert_eq!(
+        idle,
+        vec![AddedDownload {
+            kind: DownloadKind::Usenet,
+            remote_id: 7,
+            hash: "def".to_owned(),
+            added_at: NOW + 10,
+            used_at: NOW + 10,
+        }]
+    );
+    assert_eq!(
+        store
+            .added_download(DownloadKind::Torrent, 7)
+            .expect("read")
+            .map(|download| download.used_at),
+        Some(NOW + 100)
+    );
+    store
+        .remove_download(DownloadKind::Usenet, 7)
+        .await
+        .expect("removed");
+    assert!(
+        store
+            .idle_downloads(NOW + 1000)
+            .expect("idle downloads")
+            .iter()
+            .all(|download| download.kind == DownloadKind::Torrent)
+    );
+    assert_eq!(
+        store
+            .download_by_hash(DownloadKind::Torrent, "abc")
+            .expect("read")
+            .map(|download| download.remote_id),
+        Some(7)
+    );
+    assert!(
+        store
+            .download_by_hash(DownloadKind::Usenet, "abc")
+            .expect("read")
+            .is_none()
+    );
+    store.close();
+    let reopened = open(&directory);
+    assert_eq!(reopened.idle_downloads(NOW + 1000).expect("idle").len(), 1);
+}

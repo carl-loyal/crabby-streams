@@ -1,0 +1,332 @@
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crabby_config::torbox;
+use crabby_egress::{Bytes, RateLimiter, acquire_all};
+use crabby_store::DownloadKind;
+use serde_json::{Value, json};
+
+use crate::Error;
+use crate::http::{Body, Call, Http, Route};
+use crate::model::InfoHash;
+use crate::multipart::Form;
+
+const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ATTEMPTS: usize = 3;
+const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
+const TOO_MANY_REQUESTS: u16 = 429;
+const NOT_CACHED_CODE: &str = "DOWNLOAD_NOT_CACHED";
+const DUPLICATE_CODE: &str = "DUPLICATE_ITEM";
+const DO_NOT_SEED: &str = "3";
+const NZB_TYPE: &str = "application/x-nzb";
+const JSON_TYPE: &str = "application/json";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteFile {
+    pub id: i64,
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub id: i64,
+    pub hash: String,
+    pub name: String,
+    pub ready: bool,
+    pub files: Vec<RemoteFile>,
+}
+
+fn segment(kind: DownloadKind) -> &'static str {
+    match kind {
+        DownloadKind::Torrent => "torrents",
+        DownloadKind::Usenet => "usenet",
+    }
+}
+
+fn id_field(kind: DownloadKind) -> &'static str {
+    match kind {
+        DownloadKind::Torrent => "torrent_id",
+        DownloadKind::Usenet => "usenet_id",
+    }
+}
+
+fn limiter(capacity: u32, period: Duration) -> RateLimiter {
+    RateLimiter::new(NonZeroU32::new(capacity).unwrap_or(NonZeroU32::MIN), period)
+}
+
+fn text(value: &Value, name: &str) -> String {
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn integer(value: &Value, name: &str) -> Option<i64> {
+    value.get(name).and_then(Value::as_i64)
+}
+
+fn flag(value: &Value, name: &str) -> bool {
+    value.get(name).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn file(value: &Value) -> Option<RemoteFile> {
+    let name = value
+        .get("name")
+        .or_else(|| value.get("short_name"))
+        .and_then(Value::as_str)?;
+    Some(RemoteFile {
+        id: integer(value, "id")?,
+        name: name.to_owned(),
+        size: value.get("size").and_then(Value::as_u64).unwrap_or(0),
+    })
+}
+
+fn download(value: &Value) -> Option<Download> {
+    Some(Download {
+        id: integer(value, "id")?,
+        hash: text(value, "hash").to_ascii_lowercase(),
+        name: text(value, "name"),
+        ready: flag(value, "download_present") || flag(value, "download_finished"),
+        files: value
+            .get("files")
+            .and_then(Value::as_array)
+            .map(|files| files.iter().filter_map(file).collect())
+            .unwrap_or_default(),
+    })
+}
+
+fn envelope(status: u16, body: &[u8]) -> Result<Value, Error> {
+    let Ok(mut value) = serde_json::from_slice::<Value>(body) else {
+        return Err(if (200..300).contains(&status) {
+            Error::Malformed("the TorBox answer is not JSON")
+        } else {
+            Error::Status(status)
+        });
+    };
+    if value.get("success").and_then(Value::as_bool) == Some(true) {
+        return Ok(value
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or(Value::Null));
+    }
+    match value.get("error").and_then(Value::as_str) {
+        Some(NOT_CACHED_CODE) => Err(Error::NotCached),
+        Some(code) => Err(Error::Api(code.to_owned())),
+        None => Err(Error::Status(status)),
+    }
+}
+
+pub struct TorBox<H> {
+    http: Arc<H>,
+    general: RateLimiter,
+    uncached: RateLimiter,
+    usenet: RateLimiter,
+}
+
+impl<H: Http> TorBox<H> {
+    pub fn new(http: Arc<H>) -> Self {
+        const MINUTE: Duration = Duration::from_secs(60);
+        const HOUR: Duration = Duration::from_secs(3600);
+        Self {
+            http,
+            general: limiter(torbox::REQUESTS_PER_MINUTE, MINUTE),
+            uncached: limiter(torbox::UNCACHED_CREATES_PER_HOUR, HOUR),
+            usenet: limiter(torbox::UNCACHED_CREATES_PER_HOUR, HOUR),
+        }
+    }
+
+    fn url(path: &str) -> String {
+        format!("{}/{path}", torbox::API_URL.trim_end_matches('/'))
+    }
+
+    async fn call(&self, call: Call, extra: Option<&RateLimiter>) -> Result<Value, Error> {
+        for _ in 0..MAX_ATTEMPTS {
+            match extra {
+                Some(extra) => acquire_all(&[&self.general, extra]).await,
+                None => self.general.acquire().await,
+            }
+            let reply = self.http.send(call.clone()).await?;
+            if reply.status == TOO_MANY_REQUESTS {
+                let wait = reply.retry_after.unwrap_or(DEFAULT_RETRY_AFTER);
+                extra.unwrap_or(&self.general).block_for(wait);
+                if wait > MAX_RETRY_WAIT {
+                    return Err(Error::RateLimited);
+                }
+                continue;
+            }
+            return envelope(reply.status, &reply.body);
+        }
+        Err(Error::RateLimited)
+    }
+
+    pub async fn cached(
+        &self,
+        hashes: &[InfoHash],
+    ) -> Result<HashMap<InfoHash, Vec<RemoteFile>>, Error> {
+        let mut found = HashMap::new();
+        for batch in hashes.chunks(torbox::CACHE_CHECK_BATCH.max(1)) {
+            let list: Vec<String> = batch.iter().map(InfoHash::hex).collect();
+            let body = Body {
+                bytes: Bytes::from(json!({ "hashes": list }).to_string()),
+                content_type: JSON_TYPE.to_owned(),
+            };
+            let call = Call::post(
+                Route::TorBox,
+                Self::url("torrents/checkcached"),
+                body,
+                MAX_REPLY_BYTES,
+            )
+            .query("format", "list")
+            .query("list_files", "true");
+            let data = self.call(call, None).await?;
+            let items: Vec<&Value> = match &data {
+                Value::Array(items) => items.iter().collect(),
+                Value::Object(map) => map.values().collect(),
+                _ => Vec::new(),
+            };
+            for item in items {
+                let Some(hash) = item
+                    .get("hash")
+                    .and_then(Value::as_str)
+                    .and_then(InfoHash::parse)
+                else {
+                    continue;
+                };
+                let files = item
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .map(|files| {
+                        files
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(position, value)| {
+                                Some(RemoteFile {
+                                    id: i64::try_from(position).ok()?,
+                                    name: value.get("name").and_then(Value::as_str)?.to_owned(),
+                                    size: value.get("size").and_then(Value::as_u64).unwrap_or(0),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                found.insert(hash, files);
+            }
+        }
+        Ok(found)
+    }
+
+    pub async fn downloads(&self, kind: DownloadKind) -> Result<Vec<Download>, Error> {
+        let call = Call::get(
+            Route::TorBox,
+            Self::url(&format!("{}/mylist", segment(kind))),
+            MAX_REPLY_BYTES,
+        )
+        .query("bypass_cache", "true");
+        let data = self.call(call, None).await?;
+        Ok(data
+            .as_array()
+            .map(|items| items.iter().filter_map(download).collect())
+            .unwrap_or_default())
+    }
+
+    pub async fn download(&self, kind: DownloadKind, id: i64) -> Result<Option<Download>, Error> {
+        let call = Call::get(
+            Route::TorBox,
+            Self::url(&format!("{}/mylist", segment(kind))),
+            MAX_REPLY_BYTES,
+        )
+        .query("bypass_cache", "true")
+        .query("id", id.to_string());
+        match self.call(call, None).await {
+            Ok(Value::Null) => Ok(None),
+            Ok(data) => Ok(download(&data)),
+            Err(Error::Status(404)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn created(data: &Value, field: &str) -> Result<i64, Error> {
+        integer(data, field).ok_or_else(|| {
+            if integer(data, "queued_id").is_some() {
+                Error::Api("QUEUED".to_owned())
+            } else {
+                Error::Malformed("the created download has no ID")
+            }
+        })
+    }
+
+    pub async fn create_torrent(&self, hash: InfoHash, cached: bool) -> Result<i64, Error> {
+        let mut form = Form::default()
+            .text("magnet", hash.magnet())
+            .text("seed", DO_NOT_SEED)
+            .text("allow_zip", "false");
+        if cached {
+            form = form.text("add_only_if_cached", "true");
+        }
+        let call = Call::post(
+            Route::TorBox,
+            Self::url("torrents/createtorrent"),
+            form.finish(),
+            MAX_REPLY_BYTES,
+        );
+        let extra = (!cached).then_some(&self.uncached);
+        let data = self.call(call, extra).await?;
+        Self::created(&data, "torrent_id")
+    }
+
+    pub async fn create_usenet(&self, nzb: Bytes, name: &str) -> Result<i64, Error> {
+        let form = Form::default()
+            .file("file", &format!("{name}.nzb"), NZB_TYPE, nzb)
+            .text("name", name);
+        let call = Call::post(
+            Route::TorBox,
+            Self::url("usenet/createusenetdownload"),
+            form.finish(),
+            MAX_REPLY_BYTES,
+        );
+        let data = self.call(call, Some(&self.usenet)).await?;
+        Self::created(&data, "usenetdownload_id")
+    }
+
+    pub async fn link(&self, kind: DownloadKind, id: i64, file: i64) -> Result<String, Error> {
+        let call = Call::get(
+            Route::TorBoxToken,
+            Self::url(&format!("{}/requestdl", segment(kind))),
+            MAX_REPLY_BYTES,
+        )
+        .query(id_field(kind), id.to_string())
+        .query("file_id", file.to_string())
+        .query("zip_link", "false")
+        .query("redirect", "false");
+        let data = self.call(call, None).await?;
+        data.as_str()
+            .filter(|link| link.starts_with("https://"))
+            .map(str::to_owned)
+            .ok_or(Error::Malformed("the download link is not an https URL"))
+    }
+
+    pub async fn delete(&self, kind: DownloadKind, id: i64) -> Result<(), Error> {
+        let path = match kind {
+            DownloadKind::Torrent => "torrents/controltorrent",
+            DownloadKind::Usenet => "usenet/controlusenetdownload",
+        };
+        let mut body = serde_json::Map::new();
+        body.insert(id_field(kind).to_owned(), json!(id));
+        body.insert("operation".to_owned(), json!("delete"));
+        let body = Body {
+            bytes: Bytes::from(Value::Object(body).to_string()),
+            content_type: JSON_TYPE.to_owned(),
+        };
+        let call = Call::post(Route::TorBox, Self::url(path), body, MAX_REPLY_BYTES);
+        self.call(call, None).await.map(|_| ())
+    }
+
+    pub fn is_duplicate(error: &Error) -> bool {
+        matches!(error, Error::Api(code) if code == DUPLICATE_CODE)
+    }
+}

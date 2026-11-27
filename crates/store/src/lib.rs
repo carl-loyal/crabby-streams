@@ -66,6 +66,41 @@ pub struct WatchState {
     pub last_played: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DownloadKind {
+    Torrent,
+    Usenet,
+}
+
+impl DownloadKind {
+    const TORRENT_CODE: i64 = 0;
+    const USENET_CODE: i64 = 1;
+
+    pub(crate) fn code(self) -> i64 {
+        match self {
+            Self::Torrent => Self::TORRENT_CODE,
+            Self::Usenet => Self::USENET_CODE,
+        }
+    }
+
+    fn from_code(code: i64) -> Option<Self> {
+        match code {
+            Self::TORRENT_CODE => Some(Self::Torrent),
+            Self::USENET_CODE => Some(Self::Usenet),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddedDownload {
+    pub kind: DownloadKind,
+    pub remote_id: i64,
+    pub hash: String,
+    pub added_at: i64,
+    pub used_at: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailureMark {
     pub reason: String,
@@ -565,6 +600,116 @@ impl Store {
 
     pub async fn prune_failures(&self, now: i64) -> Result<(), Error> {
         self.durable(Durable::PruneFailures { now }).await
+    }
+
+    pub async fn add_download(
+        &self,
+        kind: DownloadKind,
+        remote_id: i64,
+        hash: &str,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.durable(Durable::AddDownload {
+            kind,
+            remote_id,
+            hash: hash.to_owned(),
+            now,
+        })
+        .await
+    }
+
+    pub async fn use_download(
+        &self,
+        kind: DownloadKind,
+        remote_id: i64,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.durable(Durable::UseDownload {
+            kind,
+            remote_id,
+            now,
+        })
+        .await
+    }
+
+    pub async fn remove_download(&self, kind: DownloadKind, remote_id: i64) -> Result<(), Error> {
+        self.durable(Durable::RemoveDownload { kind, remote_id })
+            .await
+    }
+
+    pub fn added_download(
+        &self,
+        kind: DownloadKind,
+        remote_id: i64,
+    ) -> Result<Option<AddedDownload>, Error> {
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT hash, added_at, used_at FROM added_downloads
+                 WHERE kind = ?1 AND remote_id = ?2",
+            )?
+            .query_row(params![kind.code(), remote_id], |row| {
+                Ok(AddedDownload {
+                    kind,
+                    remote_id,
+                    hash: row.get(0)?,
+                    added_at: row.get(1)?,
+                    used_at: row.get(2)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn download_by_hash(
+        &self,
+        kind: DownloadKind,
+        hash: &str,
+    ) -> Result<Option<AddedDownload>, Error> {
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT remote_id, added_at, used_at FROM added_downloads
+                 WHERE kind = ?1 AND hash = ?2 ORDER BY used_at DESC LIMIT 1",
+            )?
+            .query_row(params![kind.code(), hash], |row| {
+                Ok(AddedDownload {
+                    kind,
+                    remote_id: row.get(0)?,
+                    hash: hash.to_owned(),
+                    added_at: row.get(1)?,
+                    used_at: row.get(2)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn idle_downloads(&self, used_before: i64) -> Result<Vec<AddedDownload>, Error> {
+        let reader = self.reader();
+        let mut statement = reader.prepare_cached(
+            "SELECT kind, remote_id, hash, added_at, used_at FROM added_downloads
+             WHERE used_at < ?1 ORDER BY used_at",
+        )?;
+        let rows = statement.query_map(params![used_before], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                AddedDownload {
+                    kind: DownloadKind::Torrent,
+                    remote_id: row.get(1)?,
+                    hash: row.get(2)?,
+                    added_at: row.get(3)?,
+                    used_at: row.get(4)?,
+                },
+            ))
+        })?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (code, mut download) = row?;
+            if let Some(kind) = DownloadKind::from_code(code) {
+                download.kind = kind;
+                found.push(download);
+            }
+        }
+        Ok(found)
     }
 
     pub async fn prune_cache(&self, before: i64) -> Result<(), Error> {

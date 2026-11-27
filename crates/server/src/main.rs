@@ -14,6 +14,7 @@ use axum::routing::{get, post};
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
 use crabby_config::{anime, credentials, library, oidc};
 use crabby_meta::{Live, Meta, Source};
+use crabby_sources::Resolver;
 use crabby_store::Store;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -27,6 +28,7 @@ const STATE_VARIABLE: &str = "STATE_DIRECTORY";
 const DATABASE_FILE: &str = "state.sqlite";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const METADATA_RETRY: Duration = Duration::from_secs(600);
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
 
@@ -228,17 +230,36 @@ async fn metadata_loop<S: Source>(meta: Arc<Meta<S>>, store: Arc<Store>) {
     }
 }
 
+async fn cleanup_loop<H: crabby_sources::Http>(resolver: Arc<Resolver<H>>) {
+    let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        match resolver.remove_idle(web::now()).await {
+            Ok(0) => {}
+            Ok(count) => eprintln!("{NAME}: removed {count} idle downloads from TorBox"),
+            Err(error) => eprintln!("{NAME}: the idle downloads cannot be removed: {error}"),
+        }
+    }
+}
+
 async fn serve() -> Result<(), Box<dyn Error>> {
     let credentials = credentials::load()?;
     let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
     let egress = Egress::new(credentials.oidc_client_secret)?;
     let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
     let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));
+    let sources = Arc::new(crabby_sources::Live::new(
+        credentials.torbox_api_key,
+        credentials.indexer_keys,
+    )?);
+    let resolver = Arc::new(Resolver::new(sources, Arc::clone(&store)));
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (stop, stop_receiver) = watch::channel(false);
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));
     let maintainer = tokio::spawn(metadata_loop(Arc::clone(&meta), Arc::clone(&store)));
+    let cleaner = tokio::spawn(cleanup_loop(Arc::clone(&resolver)));
     let server =
         axum::serve(listener, router(Arc::clone(&auth))).with_graceful_shutdown(async move {
             tokio::select! {
@@ -258,6 +279,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         }
     };
     maintainer.abort();
+    cleaner.abort();
     if tokio::time::timeout(SHUTDOWN_GRACE, &mut refresher)
         .await
         .is_err()
@@ -266,6 +288,8 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         eprintln!("{NAME}: the refresh did not stop in time");
     }
     let _ = maintainer.await;
+    let _ = cleaner.await;
+    drop(resolver);
     drop(meta);
     drop(auth);
     tokio::task::spawn_blocking(move || drop(store)).await?;

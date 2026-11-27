@@ -22,7 +22,9 @@ crabby-egress = { path = "crates/egress" }
 crabby-meta = { path = "crates/meta" }
 crabby-parse = { path = "crates/parse" }
 crabby-regex = { path = "crates/regex" }
+crabby-sources = { path = "crates/sources" }
 crabby-store = { path = "crates/store" }
+crabby-trash = { path = "crates/trash" }
 futures-core = "0.3.34"
 httpdate = "1.0.3"
 serde = { version = "1.0.228", features = ["derive"] }
