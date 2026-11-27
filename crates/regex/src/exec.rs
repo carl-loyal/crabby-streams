@@ -20,7 +20,34 @@ pub(crate) struct Exec<'t> {
 }
 
 fn same_letter(left: char, right: char, fold: bool) -> bool {
-    left == right || (fold && lower(left) == lower(right))
+    if left == right {
+        return true;
+    }
+    if !fold {
+        return false;
+    }
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(&right);
+    }
+    lower(left) == lower(right)
+}
+
+pub(crate) fn letter_matches(node: &Node, letter: char) -> bool {
+    match node {
+        Node::Literal {
+            letter: expected,
+            fold,
+        } => same_letter(letter, *expected, *fold),
+        Node::Any { newline } => *newline || letter != '\n',
+        Node::Class { class, fold, ascii } => {
+            if letter.is_ascii() {
+                ascii >> u32::from(letter) & 1 == 1
+            } else {
+                class.matches(letter, *fold)
+            }
+        }
+        _ => false,
+    }
 }
 
 impl<'t> Exec<'t> {
@@ -34,6 +61,18 @@ impl<'t> Exec<'t> {
     }
 
     fn letter_at(&self, position: usize, back: bool) -> Option<(char, usize)> {
+        let bytes = self.text.as_bytes();
+        if back {
+            let byte = *bytes.get(position.checked_sub(1)?)?;
+            if byte.is_ascii() {
+                return Some((char::from(byte), position - 1));
+            }
+        } else {
+            let byte = *bytes.get(position)?;
+            if byte.is_ascii() {
+                return Some((char::from(byte), position + 1));
+            }
+        }
         if back {
             let letter = self.text[..position].chars().next_back()?;
             Some((letter, position - letter.len_utf8()))
@@ -43,15 +82,13 @@ impl<'t> Exec<'t> {
         }
     }
 
-    fn letter_matches(node: &Node, letter: char) -> bool {
-        match node {
-            Node::Literal {
-                letter: expected,
-                fold,
-            } => same_letter(letter, *expected, *fold),
-            Node::Any { newline } => *newline || letter != '\n',
-            Node::Class { class, fold } => class.matches(letter, *fold),
-            _ => false,
+    fn can_follow(&self, follow: Option<u128>, position: usize) -> bool {
+        let Some(letters) = follow else {
+            return true;
+        };
+        match self.text.as_bytes().get(position) {
+            None => false,
+            Some(byte) => !byte.is_ascii() || letters >> byte & 1 == 1,
         }
     }
 
@@ -89,37 +126,16 @@ impl<'t> Exec<'t> {
             Node::Empty => next(self, position),
             Node::Literal { .. } | Node::Any { .. } | Node::Class { .. } => {
                 match self.letter_at(position, back) {
-                    Some((letter, after)) if Self::letter_matches(node, letter) => {
-                        next(self, after)
-                    }
+                    Some((letter, after)) if letter_matches(node, letter) => next(self, after),
                     _ => false,
                 }
             }
-            Node::LineStart { multiline } => {
-                let start = position == 0 || (*multiline && self.text[..position].ends_with('\n'));
-                start && next(self, position)
-            }
-            Node::LineEnd { multiline } => {
-                let rest = &self.text[position..];
-                let end = rest.is_empty()
-                    || (*multiline && rest.starts_with('\n'))
-                    || (!*multiline && rest == "\n");
-                end && next(self, position)
-            }
-            Node::TextStart => position == 0 && next(self, position),
-            Node::TextEnd => position == self.text.len() && next(self, position),
-            Node::TextEndOrNewline => {
-                let rest = &self.text[position..];
-                (rest.is_empty() || rest == "\n") && next(self, position)
-            }
-            Node::Boundary { negated } => {
-                let before = self.text[..position]
-                    .chars()
-                    .next_back()
-                    .is_some_and(is_word);
-                let after = self.text[position..].chars().next().is_some_and(is_word);
-                ((before != after) != *negated) && next(self, position)
-            }
+            Node::LineStart { .. }
+            | Node::LineEnd { .. }
+            | Node::TextStart
+            | Node::TextEnd
+            | Node::TextEndOrNewline
+            | Node::Boundary { .. } => self.assertion(node, position) && next(self, position),
             Node::Group { index, node } => match index {
                 None => self.run(node, position, back, next),
                 Some(group) => {
@@ -141,8 +157,22 @@ impl<'t> Exec<'t> {
                 }
             },
             Node::Concat(nodes) => self.sequence(nodes, position, back, next),
-            Node::Alternation(branches) => {
-                for branch in branches {
+            Node::Alternation { branches, starts } => {
+                let letter = if back {
+                    None
+                } else {
+                    Some(self.text.as_bytes().get(position).copied())
+                };
+                for (branch, start) in branches.iter().zip(starts) {
+                    if let (Some(letter), Some(start)) = (letter, start) {
+                        let possible = match letter {
+                            None => false,
+                            Some(byte) => !byte.is_ascii() || start >> byte & 1 == 1,
+                        };
+                        if !possible {
+                            continue;
+                        }
+                    }
                     if self.run(branch, position, back, next) {
                         return true;
                     }
@@ -225,6 +255,34 @@ impl<'t> Exec<'t> {
         }
     }
 
+    fn assertion(&self, node: &Node, position: usize) -> bool {
+        match node {
+            Node::LineStart { multiline } => {
+                position == 0 || (*multiline && self.text.as_bytes()[position - 1] == b'\n')
+            }
+            Node::LineEnd { multiline } => {
+                let rest = &self.text.as_bytes()[position..];
+                rest.is_empty() || (rest[0] == b'\n' && (*multiline || rest.len() == 1))
+            }
+            Node::TextStart => position == 0,
+            Node::TextEnd => position == self.text.len(),
+            Node::TextEndOrNewline => {
+                let rest = &self.text.as_bytes()[position..];
+                rest.is_empty() || rest == b"\n"
+            }
+            Node::Boundary { negated } => {
+                let before = self
+                    .letter_at(position, true)
+                    .is_some_and(|(letter, _)| is_word(letter));
+                let after = self
+                    .letter_at(position, false)
+                    .is_some_and(|(letter, _)| is_word(letter));
+                (before != after) != *negated
+            }
+            _ => false,
+        }
+    }
+
     fn sequence(
         &mut self,
         nodes: &[Node],
@@ -232,16 +290,44 @@ impl<'t> Exec<'t> {
         back: bool,
         next: &mut Continuation<'_, 't>,
     ) -> bool {
-        let split = if back {
-            nodes.split_last()
-        } else {
-            nodes.split_first()
-        };
-        match split {
-            None => next(self, position),
-            Some((node, rest)) => self.run(node, position, back, &mut |exec, reached| {
-                exec.sequence(rest, reached, back, next)
-            }),
+        let mut position = position;
+        let mut nodes = nodes;
+        loop {
+            let split = if back {
+                nodes.split_last()
+            } else {
+                nodes.split_first()
+            };
+            let Some((node, rest)) = split else {
+                return next(self, position);
+            };
+            match node {
+                Node::Literal { .. } | Node::Any { .. } | Node::Class { .. } => {
+                    if !self.tick() {
+                        return false;
+                    }
+                    match self.letter_at(position, back) {
+                        Some((letter, after)) if letter_matches(node, letter) => position = after,
+                        _ => return false,
+                    }
+                }
+                Node::LineStart { .. }
+                | Node::LineEnd { .. }
+                | Node::TextStart
+                | Node::TextEnd
+                | Node::TextEndOrNewline
+                | Node::Boundary { .. } => {
+                    if !self.assertion(node, position) {
+                        return false;
+                    }
+                }
+                _ => {
+                    return self.run(node, position, back, &mut |exec, reached| {
+                        exec.sequence(rest, reached, back, next)
+                    });
+                }
+            }
+            nodes = rest;
         }
     }
 
@@ -258,10 +344,12 @@ impl<'t> Exec<'t> {
             min,
             max,
             greedy,
+            follow,
         } = repeat
         else {
             return false;
         };
+        let follow = if back { None } else { *follow };
         let (min, max, greedy) = (*min, *max, *greedy);
         let iterate = |exec: &mut Self, next: &mut Continuation<'_, 't>| {
             exec.run(node, position, back, &mut |exec, reached| {
@@ -273,9 +361,12 @@ impl<'t> Exec<'t> {
         };
         if greedy {
             (count < max && iterate(self, next))
-                || (count >= min && !self.exhausted && next(self, position))
+                || (count >= min
+                    && !self.exhausted
+                    && self.can_follow(follow, position)
+                    && next(self, position))
         } else {
-            (count >= min && next(self, position))
+            (count >= min && self.can_follow(follow, position) && next(self, position))
                 || (count < max && !self.exhausted && iterate(self, next))
         }
     }
@@ -292,16 +383,18 @@ impl<'t> Exec<'t> {
             min,
             max,
             greedy,
+            follow,
         } = repeat
         else {
             return false;
         };
+        let follow = if back { None } else { *follow };
         let (min, max, greedy) = (*min, *max, *greedy);
         let mut count = 0;
         let mut current = position;
         while count < min {
             match self.letter_at(current, back) {
-                Some((letter, after)) if Self::letter_matches(node, letter) => {
+                Some((letter, after)) if letter_matches(node, letter) => {
                     current = after;
                     count += 1;
                 }
@@ -312,7 +405,7 @@ impl<'t> Exec<'t> {
             let lowest = current;
             while count < max {
                 match self.letter_at(current, back) {
-                    Some((letter, after)) if Self::letter_matches(node, letter) => {
+                    Some((letter, after)) if letter_matches(node, letter) => {
                         current = after;
                         count += 1;
                     }
@@ -323,7 +416,7 @@ impl<'t> Exec<'t> {
                 if !self.tick() {
                     return false;
                 }
-                if next(self, current) {
+                if self.can_follow(follow, current) && next(self, current) {
                     return true;
                 }
                 if current == lowest {
@@ -339,14 +432,14 @@ impl<'t> Exec<'t> {
                 if !self.tick() {
                     return false;
                 }
-                if next(self, current) {
+                if self.can_follow(follow, current) && next(self, current) {
                     return true;
                 }
                 if count >= max {
                     return false;
                 }
                 match self.letter_at(current, back) {
-                    Some((letter, after)) if Self::letter_matches(node, letter) => {
+                    Some((letter, after)) if letter_matches(node, letter) => {
                         current = after;
                         count += 1;
                     }

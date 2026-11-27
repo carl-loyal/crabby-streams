@@ -207,3 +207,85 @@ fn decimal_digits_have_values() {
     assert_eq!(crate::decimal_value('a'), None);
     assert_eq!(crate::decimal_value('\u{b2}'), None);
 }
+
+#[test]
+fn a_leading_any_repeat_finds_later_starts() {
+    assert_eq!(
+        regex(r"(.*)\1X").find("zaaX").map(|found| found.start()),
+        Some(1)
+    );
+    assert_eq!(
+        regex(r#"(?:.*(?:"|^))(?<t>b+)"#)
+            .find("ab\nbb")
+            .map(|found| found.start()),
+        None
+    );
+    let quoted = regex(r#"(?:.*(?:"|^))(?<t>b+)X"#);
+    let found = quoted.find("aa\"bbX").expect("a match");
+    assert_eq!(found.value("t"), "bb");
+    let second_line = regex(r#"(?:.*(?:"|^))(?<t>b+)X"#);
+    assert_eq!(second_line.find("a\nbbX").map(|found| found.start()), None);
+    assert_eq!(
+        regex("(?m)(?:.*(?:\"|^))(?<t>b+)X")
+            .find("a\nbbX")
+            .map(|found| found.start()),
+        Some(2)
+    );
+    assert_eq!(
+        regex("(?s).*Y").find("ab\ncY").map(|found| found.start()),
+        Some(0)
+    );
+}
+
+#[test]
+fn alternation_branches_skip_by_first_letter() {
+    let compiled = regex(r"(?i)(?<a>\bfoo)|(?<b>bar)|(?<c>x?)");
+    let found = compiled.find("BAR").expect("a match");
+    assert!(found.success("b"));
+    assert_eq!(compiled.find_iter("zz").count(), 3);
+    assert!(regex(r"(?<=(?:ab|cd))e").is_match("cde"));
+    assert!(regex(r"(?i)(?:\u212A)").is_match("k"));
+}
+
+#[test]
+fn follow_sets_keep_atomic_and_lookaround_semantics() {
+    assert!(!regex("(?>a*)ab").is_match("aaab"));
+    assert!(regex("(?=a*)ab").is_match("ab"));
+    assert_eq!(
+        regex("^(?<t>.+?)-x").find("a-b-x").map(|found| found.end()),
+        Some(5)
+    );
+    assert_eq!(
+        regex("^(?<t>.+?)(?:-|$)")
+            .find("abc")
+            .expect("a match")
+            .value("t"),
+        "abc"
+    );
+    assert_eq!(
+        regex("a*?b").find("aab").map(|found| found.start()),
+        Some(0)
+    );
+    assert!(regex(r"(?<n>a+)b\k<n>").is_match("aabaa"));
+    assert!(regex("(?:a|b)*?c").is_match("ababc"));
+    assert!(regex("(?i)^x.*?K$").is_match("xab\u{212a}"));
+}
+
+#[test]
+fn required_letters_do_not_hide_matches() {
+    assert!(regex(r"a~b").is_match("xa~b"));
+    assert!(!regex(r"a~b").is_match("xab"));
+    assert!(regex(r"(?i)K~").is_match("\u{212a}~"));
+    assert!(regex(r"(?:x|y)~").is_match("y~"));
+    assert!(regex(r"(?:x|)~").is_match("~"));
+    assert!(regex(r"(?=.*q)a").is_match("aq"));
+    assert!(!regex(r"(?=.*q)a").is_match("a"));
+    assert!(regex(r"(?<=q)a").is_match("qa"));
+    assert!(regex(r"(?!q)a").is_match("a"));
+    assert!(regex(r"q*a").is_match("a"));
+    assert!(regex(r"(?i)[k]~").is_match("\u{212a}~"));
+    assert!(regex(r"[^a]~").is_match("\u{4e00}~"));
+    assert!(regex("\u{4e00}").is_match("x\u{4e00}"));
+    assert!(!regex("\u{4e00}").is_match("x"));
+    assert!(regex(r"\w~").is_match("\u{e9}~"));
+}

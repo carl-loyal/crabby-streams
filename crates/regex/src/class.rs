@@ -95,6 +95,14 @@ impl Class {
         })
     }
 
+    pub(crate) fn ascii_only(&self) -> bool {
+        !self.negated
+            && self
+                .items
+                .iter()
+                .all(|item| matches!(item, Item::Range(_, high) if high.is_ascii()))
+    }
+
     pub(crate) fn matches(&self, letter: char, fold: bool) -> bool {
         let found = self.contains(letter)
             || (fold && (self.contains(lower(letter)) || self.contains(upper(letter))));

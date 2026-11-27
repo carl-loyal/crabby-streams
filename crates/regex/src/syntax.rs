@@ -26,6 +26,7 @@ pub(crate) enum Node {
     Class {
         class: Class,
         fold: bool,
+        ascii: u128,
     },
     LineStart {
         multiline: bool,
@@ -44,12 +45,16 @@ pub(crate) enum Node {
         node: Box<Node>,
     },
     Concat(Vec<Node>),
-    Alternation(Vec<Node>),
+    Alternation {
+        branches: Vec<Node>,
+        starts: Vec<Option<u128>>,
+    },
     Repeat {
         node: Box<Node>,
         min: u32,
         max: u32,
         greedy: bool,
+        follow: Option<u128>,
     },
     Look {
         behind: bool,
@@ -64,12 +69,155 @@ pub(crate) enum Node {
 }
 
 impl Node {
+    pub(crate) fn first(&self) -> First {
+        match self {
+            Self::Empty
+            | Self::LineStart { .. }
+            | Self::LineEnd { .. }
+            | Self::TextStart
+            | Self::TextEnd
+            | Self::TextEndOrNewline
+            | Self::Boundary { .. }
+            | Self::Look { .. } => First::EMPTY,
+            Self::Backreference { .. } => First {
+                letters: u128::MAX,
+                nullable: true,
+            },
+            Self::Literal { .. } | Self::Any { .. } | Self::Class { .. } => First {
+                letters: (0..=127u8)
+                    .filter(|code| crate::exec::letter_matches(self, char::from(*code)))
+                    .fold(0, |letters, code| letters | 1 << code),
+                nullable: false,
+            },
+            Self::Group { node, .. } | Self::Atomic(node) => node.first(),
+            Self::Concat(nodes) => {
+                let mut first = First::EMPTY;
+                for node in nodes {
+                    let next = node.first();
+                    first.letters |= next.letters;
+                    if !next.nullable {
+                        first.nullable = false;
+                        break;
+                    }
+                }
+                first
+            }
+            Self::Alternation { branches, .. } => branches.iter().fold(
+                First {
+                    letters: 0,
+                    nullable: branches.is_empty(),
+                },
+                |first, branch| {
+                    let next = branch.first();
+                    First {
+                        letters: first.letters | next.letters,
+                        nullable: first.nullable || next.nullable,
+                    }
+                },
+            ),
+            Self::Repeat { node, min, .. } => {
+                let first = node.first();
+                First {
+                    letters: first.letters,
+                    nullable: first.nullable || *min == 0,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn required(&self) -> Vec<Requirement> {
+        match self {
+            Self::Literal { letter, .. } => vec![Requirement {
+                letters: self.first().letters,
+                non_ascii: !letter.is_ascii() || self.folds_to_ascii(),
+            }],
+            Self::Class { class, .. } => vec![Requirement {
+                letters: self.first().letters,
+                non_ascii: !class.ascii_only() || self.folds_to_ascii(),
+            }],
+            Self::Group { node, .. } | Self::Atomic(node) => node.required(),
+            Self::Look {
+                negated: false,
+                node,
+                ..
+            } => node.required(),
+            Self::Repeat { node, min, .. } if *min > 0 => node.required(),
+            Self::Concat(nodes) => nodes.iter().flat_map(Self::required).collect(),
+            Self::Alternation { branches, .. } => {
+                let mut union = Requirement {
+                    letters: 0,
+                    non_ascii: false,
+                };
+                for branch in branches {
+                    let chosen = branch.required().into_iter().min_by_key(|requirement| {
+                        (requirement.non_ascii, requirement.letters.count_ones())
+                    });
+                    let Some(chosen) = chosen else {
+                        return Vec::new();
+                    };
+                    union.letters |= chosen.letters;
+                    union.non_ascii |= chosen.non_ascii;
+                }
+                vec![union]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn folds_to_ascii(&self) -> bool {
+        FOLDS_TO_ASCII
+            .iter()
+            .any(|letter| crate::exec::letter_matches(self, *letter))
+    }
+
+    pub(crate) fn leading_any(&self) -> Option<bool> {
+        match self {
+            Self::Repeat {
+                node, min: 0, max, ..
+            } if *max == UNBOUNDED => match node.as_ref() {
+                Self::Any { newline } => Some(*newline),
+                _ => None,
+            },
+            Self::Group { index: None, node } => node.leading_any(),
+            Self::Concat(nodes) => nodes.first().and_then(Self::leading_any),
+            _ => None,
+        }
+    }
+
     pub(crate) fn single_letter(&self) -> bool {
         matches!(
             self,
             Self::Literal { .. } | Self::Any { .. } | Self::Class { .. }
         )
     }
+}
+
+const FOLDS_TO_ASCII: [char; 4] = ['\u{130}', '\u{131}', '\u{17f}', '\u{212a}'];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Requirement {
+    pub(crate) letters: u128,
+    pub(crate) non_ascii: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct First {
+    pub(crate) letters: u128,
+    pub(crate) nullable: bool,
+}
+
+impl First {
+    const EMPTY: Self = Self {
+        letters: 0,
+        nullable: true,
+    };
+}
+
+fn class_node(class: Class, fold: bool) -> Node {
+    let ascii = (0..=127u8)
+        .filter(|code| class.matches(char::from(*code), fold))
+        .fold(0, |letters, code| letters | 1 << code);
+    Node::Class { class, fold, ascii }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,12 +298,52 @@ pub(crate) fn parse(pattern: &str) -> Result<Syntax, Error> {
         });
     }
     resolve(&mut root, unnamed, &references);
+    annotate(&mut root, None);
     names.sort();
     Ok(Syntax {
         root,
         group_count: unnamed + parser.names.len() + 1,
         names,
     })
+}
+
+fn then(first: First, follow: Option<u128>) -> Option<u128> {
+    if first.nullable {
+        follow.map(|follow| follow | first.letters)
+    } else {
+        Some(first.letters)
+    }
+}
+
+fn annotate(node: &mut Node, follow: Option<u128>) {
+    match node {
+        Node::Group { node, .. } => annotate(node, follow),
+        Node::Look { node, .. } | Node::Atomic(node) => annotate(node, None),
+        Node::Alternation { branches, .. } => {
+            for branch in branches {
+                annotate(branch, follow);
+            }
+        }
+        Node::Concat(nodes) => {
+            let mut after = follow;
+            for node in nodes.iter_mut().rev() {
+                let first = node.first();
+                annotate(node, after);
+                after = then(first, after);
+            }
+        }
+        Node::Repeat {
+            node: inner,
+            follow: own,
+            ..
+        } => {
+            *own = follow;
+            let first = inner.first();
+            let again = follow.map(|follow| follow | first.letters);
+            annotate(inner, again);
+        }
+        _ => {}
+    }
 }
 
 fn resolve(node: &mut Node, unnamed: usize, references: &[usize]) {
@@ -171,10 +359,22 @@ fn resolve(node: &mut Node, unnamed: usize, references: &[usize]) {
         Node::Backreference { index, .. } => {
             *index = references[*index & !REFERENCE_MARK];
         }
-        Node::Concat(nodes) | Node::Alternation(nodes) => {
+        Node::Concat(nodes) => {
             for child in nodes {
                 resolve(child, unnamed, references);
             }
+        }
+        Node::Alternation { branches, starts } => {
+            for child in branches.iter_mut() {
+                resolve(child, unnamed, references);
+            }
+            *starts = branches
+                .iter()
+                .map(|branch| {
+                    let first = branch.first();
+                    (!first.nullable).then_some(first.letters)
+                })
+                .collect();
         }
         Node::Repeat { node, .. } | Node::Look { node, .. } | Node::Atomic(node) => {
             resolve(node, unnamed, references);
@@ -244,7 +444,10 @@ impl Parser<'_> {
         Ok(if branches.len() == 1 {
             branches.pop().unwrap_or(Node::Empty)
         } else {
-            Node::Alternation(branches)
+            Node::Alternation {
+                branches,
+                starts: Vec::new(),
+            }
         })
     }
 
@@ -327,6 +530,7 @@ impl Parser<'_> {
             min,
             max,
             greedy,
+            follow: None,
         };
         self.skip_extended(flags);
         if matches!(self.peek(), Some('*' | '+' | '?')) {
@@ -362,10 +566,7 @@ impl Parser<'_> {
         let letter = self.next().ok_or(self.error("unexpected end"))?;
         Ok(match letter {
             '(' => self.group(flags)?,
-            '[' => Node::Class {
-                class: self.class()?,
-                fold: flags.ignore_case,
-            },
+            '[' => class_node(self.class()?, flags.ignore_case),
             '.' => Node::Any {
                 newline: flags.single_line,
             },
@@ -503,12 +704,14 @@ impl Parser<'_> {
 
     fn escape(&mut self, flags: Flags) -> Result<Node, Error> {
         let letter = self.next().ok_or(self.error("escape at the end"))?;
-        let shorthand = |kind, negated| Node::Class {
-            class: Class {
-                negated: false,
-                items: vec![Item::Shorthand { kind, negated }],
-            },
-            fold: false,
+        let shorthand = |kind, negated| {
+            class_node(
+                Class {
+                    negated: false,
+                    items: vec![Item::Shorthand { kind, negated }],
+                },
+                false,
+            )
         };
         Ok(match letter {
             'd' => shorthand(Shorthand::Digit, false),

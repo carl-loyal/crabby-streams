@@ -9,7 +9,7 @@ pub use syntax::Error;
 pub fn decimal_value(letter: char) -> Option<u32> {
     class::decimal_value(letter)
 }
-use syntax::Node;
+use syntax::{Node, Requirement};
 
 #[derive(Debug)]
 pub struct Regex {
@@ -17,13 +17,26 @@ pub struct Regex {
     group_count: usize,
     names: Vec<(String, usize)>,
     anchored: bool,
+    first: Option<u128>,
+    leading_any: Option<bool>,
+    required: Vec<Requirement>,
+}
+
+fn distinct(required: Vec<Requirement>) -> Vec<Requirement> {
+    let mut kept: Vec<Requirement> = Vec::with_capacity(required.len());
+    for requirement in required {
+        if !kept.contains(&requirement) {
+            kept.push(requirement);
+        }
+    }
+    kept
 }
 
 fn starts_anchored(node: &Node) -> bool {
     match node {
         Node::LineStart { multiline: false } | Node::TextStart => true,
         Node::Concat(nodes) => nodes.first().is_some_and(starts_anchored),
-        Node::Alternation(branches) => branches.iter().all(starts_anchored),
+        Node::Alternation { branches, .. } => branches.iter().all(starts_anchored),
         Node::Group { node, .. } | Node::Atomic(node) => starts_anchored(node),
         _ => false,
     }
@@ -32,8 +45,12 @@ fn starts_anchored(node: &Node) -> bool {
 impl Regex {
     pub fn new(pattern: &str) -> Result<Self, Error> {
         let syntax = syntax::parse(pattern)?;
+        let first = syntax.root.first();
         Ok(Self {
             anchored: starts_anchored(&syntax.root),
+            first: (!first.nullable).then_some(first.letters),
+            leading_any: syntax.root.leading_any(),
+            required: distinct(syntax.root.required()),
             root: syntax.root,
             group_count: syntax.group_count,
             names: syntax.names,
@@ -59,11 +76,40 @@ impl Regex {
     }
 
     pub fn find_at<'r, 't>(&'r self, text: &'t str, from: usize) -> Option<Match<'r, 't>> {
+        if !self.required.is_empty() {
+            let mut seen = 0u128;
+            let mut non_ascii = false;
+            for byte in text.bytes() {
+                if byte.is_ascii() {
+                    seen |= 1 << byte;
+                } else {
+                    non_ascii = true;
+                }
+            }
+            let present = |requirement: &Requirement| {
+                seen & requirement.letters != 0 || (non_ascii && requirement.non_ascii)
+            };
+            if !self.required.iter().all(present) {
+                return None;
+            }
+        }
         let mut exec = Exec::new(text);
         let mut start = from;
         loop {
             if self.anchored && start > 0 {
                 return None;
+            }
+            if let Some(letters) = self.first {
+                let bytes = text.as_bytes();
+                while let Some(byte) = bytes.get(start) {
+                    if !byte.is_ascii() || letters >> byte & 1 == 1 {
+                        break;
+                    }
+                    start += 1;
+                }
+                if start == text.len() || (self.anchored && start > 0) {
+                    return None;
+                }
             }
             exec.captures.clear();
             let mut end = start;
@@ -82,7 +128,11 @@ impl Regex {
             if exec.exhausted {
                 return None;
             }
-            start += text[start..].chars().next()?.len_utf8();
+            start = match self.leading_any {
+                Some(true) => return None,
+                Some(false) => start + text[start..].find('\n')? + 1,
+                None => start + text[start..].chars().next()?.len_utf8(),
+            };
         }
     }
 
