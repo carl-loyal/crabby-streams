@@ -3,9 +3,11 @@ const BITS_PER_LETTER: u32 = 6;
 const LETTER_MASK: u32 = 0x3f;
 const BYTE_MASK: u32 = 0xff;
 const BITS_PER_BYTE: u32 = 8;
+const BYTES_PER_GROUP: usize = 3;
+const LETTERS_PER_GROUP: usize = 4;
 
 pub fn encode(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut text = String::with_capacity(bytes.len().div_ceil(BYTES_PER_GROUP) * LETTERS_PER_GROUP);
     let mut buffer = 0u32;
     let mut bits = 0u32;
     for byte in bytes {
@@ -26,19 +28,12 @@ pub fn encode(bytes: &[u8]) -> String {
 }
 
 fn value(letter: u8) -> Option<u32> {
-    let value = match letter {
-        b'A'..=b'Z' => letter - b'A',
-        b'a'..=b'z' => letter - b'a' + 26,
-        b'0'..=b'9' => letter - b'0' + 52,
-        b'-' => 62,
-        b'_' => 63,
-        _ => return None,
-    };
-    Some(u32::from(value))
+    let position = ALPHABET.iter().position(|candidate| *candidate == letter)?;
+    u32::try_from(position).ok()
 }
 
 pub fn decode(text: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
+    let mut bytes = Vec::with_capacity(text.len() * BYTES_PER_GROUP / LETTERS_PER_GROUP);
     let mut buffer = 0u32;
     let mut bits = 0u32;
     for letter in text.bytes() {

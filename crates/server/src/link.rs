@@ -4,11 +4,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use crabby_auth::{Error, HelperSession, Sessions, Transport};
-use crabby_config::oidc;
+use crabby_auth::{Error, HelperSession, Sessions, Transport, login_timeout};
 
 use crate::jellyfin::Shared;
-use crate::web::{self, escape, iso8601, now, same_secret};
+use crate::web::{self, escape, now, same_secret};
 
 const PAGE: &str = include_str!("../helper/page.html");
 const STYLE: &str = include_str!("../helper/style.css");
@@ -132,7 +131,7 @@ fn signed_in<T: Transport>(
             escape(&device.name),
             escape(&device.client),
             escape(&device.version),
-            escape(&iso8601(device.last_seen)[..10]),
+            escape(&crabby_meta::date(device.last_seen)),
             escape(&device.device_id),
         ));
     }
@@ -187,17 +186,13 @@ pub async fn style() -> Response {
     response
 }
 
-fn login_timeout() -> i64 {
-    i64::try_from(oidc::LOGIN_TIMEOUT.as_secs()).unwrap_or(i64::MAX)
-}
-
 pub async fn login<T: Transport>(State(auth): Shared<T>) -> Response {
     match auth.begin_login(now()).await {
         Ok(start) => {
             let mut response = redirect(&start.url);
             response.headers_mut().append(
                 header::SET_COOKIE,
-                set_cookie(LOGIN_COOKIE, &start.state, login_timeout()),
+                set_cookie(LOGIN_COOKIE, &start.cookie, login_timeout()),
             );
             response
         }
@@ -216,11 +211,11 @@ pub async fn callback<T: Transport>(
     let mut parameters = web::query(&uri);
     let state = parameters.remove("state").unwrap_or_default();
     let code = parameters.remove("code").unwrap_or_default();
-    let expected = web::cookie(&headers, LOGIN_COOKIE).unwrap_or_default();
-    let mut response = if state.is_empty() || code.is_empty() || !same_secret(&state, expected) {
+    let cookie = web::cookie(&headers, LOGIN_COOKIE).unwrap_or_default();
+    let mut response = if state.is_empty() || code.is_empty() || cookie.is_empty() {
         redirect("/link?done=login-failed")
     } else {
-        match auth.finish_login(&state, &code, now()).await {
+        match auth.finish_login(cookie, &state, &code, now()).await {
             Ok(linked) => {
                 for warning in &linked.warnings {
                     eprintln!("{}: user {}: {warning}", crate::NAME, linked.user.id.0);

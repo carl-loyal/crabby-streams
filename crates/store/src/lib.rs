@@ -21,6 +21,7 @@ use writer::{Deferred, Durable, FLUSH_INTERVAL, Message, Pending, PendingKey, St
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITER_THREAD: &str = "crabby-store-writer";
 const REFRESH_TOKEN_PURPOSE: &str = "refresh-token";
+const EXTERNAL_PURPOSE: &str = "external";
 
 pub type TokenHash = [u8; 32];
 
@@ -151,6 +152,10 @@ fn configure(connection: &Connection) -> Result<(), Error> {
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
+}
+
+fn external_purpose(purpose: &str) -> Vec<u8> {
+    format!("{EXTERNAL_PURPOSE}:{purpose}").into_bytes()
 }
 
 fn refresh_token_purpose(user: UserId) -> Vec<u8> {
@@ -548,6 +553,14 @@ impl Store {
                 })
             })
             .optional()?)
+    }
+
+    pub fn seal(&self, purpose: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+        self.key.seal(&external_purpose(purpose), plaintext)
+    }
+
+    pub fn unseal(&self, purpose: &str, sealed: &[u8]) -> Result<Vec<u8>, Error> {
+        self.key.open(&external_purpose(purpose), sealed)
     }
 
     pub async fn prune_failures(&self, now: i64) -> Result<(), Error> {

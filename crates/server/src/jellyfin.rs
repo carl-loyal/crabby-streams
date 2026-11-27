@@ -11,8 +11,6 @@ use serde_json::{Value, json};
 use crate::ids;
 use crate::web::{self, iso8601, now};
 
-const QUICK_CONNECT_ONLY: &str =
-    "This server accepts only Quick Connect. Open the link page of the server to authorize a code.";
 const AUTHENTICATION_PROVIDER: &str =
     "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 const PASSWORD_RESET_PROVIDER: &str =
@@ -235,7 +233,11 @@ pub async fn authenticate_with_quick_connect<T: Transport>(
 }
 
 pub async fn authenticate_by_name() -> Response {
-    (StatusCode::UNAUTHORIZED, QUICK_CONNECT_ONLY).into_response()
+    let message = format!(
+        "This server accepts only Quick Connect. Open {}/link in a browser to authorize a code.",
+        crabby_config::PUBLIC_URL.trim_end_matches('/')
+    );
+    (StatusCode::UNAUTHORIZED, message).into_response()
 }
 
 pub async fn public_users() -> Json<Value> {

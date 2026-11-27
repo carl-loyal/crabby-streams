@@ -164,6 +164,20 @@ impl QuickConnect {
         Ok(pending.client.clone())
     }
 
+    pub fn remove_user(&self, user: UserId) {
+        let mut state = self.state();
+        let State {
+            requests, codes, ..
+        } = &mut *state;
+        requests.retain(|_, pending| {
+            let keep = pending.user != Some(user);
+            if !keep {
+                codes.remove(&pending.code);
+            }
+            keep
+        });
+    }
+
     pub fn redeem(&self, secret: &str, now: i64) -> Result<Redeemed, Error> {
         let mut state = self.state();
         state.prune(now);

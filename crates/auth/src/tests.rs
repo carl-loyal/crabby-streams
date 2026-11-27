@@ -138,6 +138,12 @@ struct ProviderState {
     key_fetches: u32,
     serial: u32,
     token_lifetime: i64,
+    without_userinfo: bool,
+    refresh_without_id_token: bool,
+    without_refresh_token: bool,
+    without_key_id: bool,
+    extra_payload: Map<String, Value>,
+    refresh_failure: Option<(u16, &'static str)>,
 }
 
 struct Provider {
@@ -162,6 +168,12 @@ impl Provider {
                 key_fetches: 0,
                 serial: 0,
                 token_lifetime: TOKEN_LIFETIME,
+                without_userinfo: false,
+                refresh_without_id_token: false,
+                without_refresh_token: false,
+                without_key_id: false,
+                extra_payload: Map::new(),
+                refresh_failure: None,
             }),
         })
     }
@@ -208,16 +220,30 @@ impl Provider {
             "iat": NOW,
             "exp": NOW + state.token_lifetime,
         });
+        let login = nonce.is_some();
         if let Some(nonce) = state.nonce_override.clone().or(nonce) {
             payload["nonce"] = json!(nonce);
         }
+        for (name, value) in &state.extra_payload {
+            payload[name] = value.clone();
+        }
         let key = state.keys.last().expect("a signing key");
-        json!({
+        let id_token = if state.without_key_id {
+            key.sign_raw(&json!({"alg": "ES256"}), &payload)
+        } else {
+            key.sign(&payload)
+        };
+        let mut body = json!({
             "token_type": "Bearer",
             "access_token": access,
-            "refresh_token": refresh,
-            "id_token": key.sign(&payload),
-        })
+        });
+        if !state.without_refresh_token {
+            body["refresh_token"] = json!(refresh);
+        }
+        if login || !state.refresh_without_id_token {
+            body["id_token"] = json!(id_token);
+        }
+        body
     }
 
     fn token(&self, form: &HashMap<String, String>) -> Reply {
@@ -242,6 +268,12 @@ impl Provider {
                 }
             }
             "refresh_token" => {
+                if let Some((status, error)) = state.refresh_failure {
+                    return Reply {
+                        status,
+                        body: json!({"error": error}),
+                    };
+                }
                 if state.revoked || state.refresh_token.as_ref() != Some(&form["refresh_token"]) {
                     return invalid;
                 }
@@ -259,16 +291,16 @@ impl Transport for Provider {
     async fn get(&self, url: &str, bearer: Option<&Secret>) -> Result<Reply, Error> {
         let mut state = self.state();
         if url == format!("{}/.well-known/openid-configuration", oidc::ISSUER) {
-            return Ok(Reply {
-                status: 200,
-                body: json!({
-                    "issuer": oidc::ISSUER,
-                    "authorization_endpoint": AUTHORIZATION_URL,
-                    "token_endpoint": TOKEN_URL,
-                    "userinfo_endpoint": userinfo_url(),
-                    "jwks_uri": keys_url(),
-                }),
+            let mut body = json!({
+                "issuer": oidc::ISSUER,
+                "authorization_endpoint": AUTHORIZATION_URL,
+                "token_endpoint": TOKEN_URL,
+                "jwks_uri": keys_url(),
             });
+            if !state.without_userinfo {
+                body["userinfo_endpoint"] = json!(userinfo_url());
+            }
+            return Ok(Reply { status: 200, body });
         }
         if url == keys_url() {
             state.key_fetches += 1;
@@ -323,7 +355,7 @@ fn client(device_id: &str) -> Client {
 async fn linked(auth: &Auth<Arc<Provider>>, provider: &Provider) -> Linked {
     let start = auth.begin_login(NOW).await.expect("a login");
     let code = provider.approve(&start.url);
-    auth.finish_login(&start.state, &code, NOW)
+    auth.finish_login(&start.cookie, &start.state, &code, NOW)
         .await
         .expect("a finished login")
 }
@@ -547,16 +579,122 @@ async fn a_login_state_works_one_time() {
     let start = auth.begin_login(NOW).await.expect("a login");
     let code = provider.approve(&start.url);
     assert!(matches!(
-        auth.finish_login("other-state", &code, NOW).await,
+        auth.finish_login(&start.cookie, "other-state", &code, NOW)
+            .await,
         Err(Error::UnknownLogin)
     ));
-    auth.finish_login(&start.state, &code, NOW)
+    auth.finish_login(&start.cookie, &start.state, &code, NOW)
         .await
         .expect("a login");
     assert!(matches!(
-        auth.finish_login(&start.state, &code, NOW).await,
-        Err(Error::UnknownLogin)
+        auth.finish_login(&start.cookie, &start.state, &code, NOW)
+            .await,
+        Err(Error::Provider(_))
     ));
+}
+
+#[tokio::test]
+async fn a_changed_login_cookie_fails() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let other_directory = TestDirectory::new();
+    let other = Auth::new(other_directory.store(), provider.clone());
+    let start = auth.begin_login(NOW).await.expect("a login");
+    let code = provider.approve(&start.url);
+    let mut changed = start.cookie.clone().into_bytes();
+    let last = changed.len() - 2;
+    changed[last] = if changed[last] == b'A' { b'B' } else { b'A' };
+    let changed = String::from_utf8(changed).expect("ASCII");
+    for cookie in ["", "not-a-cookie", changed.as_str()] {
+        assert!(matches!(
+            auth.finish_login(cookie, &start.state, &code, NOW).await,
+            Err(Error::UnknownLogin)
+        ));
+    }
+    assert!(matches!(
+        other
+            .finish_login(&start.cookie, &start.state, &code, NOW)
+            .await,
+        Ok(_) | Err(Error::UnknownLogin)
+    ));
+    assert!(!start.cookie.contains(&start.state));
+}
+
+#[tokio::test]
+async fn many_started_logins_do_not_block_a_login() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    for _ in 0..1000 {
+        auth.begin_login(NOW).await.expect("a login");
+    }
+    linked(&auth, &provider).await;
+}
+
+#[tokio::test]
+async fn a_login_without_a_refresh_token_fails() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    provider.state().without_refresh_token = true;
+    let auth = Auth::new(directory.store(), provider.clone());
+    let start = auth.begin_login(NOW).await.expect("a login");
+    let code = provider.approve(&start.url);
+    assert!(matches!(
+        auth.finish_login(&start.cookie, &start.state, &code, NOW)
+            .await,
+        Err(Error::Provider(_))
+    ));
+    assert!(auth.store().users().expect("a read").is_empty());
+}
+
+#[tokio::test]
+async fn wrong_token_claims_fail() {
+    let changes: [(&str, Value); 4] = [
+        ("azp", json!("other-client")),
+        ("nbf", json!(NOW + 3600)),
+        ("iat", Value::Null),
+        ("aud", json!(["other-client", oidc::CLIENT_ID])),
+    ];
+    for (name, value) in changes {
+        let directory = TestDirectory::new();
+        let provider = Provider::new();
+        provider
+            .state()
+            .extra_payload
+            .insert(name.to_owned(), value);
+        let auth = Auth::new(directory.store(), provider.clone());
+        let start = auth.begin_login(NOW).await.expect("a login");
+        let code = provider.approve(&start.url);
+        assert!(
+            matches!(
+                auth.finish_login(&start.cookie, &start.state, &code, NOW)
+                    .await,
+                Err(Error::Token(_))
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_without_a_key_id_gets_new_keys() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    provider.state().without_key_id = true;
+    let auth = Auth::new(directory.store(), provider.clone());
+    linked(&auth, &provider).await;
+    {
+        let mut state = provider.state();
+        state.keys.push(SigningKey::new("second"));
+        state.published = 2;
+    }
+    let start = auth.begin_login(NOW + 120).await.expect("a login");
+    let code = provider.approve(&start.url);
+    auth.finish_login(&start.cookie, &start.state, &code, NOW + 120)
+        .await
+        .expect("a login with the new key");
+    assert_eq!(provider.state().key_fetches, 2);
 }
 
 #[tokio::test]
@@ -568,7 +706,8 @@ async fn a_late_login_expires() {
     let code = provider.approve(&start.url);
     let late = NOW + oidc::LOGIN_TIMEOUT.as_secs() as i64 + 1;
     assert!(matches!(
-        auth.finish_login(&start.state, &code, late).await,
+        auth.finish_login(&start.cookie, &start.state, &code, late)
+            .await,
         Err(Error::Expired | Error::UnknownLogin)
     ));
 }
@@ -591,7 +730,8 @@ async fn a_wrong_nonce_or_issuer_or_expiry_fails() {
         let code = provider.approve(&start.url);
         assert!(
             matches!(
-                auth.finish_login(&start.state, &code, NOW).await,
+                auth.finish_login(&start.cookie, &start.state, &code, NOW)
+                    .await,
                 Err(Error::Token(_))
             ),
             "{change}"
@@ -614,7 +754,7 @@ async fn a_new_signing_key_is_fetched_once() {
     }
     let start = auth.begin_login(NOW + 120).await.expect("a login");
     let code = provider.approve(&start.url);
-    auth.finish_login(&start.state, &code, NOW + 120)
+    auth.finish_login(&start.cookie, &start.state, &code, NOW + 120)
         .await
         .expect("a login with the new key");
     assert_eq!(provider.state().key_fetches, 2);
@@ -625,7 +765,8 @@ async fn a_new_signing_key_is_fetched_once() {
     let start = auth.begin_login(NOW + 130).await.expect("a login");
     let code = provider.approve(&start.url);
     assert!(matches!(
-        auth.finish_login(&start.state, &code, NOW + 130).await,
+        auth.finish_login(&start.cookie, &start.state, &code, NOW + 130)
+            .await,
         Err(Error::Token(_))
     ));
     assert_eq!(provider.state().key_fetches, 2);
@@ -829,4 +970,106 @@ async fn an_unreachable_provider_keeps_the_devices() {
             .expect("a read")
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn a_code_authorized_before_a_revocation_gives_no_token() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let user = linked(&auth, &provider).await.user;
+    let status = auth.initiate(client("device-1"), NOW).expect("a request");
+    auth.authorize(user.id, &status.code, NOW)
+        .expect("authorized");
+    provider.state().revoked = true;
+    assert_eq!(
+        auth.refresh(user.id, NOW + 10).await.expect("a refresh"),
+        Refreshed::Revoked
+    );
+    assert!(auth.authenticate(&status.secret, NOW + 11).await.is_err());
+    assert!(auth.store().devices(user.id).expect("a read").is_empty());
+}
+
+#[tokio::test]
+async fn a_refresh_without_claims_keeps_the_user() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    provider.set_claim(oidc::claims::QUALITY, json!("2160p"));
+    let auth = Auth::new(directory.store(), provider.clone());
+    let user = linked(&auth, &provider).await.user;
+    {
+        let mut state = provider.state();
+        state.without_userinfo = true;
+        state.refresh_without_id_token = true;
+    }
+    let fresh = Auth::new(directory.store(), provider.clone());
+    let before = fresh
+        .store()
+        .refresh_token(user.id)
+        .expect("a read")
+        .expect("a token")
+        .expose()
+        .to_owned();
+    assert_eq!(
+        fresh.refresh(user.id, NOW + 10).await.expect("a refresh"),
+        Refreshed::Updated {
+            warnings: Vec::new()
+        }
+    );
+    let after = fresh
+        .store()
+        .user(user.id)
+        .expect("a read")
+        .expect("a user");
+    assert_eq!(after.name, "alice");
+    assert_eq!(
+        Preferences::from_json(&after.preferences).quality,
+        Quality::P2160
+    );
+    let rotated = fresh
+        .store()
+        .refresh_token(user.id)
+        .expect("a read")
+        .expect("a token");
+    assert_ne!(rotated.expose(), before);
+}
+
+#[tokio::test]
+async fn provider_errors_other_than_invalid_grant_keep_the_devices() {
+    for failure in [
+        (500, "server_error"),
+        (400, "invalid_client"),
+        (401, "invalid_request"),
+    ] {
+        let directory = TestDirectory::new();
+        let provider = Provider::new();
+        let auth = Auth::new(directory.store(), provider.clone());
+        let user = linked(&auth, &provider).await.user;
+        let status = auth.initiate(client("device-1"), NOW).expect("a request");
+        auth.authorize(user.id, &status.code, NOW)
+            .expect("authorized");
+        auth.authenticate(&status.secret, NOW)
+            .await
+            .expect("a token");
+        provider.state().refresh_failure = Some(failure);
+        assert!(
+            auth.refresh(user.id, NOW + 10).await.is_err(),
+            "{failure:?}"
+        );
+        assert_eq!(auth.store().devices(user.id).expect("a read").len(), 1);
+        provider.state().refresh_failure = None;
+        assert!(matches!(
+            auth.refresh(user.id, NOW + 20).await,
+            Ok(Refreshed::Updated { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_reply_hides_its_body() {
+    let reply = Reply {
+        status: 200,
+        body: json!({"refresh_token": "secret-token"}),
+    };
+    assert!(!format!("{reply:?}").contains("secret-token"));
 }

@@ -63,6 +63,14 @@ impl Harness {
             .upsert_user("subject-1", "Alice <i>", "{}", web::now())
             .await
             .expect("a user");
+        store
+            .set_refresh_token(
+                user.id,
+                Some(&Secret::from("refresh-1".to_owned())),
+                web::now(),
+            )
+            .await
+            .expect("a refresh token");
         let auth = Arc::new(Auth::new(store, Offline));
         let session = auth
             .sessions()

@@ -12,9 +12,9 @@ use std::fmt;
 
 pub use claims::{Category, Preferences, Warning, preferences};
 pub use client::{Authorization, Client};
-pub use oidc::{Egress, Identity, LoginStart, Oidc, Reply, Transport, redirect_uri};
+pub use oidc::{Egress, Identity, Login, Oidc, Reply, Transport, login_timeout, redirect_uri};
 pub use quick_connect::{QuickConnect, Redeemed, Status};
-pub use service::{Auth, Authenticated, Linked, Refreshed};
+pub use service::{Auth, Authenticated, Linked, LoginStart, Refreshed};
 pub use sessions::{HelperSession, Sessions};
 
 const DEVICE_TOKEN_BYTES: usize = 32;

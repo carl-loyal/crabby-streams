@@ -59,15 +59,33 @@ this directory in the ``STATE_DIRECTORY`` variable.
 Identity provider
 =================
 
-Make an OAuth2 client in Kanidm with the client ID of the build settings. Set
-this redirect URL:
+Make an OAuth2 client in Kanidm with the client ID of the build settings.
+These examples use the default settings and the group ``media``:
 
-.. code-block:: text
+.. code-block:: console
 
-   <public-url>/link/callback
+   kanidm system oauth2 create crabby-streams crabby-streams <public-url>
+   kanidm system oauth2 add-redirect-url crabby-streams \
+     <public-url>/link/callback
+   kanidm system oauth2 update-scope-map crabby-streams media \
+     openid profile email
+   kanidm system oauth2 prefer-short-username crabby-streams
+   kanidm system oauth2 show-basic-secret crabby-streams
+
+Put the client secret in the ``oidc-client-secret`` file. Only the members
+of a group in the scope map can log in. If you do not set the short user
+name, the user name has the domain.
 
 The claims of the user set the language, the quality, the categories and the
-anime audio. The build settings give the names of the claims.
+anime audio. The build settings give the names of the claims. Make a claim
+map for each claim. For example:
+
+.. code-block:: console
+
+   kanidm system oauth2 update-claim-map crabby-streams \
+     media_language media de
+   kanidm system oauth2 update-claim-map crabby-streams \
+     media_categories media anime
 
 Libraries
 =========

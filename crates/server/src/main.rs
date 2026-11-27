@@ -7,6 +7,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::routing::{get, post};
@@ -16,6 +17,7 @@ use crabby_meta::{Live, Meta, Source};
 use crabby_store::Store;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
 const NAME: &str = env!("CARGO_PKG_NAME");
@@ -23,6 +25,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE_ERROR: u8 = 2;
 const STATE_VARIABLE: &str = "STATE_DIRECTORY";
 const DATABASE_FILE: &str = "state.sqlite";
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
 
@@ -120,7 +123,11 @@ fn router<T: Transport + 'static>(auth: Arc<Auth<T>>) -> Router {
         .with_state(auth)
 }
 
-async fn refresh_all<T: Transport>(auth: &Auth<T>) {
+async fn stopped(mut stop: watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopping| *stopping).await;
+}
+
+async fn refresh_all<T: Transport>(auth: &Auth<T>, stop: &watch::Receiver<bool>) {
     let users = match auth.store().users() {
         Ok(users) => users,
         Err(error) => {
@@ -129,6 +136,9 @@ async fn refresh_all<T: Transport>(auth: &Auth<T>) {
         }
     };
     for user in users {
+        if *stop.borrow() {
+            return;
+        }
         match auth.refresh(user.id, web::now()).await {
             Ok(Refreshed::Updated { warnings }) => {
                 for warning in warnings {
@@ -146,12 +156,14 @@ async fn refresh_all<T: Transport>(auth: &Auth<T>) {
     }
 }
 
-async fn refresh_loop<T: Transport>(auth: Arc<Auth<T>>) {
+async fn refresh_loop<T: Transport>(auth: Arc<Auth<T>>, stop: watch::Receiver<bool>) {
     let mut ticker = tokio::time::interval(oidc::REFRESH_INTERVAL);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        ticker.tick().await;
-        refresh_all(&auth).await;
+        tokio::select! {
+            _ = ticker.tick() => refresh_all(&auth, &stop).await,
+            () = stopped(stop.clone()) => return,
+        }
     }
 }
 
@@ -200,19 +212,35 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let refresher = tokio::spawn(refresh_loop(Arc::clone(&auth)));
+    let (stop, stop_receiver) = watch::channel(false);
+    let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));
     let maintainer = tokio::spawn(metadata_loop(Arc::clone(&meta), Arc::clone(&store)));
-    let served = axum::serve(listener, router(Arc::clone(&auth)))
-        .with_graceful_shutdown(async move {
+    let server =
+        axum::serve(listener, router(Arc::clone(&auth))).with_graceful_shutdown(async move {
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = tokio::signal::ctrl_c() => {}
             }
-        })
-        .await;
-    refresher.abort();
+            let _ = stop.send(true);
+        });
+    let served = tokio::select! {
+        served = async { server.await } => served,
+        () = async {
+            stopped(stop_receiver).await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => {
+            eprintln!("{NAME}: the open connections did not close in time");
+            Ok(())
+        }
+    };
     maintainer.abort();
-    let _ = refresher.await;
+    if tokio::time::timeout(SHUTDOWN_GRACE, &mut refresher)
+        .await
+        .is_err()
+    {
+        refresher.abort();
+        eprintln!("{NAME}: the refresh did not stop in time");
+    }
     let _ = maintainer.await;
     drop(meta);
     drop(auth);

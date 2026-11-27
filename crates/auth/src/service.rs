@@ -1,15 +1,18 @@
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crabby_config::credentials::Secret;
 use crabby_store::{Device, NewDevice, Store, User, UserId};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::claims::Warning;
-use crate::oidc::{Identity, LoginStart, Oidc, Transport};
+use crate::oidc::{Identity, Login, Oidc, Transport};
 use crate::quick_connect::{QuickConnect, Status};
 use crate::sessions::Sessions;
-use crate::{Client, DeviceToken, Error, token_hash};
+use crate::{Client, DeviceToken, Error, base64url, token_hash};
+
+const LOGIN_PURPOSE: &str = "login";
 
 pub struct Auth<T> {
     store: Arc<Store>,
@@ -17,6 +20,23 @@ pub struct Auth<T> {
     quick_connect: QuickConnect,
     sessions: Sessions,
     refreshing: AsyncMutex<()>,
+    unsaved: Mutex<HashMap<UserId, Secret>>,
+}
+
+pub struct LoginStart {
+    pub url: String,
+    pub state: String,
+    pub cookie: String,
+}
+
+impl fmt::Debug for LoginStart {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("LoginStart").finish_non_exhaustive()
+    }
+}
+
+fn same(left: &str, right: &str) -> bool {
+    left.len() == right.len() && btls::memcmp::eq(left.as_bytes(), right.as_bytes())
 }
 
 pub struct Linked {
@@ -57,7 +77,14 @@ impl<T: Transport> Auth<T> {
             quick_connect: QuickConnect::new(),
             sessions: Sessions::default(),
             refreshing: AsyncMutex::new(()),
+            unsaved: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn unsaved(&self) -> MutexGuard<'_, HashMap<UserId, Secret>> {
+        self.unsaved
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn store(&self) -> &Store {
@@ -73,11 +100,44 @@ impl<T: Transport> Auth<T> {
     }
 
     pub async fn begin_login(&self, now: i64) -> Result<LoginStart, Error> {
-        self.oidc.begin(now).await
+        let (url, login) = self.oidc.begin(now).await?;
+        let sealed = self.store.seal(LOGIN_PURPOSE, login.to_text().as_bytes())?;
+        Ok(LoginStart {
+            url,
+            state: login.state,
+            cookie: base64url::encode(&sealed),
+        })
     }
 
-    async fn apply(&self, identity: &Identity, now: i64) -> Result<User, Error> {
-        let user = self
+    fn open_login(&self, cookie: &str, state: &str) -> Result<Login, Error> {
+        let login = base64url::decode(cookie)
+            .and_then(|sealed| self.store.unseal(LOGIN_PURPOSE, &sealed).ok())
+            .and_then(|text| String::from_utf8(text).ok())
+            .and_then(|text| Login::parse(&text))
+            .ok_or(Error::UnknownLogin)?;
+        if !same(&login.state, state) {
+            return Err(Error::UnknownLogin);
+        }
+        Ok(login)
+    }
+
+    async fn save_token(&self, user: UserId, token: Secret, now: i64) {
+        match self.store.set_refresh_token(user, Some(&token), now).await {
+            Ok(()) => {
+                self.unsaved().remove(&user);
+            }
+            Err(error) => {
+                eprintln!(
+                    "crabby-auth: the refresh token of user {} is kept in memory: {error}",
+                    user.0
+                );
+                self.unsaved().insert(user, token);
+            }
+        }
+    }
+
+    async fn upsert(&self, identity: &Identity, now: i64) -> Result<User, Error> {
+        Ok(self
             .store
             .upsert_user(
                 &identity.subject,
@@ -85,20 +145,26 @@ impl<T: Transport> Auth<T> {
                 &identity.preferences.to_json(),
                 now,
             )
-            .await?;
-        if let Some(token) = &identity.refresh_token {
-            self.store
-                .set_refresh_token(user.id, Some(token), now)
-                .await?;
-        }
-        Ok(user)
+            .await?)
     }
 
-    pub async fn finish_login(&self, state: &str, code: &str, now: i64) -> Result<Linked, Error> {
-        let identity = self.oidc.finish(state, code, now).await?;
+    pub async fn finish_login(
+        &self,
+        cookie: &str,
+        state: &str,
+        code: &str,
+        now: i64,
+    ) -> Result<Linked, Error> {
+        let login = self.open_login(cookie, state)?;
+        let mut identity = self.oidc.finish(&login, code, now).await?;
+        let token = identity.refresh_token.take().ok_or(Error::Provider(
+            "the identity provider gave no refresh token",
+        ))?;
         let user = {
             let _guard = self.refreshing.lock().await;
-            self.apply(&identity, now).await?
+            let user = self.upsert(&identity, now).await?;
+            self.save_token(user.id, token, now).await;
+            user
         };
         let session = self.sessions.create(user.id, now)?;
         Ok(Linked {
@@ -113,12 +179,26 @@ impl<T: Transport> Auth<T> {
         let Some(stored) = self.store.user(user)? else {
             return Ok(Refreshed::NoToken);
         };
-        let Some(token) = self.store.refresh_token(user)? else {
-            return Ok(Refreshed::NoToken);
+        let unsaved = self.unsaved().remove(&user);
+        let in_memory = unsaved.is_some();
+        let token = match unsaved {
+            Some(token) => token,
+            None => match self.store.refresh_token(user)? {
+                Some(token) => token,
+                None => return Ok(Refreshed::NoToken),
+            },
         };
         match self.oidc.refresh(&stored.subject, &token, now).await {
-            Ok(identity) => {
-                self.apply(&identity, now).await?;
+            Ok(mut identity) => {
+                let rotated = identity.refresh_token.take();
+                match rotated {
+                    Some(rotated) => self.save_token(user, rotated, now).await,
+                    None if in_memory => self.save_token(user, token, now).await,
+                    None => {}
+                }
+                if identity.claims_known {
+                    self.upsert(&identity, now).await?;
+                }
                 Ok(Refreshed::Updated {
                     warnings: identity.warnings,
                 })
@@ -127,11 +207,18 @@ impl<T: Transport> Auth<T> {
                 self.revoke_user(user, now).await?;
                 Ok(Refreshed::Revoked)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                if in_memory {
+                    self.save_token(user, token, now).await;
+                }
+                Err(error)
+            }
         }
     }
 
     async fn revoke_user(&self, user: UserId, now: i64) -> Result<(), Error> {
+        self.unsaved().remove(&user);
+        self.quick_connect.remove_user(user);
         self.store.revoke_devices(user).await?;
         self.store
             .set_refresh_token(user, None::<&Secret>, now)
@@ -157,6 +244,11 @@ impl<T: Transport> Auth<T> {
             .store
             .user(redeemed.user)?
             .ok_or(Error::NotAuthorized)?;
+        let linked =
+            self.unsaved().contains_key(&user.id) || self.store.refresh_token(user.id)?.is_some();
+        if !linked {
+            return Err(Error::NotAuthorized);
+        }
         let token = DeviceToken::generate()?;
         let client = &redeemed.client;
         self.store

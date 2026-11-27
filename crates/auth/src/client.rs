@@ -28,6 +28,8 @@ impl fmt::Debug for Authorization {
     }
 }
 
+const BITS_PER_HEX_DIGIT: u32 = 4;
+
 fn hex_value(byte: u8) -> Option<u8> {
     u8::try_from(char::from(byte).to_digit(HEX_RADIX)?).ok()
 }
@@ -42,7 +44,7 @@ fn decode(text: &str) -> String {
             b'%' if index + 2 < bytes.len() => {
                 match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
                     (Some(high), Some(low)) => {
-                        decoded.push(high << 4 | low);
+                        decoded.push(high << BITS_PER_HEX_DIGIT | low);
                         index += 2;
                     }
                     _ => decoded.push(b'%'),

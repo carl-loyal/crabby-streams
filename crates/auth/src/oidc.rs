@@ -1,7 +1,7 @@
-use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::ops::Range;
+use std::sync::Arc;
 
 use crabby_config::credentials::Secret;
 use crabby_config::oidc;
@@ -23,20 +23,30 @@ const REFRESH_TOKEN: &str = "refresh_token";
 const INVALID_GRANT: &str = "invalid_grant";
 const CLOCK_SKEW_SECONDS: i64 = 60;
 const KEY_REFETCH_SECONDS: i64 = 60;
-const MAX_PENDING_LOGINS: usize = 256;
 const RANDOM_BYTES: usize = 32;
 const HTTP_BAD_REQUEST: u16 = 400;
 const HTTP_UNAUTHORIZED: u16 = 401;
+const HTTP_SUCCESS: Range<u16> = 200..300;
+const LOGIN_FIELDS: usize = 4;
+const LOGIN_SEPARATOR: char = '.';
 
-#[derive(Debug)]
 pub struct Reply {
     pub status: u16,
     pub body: Value,
 }
 
+impl fmt::Debug for Reply {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Reply")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Reply {
     fn success(&self) -> bool {
-        (200..300).contains(&self.status)
+        HTTP_SUCCESS.contains(&self.status)
     }
 
     fn error_code(&self) -> Option<&str> {
@@ -130,20 +140,52 @@ struct KeySet {
     fetched: Option<i64>,
 }
 
-struct PendingLogin {
+pub struct Login {
+    pub state: String,
     verifier: String,
     nonce: String,
     started: i64,
 }
 
-pub struct LoginStart {
-    pub url: String,
-    pub state: String,
+impl fmt::Debug for Login {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Login")
+            .field("started", &self.started)
+            .finish_non_exhaustive()
+    }
 }
 
-impl fmt::Debug for LoginStart {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("LoginStart").finish_non_exhaustive()
+fn token_text(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+impl Login {
+    pub fn to_text(&self) -> String {
+        [
+            self.state.as_str(),
+            &self.verifier,
+            &self.nonce,
+            &self.started.to_string(),
+        ]
+        .join(&LOGIN_SEPARATOR.to_string())
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let fields: Vec<&str> = text.split(LOGIN_SEPARATOR).collect();
+        let [state, verifier, nonce, started] = <[&str; LOGIN_FIELDS]>::try_from(fields).ok()?;
+        if ![state, verifier, nonce].into_iter().all(token_text) {
+            return None;
+        }
+        Some(Self {
+            state: state.to_owned(),
+            verifier: verifier.to_owned(),
+            nonce: nonce.to_owned(),
+            started: started.parse().ok()?,
+        })
     }
 }
 
@@ -153,6 +195,7 @@ pub struct Identity {
     pub preferences: Preferences,
     pub warnings: Vec<Warning>,
     pub refresh_token: Option<Secret>,
+    pub claims_known: bool,
 }
 
 impl fmt::Debug for Identity {
@@ -193,6 +236,12 @@ impl Tokens {
 }
 
 fn audience_matches(claims: &Map<String, Value>) -> bool {
+    if claims
+        .get("azp")
+        .is_some_and(|party| party.as_str() != Some(oidc::CLIENT_ID))
+    {
+        return false;
+    }
     match claims.get("aud") {
         Some(Value::String(audience)) => audience == oidc::CLIENT_ID,
         Some(Value::Array(audiences)) => {
@@ -218,8 +267,12 @@ fn validate(claims: &Map<String, Value>, nonce: Option<&str>, now: i64) -> Resul
         Some(expiry) if expiry + CLOCK_SKEW_SECONDS > now => {}
         _ => return Err(Error::Token("the token has expired")),
     }
-    if number("iat").is_some_and(|issued| issued > now + CLOCK_SKEW_SECONDS) {
-        return Err(Error::Token("the token is from the future"));
+    match number("iat") {
+        Some(issued) if issued <= now + CLOCK_SKEW_SECONDS => {}
+        _ => return Err(Error::Token("the token has no valid issue time")),
+    }
+    if number("nbf").is_some_and(|start| start > now + CLOCK_SKEW_SECONDS) {
+        return Err(Error::Token("the token is not valid yet"));
     }
     if let Some(expected) = nonce
         && claims.get("nonce").and_then(Value::as_str) != Some(expected)
@@ -269,7 +322,6 @@ pub struct Oidc<T> {
     redirect_uri: String,
     endpoints: OnceCell<Endpoints>,
     keys: AsyncMutex<KeySet>,
-    logins: Mutex<HashMap<String, PendingLogin>>,
 }
 
 impl<T: Transport> Oidc<T> {
@@ -279,14 +331,7 @@ impl<T: Transport> Oidc<T> {
             redirect_uri: redirect_uri(),
             endpoints: OnceCell::new(),
             keys: AsyncMutex::new(KeySet::default()),
-            logins: Mutex::new(HashMap::new()),
         }
-    }
-
-    fn logins(&self) -> MutexGuard<'_, HashMap<String, PendingLogin>> {
-        self.logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     async fn endpoints(&self) -> Result<&Endpoints, Error> {
@@ -313,7 +358,7 @@ impl<T: Transport> Oidc<T> {
             .await
     }
 
-    pub async fn begin(&self, now: i64) -> Result<LoginStart, Error> {
+    pub async fn begin(&self, now: i64) -> Result<(String, Login), Error> {
         let endpoints = self.endpoints().await?;
         let state = random::url_token::<RANDOM_BYTES>()?;
         let verifier = random::url_token::<RANDOM_BYTES>()?;
@@ -330,29 +375,19 @@ impl<T: Transport> Oidc<T> {
             .append_pair("nonce", &nonce)
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", CODE_CHALLENGE_METHOD);
-        let mut logins = self.logins();
-        let timeout = login_timeout();
-        logins.retain(|_, login| now - login.started <= timeout);
-        if logins.len() >= MAX_PENDING_LOGINS {
-            return Err(Error::Busy);
-        }
-        logins.insert(
-            state.clone(),
-            PendingLogin {
+        Ok((
+            url.into(),
+            Login {
+                state,
                 verifier,
                 nonce,
                 started: now,
             },
-        );
-        Ok(LoginStart {
-            url: url.into(),
-            state,
-        })
+        ))
     }
 
-    pub async fn finish(&self, state: &str, code: &str, now: i64) -> Result<Identity, Error> {
-        let login = self.logins().remove(state).ok_or(Error::UnknownLogin)?;
-        if now - login.started > login_timeout() {
+    pub async fn finish(&self, login: &Login, code: &str, now: i64) -> Result<Identity, Error> {
+        if now - login.started > login_timeout() || login.started > now + CLOCK_SKEW_SECONDS {
             return Err(Error::Expired);
         }
         let endpoints = self.endpoints().await?;
@@ -413,11 +448,22 @@ impl<T: Transport> Oidc<T> {
                 if validate(&claims, None, now)? != subject {
                     return Err(Error::Token("the subject changed"));
                 }
-                claims
+                Some(claims)
             }
-            None => Map::new(),
+            None => None,
         };
-        self.identity(subject.to_owned(), claims, tokens).await
+        if claims.is_none() && self.endpoints().await?.userinfo.is_none() {
+            return Ok(Identity {
+                subject: subject.to_owned(),
+                name: String::new(),
+                preferences: Preferences::default(),
+                warnings: Vec::new(),
+                refresh_token: tokens.refresh_token,
+                claims_known: false,
+            });
+        }
+        self.identity(subject.to_owned(), claims.unwrap_or_default(), tokens)
+            .await
     }
 
     async fn identity(
@@ -447,6 +493,7 @@ impl<T: Transport> Oidc<T> {
             preferences,
             warnings,
             refresh_token: tokens.refresh_token,
+            claims_known: true,
         })
     }
 
@@ -455,18 +502,21 @@ impl<T: Transport> Oidc<T> {
         if keys.fetched.is_none() {
             self.fetch_keys(&mut keys, now).await?;
         }
-        match jwt::verify(token, &keys.keys) {
-            Err(TokenError::UnknownKey)
-                if keys
-                    .fetched
-                    .is_none_or(|fetched| now - fetched >= KEY_REFETCH_SECONDS)
-                    && jwt::key_id(token).is_some() =>
-            {
-                self.fetch_keys(&mut keys, now).await?;
-                jwt::verify(token, &keys.keys).map_err(token_error)
-            }
-            result => result.map_err(token_error),
+        let result = jwt::verify(token, &keys.keys);
+        let named = jwt::key_id(token).is_some();
+        let stale_keys = match result {
+            Err(TokenError::UnknownKey) => named,
+            Err(TokenError::Signature) => !named,
+            _ => false,
+        };
+        let may_refetch = keys
+            .fetched
+            .is_none_or(|fetched| now - fetched >= KEY_REFETCH_SECONDS);
+        if stale_keys && may_refetch {
+            self.fetch_keys(&mut keys, now).await?;
+            return jwt::verify(token, &keys.keys).map_err(token_error);
         }
+        result.map_err(token_error)
     }
 
     async fn fetch_keys(&self, keys: &mut KeySet, now: i64) -> Result<(), Error> {
@@ -481,6 +531,6 @@ impl<T: Transport> Oidc<T> {
     }
 }
 
-fn login_timeout() -> i64 {
+pub fn login_timeout() -> i64 {
     i64::try_from(oidc::LOGIN_TIMEOUT.as_secs()).unwrap_or(i64::MAX)
 }
