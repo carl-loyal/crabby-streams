@@ -1,3 +1,4 @@
+use crate::pattern::bounded;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -226,6 +227,10 @@ fn end(capture: Option<Capture<'_>>) -> usize {
 }
 
 pub fn parse_episode_title(title: &str) -> Option<ParsedEpisode> {
+    bounded(|| episode_title(title)).flatten()
+}
+
+fn episode_title(title: &str) -> Option<ParsedEpisode> {
     if reject_before_parsing(Flavor::Series, title) {
         return None;
     }

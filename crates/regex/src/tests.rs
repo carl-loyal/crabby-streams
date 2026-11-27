@@ -1,7 +1,35 @@
-use crate::Regex;
+use crate::{Exhausted, Match, Regex};
 
-fn regex(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a valid pattern")
+struct Checked(Regex);
+
+impl Checked {
+    fn group_index(&self, name: &str) -> Option<usize> {
+        self.0.group_index(name)
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text).expect("a search within the budget")
+    }
+
+    fn find<'r, 't>(&'r self, text: &'t str) -> Option<Match<'r, 't>> {
+        self.0.find(text).expect("a search within the budget")
+    }
+
+    fn find_iter<'r, 't>(&'r self, text: &'t str) -> impl Iterator<Item = Match<'r, 't>> {
+        self.0
+            .find_iter(text)
+            .map(|found| found.expect("a search within the budget"))
+    }
+
+    fn replace_all(&self, text: &str, replacement: &str) -> String {
+        self.0
+            .replace_all(text, replacement)
+            .expect("a search within the budget")
+    }
+}
+
+fn regex(pattern: &str) -> Checked {
+    Checked(Regex::new(pattern).expect("a valid pattern"))
 }
 
 fn captures(pattern: &str, text: &str, name: &str) -> Vec<String> {
@@ -151,8 +179,8 @@ fn unicode_classes_follow_dotnet() {
 #[test]
 fn catastrophic_backtracking_stops() {
     let text = format!("{}b", "a".repeat(64));
-    assert!(regex("^(a+)+$").find(&text).is_none());
-    assert!(regex("^(a|a)+$").find(&text).is_none());
+    assert_eq!(regex("^(a+)+$").0.is_match(&text), Err(Exhausted));
+    assert_eq!(regex("^(a|a)+$").0.is_match(&text), Err(Exhausted));
 }
 
 #[test]
@@ -288,4 +316,136 @@ fn required_letters_do_not_hide_matches() {
     assert!(regex("\u{4e00}").is_match("x\u{4e00}"));
     assert!(!regex("\u{4e00}").is_match("x"));
     assert!(regex(r"\w~").is_match("\u{e9}~"));
+}
+
+#[test]
+fn case_folding_follows_dotnet_en_us() {
+    assert!(regex("(?i)^[a-z]+$").is_match("\u{130}"));
+    assert!(regex("(?i)^i$").is_match("\u{130}"));
+    assert!(!regex("(?i)^[A-Z]+$").is_match("\u{131}"));
+    assert!(!regex("(?i)^[A-Z]+$").is_match("\u{17f}"));
+    assert!(!regex("(?i)^s$").is_match("\u{17f}"));
+    assert!(regex("(?i)^k$").is_match("\u{212a}"));
+    assert!(regex("(?i)^\u{e5}$").is_match("\u{212b}"));
+    assert!(regex("(?i)^\u{df}$").is_match("\u{1e9e}"));
+    assert!(regex("(?i)^\u{e9}$").is_match("\u{c9}"));
+    assert!(!regex("^\u{e9}$").is_match("\u{c9}"));
+    assert!(!regex("(?i)^\u{10428}$").is_match("\u{10400}"));
+}
+
+#[test]
+fn only_the_listed_letters_fold_into_ascii() {
+    let folding: Vec<char> = crate::tables::CASE_CYCLE
+        .iter()
+        .filter(|(member, _)| !member.is_ascii())
+        .filter(|(member, _)| crate::class::equivalents(*member).any(|letter| letter.is_ascii()))
+        .map(|(member, _)| *member)
+        .collect();
+    assert_eq!(folding, crate::syntax::FOLDS_TO_ASCII);
+}
+
+#[test]
+fn joiners_are_word_letters_only_for_boundaries() {
+    assert!(!regex(r"\w").is_match("\u{200d}"));
+    assert!(regex(r"\W").is_match("\u{200d}"));
+    assert!(!regex(r"a\b").is_match("a\u{200d}"));
+}
+
+fn spans(pattern: &str, text: &str, group: &str) -> Vec<(usize, usize)> {
+    regex(pattern)
+        .find(text)
+        .map(|found| {
+            found
+                .captures(group)
+                .map(|capture| (capture.start(), capture.end()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_empty_iteration_is_recorded_once_the_minimum_is_reached() {
+    assert_eq!(spans("(?<g>a?)*", "b", "g"), [(0, 0)]);
+    assert_eq!(spans("(?<g>a?)*", "ab", "g"), [(0, 1), (1, 1)]);
+    assert_eq!(spans("(?<g>a?){2,}", "b", "g"), [(0, 0), (0, 0)]);
+    assert_eq!(spans("(?<g>a?){3}", "b", "g"), [(0, 0), (0, 0), (0, 0)]);
+    assert_eq!(spans("(?<g>a|b?)*c", "abc", "g"), [(0, 1), (1, 2), (2, 2)]);
+    assert_eq!(spans("(?<g>a*)*?x", "bx", "g"), []);
+    assert_eq!(spans("(?<g>(?=a))*a", "a", "g"), [(0, 0)]);
+}
+
+#[test]
+fn dotnet_rejects_these_patterns() {
+    for pattern in [
+        "x{3}{2}",
+        "x{3}*",
+        "x{2,}?{2}",
+        r"(a)\2",
+        r"(a)\9",
+        r"(a)(b)\3",
+        r"(?<x>a)\2",
+        r"(a)\1\2",
+        r"(?<5>a)\4",
+        r"(?<n>a)\k<m>",
+    ] {
+        assert!(Regex::new(pattern).is_err(), "{pattern}");
+    }
+    assert!(regex("x{3}?").is_match("xxx"));
+    assert!(regex("x{a}{2}").is_match("x{a}}"));
+    assert!(regex(r"\1(a)").find("aa").is_none());
+    assert!(regex(r"(?<5>a)\5").is_match("aa"));
+}
+
+#[test]
+fn deep_backtracking_stops_at_the_stack_limit() {
+    let deep = regex(r"^(?:ab)*$");
+    let long = "ab".repeat(200_000);
+    let result = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || deep.0.is_match(&long))
+        .expect("a thread")
+        .join()
+        .expect("no stack overflow");
+    assert_eq!(result, Err(Exhausted));
+    let separators = regex(r"^(?:(?:[-_\W](?<![)\[!])))*x");
+    let text = format!("{}x", "- ".repeat(50_000));
+    let result = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || separators.0.is_match(&text))
+        .expect("a thread")
+        .join()
+        .expect("no stack overflow");
+    assert_eq!(result, Err(Exhausted));
+}
+
+#[test]
+fn moderate_depth_still_matches() {
+    assert!(regex(r"^(?:ab)*$").is_match(&"ab".repeat(500)));
+}
+
+#[test]
+fn a_used_step_budget_is_an_error() {
+    let catastrophic = regex("^(a+)+$");
+    let text = format!("{}b", "a".repeat(40));
+    assert_eq!(catastrophic.0.is_match(&text), Err(Exhausted));
+    assert_eq!(catastrophic.0.find_iter(&text).collect::<Vec<_>>().len(), 1);
+    assert!(catastrophic.0.replace_all(&text, "x").is_err());
+}
+
+#[test]
+fn letters_and_digits_follow_dotnet() {
+    for letter in ['a', 'Z', '7', '\u{e9}', '\u{5b57}', '\u{661}', '\u{2c6}'] {
+        assert!(crate::is_letter_or_digit(letter), "{letter:?}");
+    }
+    for letter in [
+        '_',
+        ' ',
+        '\u{bd}',
+        '\u{903}',
+        '\u{2160}',
+        '\u{300}',
+        '\u{1d400}',
+    ] {
+        assert!(!crate::is_letter_or_digit(letter), "{letter:?}");
+    }
 }

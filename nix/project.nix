@@ -208,11 +208,16 @@ in
           for document in $(find . -name '*.rst'); do
             rst2pseudoxml --exit-status=1 "$document" >/dev/null
           done
-          if find . -path ./crates/parse/tests/data -prune -o -type f -print0 \
-            | LC_ALL=C xargs -0 grep -lP '[^\x00-\x7F]'; then
-            echo "These files have characters that are not ASCII"
-            exit 1
-          fi
+          find . -path ./crates/parse/tests/data -prune -o -type f -print0 >"$TMPDIR/files"
+          while IFS= read -r -d "" file; do
+            status=0
+            LC_ALL=C grep -qP '[^\x00-\x7F]' "$file" || status=$?
+            case $status in
+              0) echo "$file has characters that are not ASCII"; exit 1 ;;
+              1) ;;
+              *) echo "grep failed on $file"; exit 1 ;;
+            esac
+          done <"$TMPDIR/files"
           touch $out
         '';
   };

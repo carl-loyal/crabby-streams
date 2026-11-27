@@ -1,6 +1,30 @@
+use std::cell::Cell;
 use std::sync::OnceLock;
 
-use crabby_regex::{Match, Regex};
+use crabby_regex::{Exhausted, Match, Regex};
+
+thread_local! {
+    static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn checked<T>(result: Result<T, Exhausted>, fallback: impl FnOnce() -> T) -> T {
+    result.unwrap_or_else(|_| {
+        EXHAUSTED.set(true);
+        fallback()
+    })
+}
+
+pub(crate) fn all<'r, 't>(regex: &'r Regex, text: &'t str) -> Vec<Match<'r, 't>> {
+    checked(regex.find_iter(text).collect(), Vec::new)
+}
+
+pub(crate) fn bounded<T>(parse: impl FnOnce() -> T) -> Option<T> {
+    let outer = EXHAUSTED.replace(false);
+    let value = parse();
+    let exhausted = EXHAUSTED.get();
+    EXHAUSTED.set(outer || exhausted);
+    (!exhausted).then_some(value)
+}
 
 pub(crate) struct Pattern {
     source: &'static str,
@@ -24,23 +48,35 @@ impl Pattern {
     }
 
     pub(crate) fn is_match(&self, text: &str) -> bool {
-        self.get().is_match(text)
+        checked(self.get().is_match(text), || false)
     }
 
     pub(crate) fn find<'r, 't>(&'r self, text: &'t str) -> Option<Match<'r, 't>> {
-        self.get().find(text)
+        checked(self.get().find(text), || None)
     }
 
     pub(crate) fn last<'r, 't>(&'r self, text: &'t str) -> Option<Match<'r, 't>> {
-        self.get().find_iter(text).last()
+        self.all(text).pop()
     }
 
     pub(crate) fn all<'r, 't>(&'r self, text: &'t str) -> Vec<Match<'r, 't>> {
-        self.get().find_iter(text).collect()
+        all(self.get(), text)
     }
 
     pub(crate) fn replace(&self, text: &str, replacement: &str) -> String {
-        self.get().replace_all(text, replacement)
+        checked(self.get().replace_all(text, replacement), || {
+            text.to_owned()
+        })
+    }
+
+    pub(crate) fn replace_with(
+        &self,
+        text: &str,
+        replace: impl FnMut(&Match<'_, '_>) -> String,
+    ) -> String {
+        checked(self.get().replace_all_with(text, replace), || {
+            text.to_owned()
+        })
     }
 }
 

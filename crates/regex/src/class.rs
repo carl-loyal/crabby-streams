@@ -1,4 +1,4 @@
-use crate::tables::{DIGIT, WORD};
+use crate::tables::{CASE_CYCLE, DIGIT, LETTER_OR_DIGIT, WORD};
 
 fn in_ranges(ranges: &[(char, char)], letter: char) -> bool {
     ranges
@@ -18,8 +18,12 @@ pub(crate) fn is_word(letter: char) -> bool {
     if letter.is_ascii() {
         letter.is_ascii_alphanumeric() || letter == '_'
     } else {
-        in_ranges(&WORD, letter) || matches!(letter, '\u{200c}' | '\u{200d}')
+        in_ranges(&WORD, letter)
     }
+}
+
+pub(crate) fn is_boundary_word(letter: char) -> bool {
+    is_word(letter) || matches!(letter, '\u{200c}' | '\u{200d}')
 }
 
 pub(crate) fn is_digit(letter: char) -> bool {
@@ -38,24 +42,29 @@ pub(crate) fn decimal_value(letter: char) -> Option<u32> {
         .then(|| (u32::from(letter) - u32::from(low)) % 10)
 }
 
+pub(crate) fn is_letter_or_digit(letter: char) -> bool {
+    in_ranges(&LETTER_OR_DIGIT, letter)
+}
+
 pub(crate) fn is_space(letter: char) -> bool {
     letter.is_whitespace()
 }
 
-pub(crate) fn lower(letter: char) -> char {
-    let mut folded = letter.to_lowercase();
-    match (folded.next(), folded.next()) {
-        (Some(single), None) => single,
-        _ => letter,
-    }
+fn next_equivalent(letter: char) -> Option<char> {
+    CASE_CYCLE
+        .binary_search_by_key(&letter, |(member, _)| *member)
+        .ok()
+        .map(|found| CASE_CYCLE[found].1)
 }
 
-pub(crate) fn upper(letter: char) -> char {
-    let mut folded = letter.to_uppercase();
-    match (folded.next(), folded.next()) {
-        (Some(single), None) => single,
-        _ => letter,
-    }
+pub(crate) fn equivalents(letter: char) -> impl Iterator<Item = char> {
+    std::iter::successors(Some(letter), move |current| {
+        next_equivalent(*current).filter(|following| *following != letter)
+    })
+}
+
+pub(crate) fn equivalent(left: char, right: char) -> bool {
+    equivalents(left).any(|letter| letter == right)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,8 +113,11 @@ impl Class {
     }
 
     pub(crate) fn matches(&self, letter: char, fold: bool) -> bool {
-        let found = self.contains(letter)
-            || (fold && (self.contains(lower(letter)) || self.contains(upper(letter))));
+        let found = if fold {
+            equivalents(letter).any(|equivalent| self.contains(equivalent))
+        } else {
+            self.contains(letter)
+        };
         found != self.negated
     }
 }

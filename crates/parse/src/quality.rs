@@ -1,5 +1,6 @@
 use crate::Flavor;
 use crate::pattern::Pattern;
+use crate::pattern::bounded;
 use crate::text::{contains_ignore_case, last_extension, path_extension};
 use crate::{radarr, sonarr};
 
@@ -391,6 +392,10 @@ fn patterns(flavor: Flavor) -> &'static Patterns {
 }
 
 pub fn parse_quality(flavor: Flavor, name: &str) -> QualityModel {
+    bounded(|| quality(flavor, name)).unwrap_or_else(|| QualityModel::unknown(flavor))
+}
+
+fn quality(flavor: Flavor, name: &str) -> QualityModel {
     if name.trim().is_empty() {
         return QualityModel::unknown(flavor);
     }
@@ -434,6 +439,10 @@ fn is_sd(resolution: Resolution) -> bool {
 }
 
 pub fn parse_quality_name(flavor: Flavor, name: &str) -> QualityModel {
+    bounded(|| quality_name(flavor, name)).unwrap_or_else(|| QualityModel::unknown(flavor))
+}
+
+fn quality_name(flavor: Flavor, name: &str) -> QualityModel {
     let normalized = name.replace('_', " ");
     let normalized = normalized.trim();
     let patterns = patterns(flavor);
@@ -743,7 +752,7 @@ fn parse_revision(patterns: &Patterns, name: &str, normalized: &str) -> Revision
         revision.version = bumped;
         revision.repack = true;
     }
-    let real = patterns.real.get().find_iter(name).count();
+    let real = patterns.real.all(name).len();
     revision.real = u32::try_from(real).unwrap_or(u32::MAX);
     revision
 }

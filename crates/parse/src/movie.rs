@@ -1,3 +1,4 @@
+use crate::pattern::bounded;
 use crabby_regex::Match;
 
 use crate::Flavor;
@@ -74,18 +75,20 @@ pub(crate) fn simplify(flavor: Flavor, release_title: &str) -> String {
     let simple = common.website_prefix.replace(&simple);
     let simple = common.website_postfix.replace(&simple);
     let simple = common.clean_torrent_suffix.replace(&simple);
-    clean_quality_brackets
-        .get()
-        .replace_all_with(&simple, |found| {
-            if parse_quality_name(flavor, found.as_str()).quality() == Quality::Unknown {
-                found.as_str().to_owned()
-            } else {
-                String::new()
-            }
-        })
+    clean_quality_brackets.replace_with(&simple, |found| {
+        if parse_quality_name(flavor, found.as_str()).quality() == Quality::Unknown {
+            found.as_str().to_owned()
+        } else {
+            String::new()
+        }
+    })
 }
 
 pub fn parse_movie_title(title: &str, is_directory: bool) -> Option<ParsedMovie> {
+    bounded(|| movie_title(title, is_directory)).flatten()
+}
+
+fn movie_title(title: &str, is_directory: bool) -> Option<ParsedMovie> {
     if reject_before_parsing(Flavor::Movie, title) {
         return None;
     }
@@ -203,9 +206,8 @@ fn movie_titles(found: &Match<'_, '_>) -> Option<(Vec<String>, u32)> {
     let unbracketed = radarr::BRACKETED_ALTERNATIVE_TITLE.replace(&movie_name, "$1 AKA $2");
     let mut titles = vec![movie_name.clone()];
     let mut start = 0;
-    let splitter = radarr::ALTERNATIVE_TITLE.get();
     let mut pieces = Vec::new();
-    for separator in splitter.find_iter(&unbracketed) {
+    for separator in radarr::ALTERNATIVE_TITLE.all(&unbracketed) {
         pieces.push(&unbracketed[start..separator.start()]);
         start = separator.end();
     }

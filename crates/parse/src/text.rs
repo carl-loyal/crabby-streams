@@ -41,7 +41,7 @@ pub(crate) fn remove_file_extension(flavor: Flavor, title: &str) -> String {
         Flavor::Movie => &radarr::FILE_EXTENSION,
         Flavor::Series => &sonarr::FILE_EXTENSION,
     };
-    pattern.get().replace_all_with(title, |found| {
+    pattern.replace_with(title, |found| {
         let extension = found.as_str().to_lowercase();
         if extension_quality(flavor, &extension).is_some()
             || USENET_EXTENSIONS.contains(&extension.as_str())
@@ -73,5 +73,5 @@ pub(crate) fn byte_offset(text: &str, unit: usize) -> Option<usize> {
 }
 
 pub(crate) fn has_letter_or_digit(text: &str) -> bool {
-    text.chars().any(char::is_alphanumeric)
+    text.chars().any(crabby_regex::is_letter_or_digit)
 }

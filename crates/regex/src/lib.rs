@@ -4,10 +4,15 @@ mod syntax;
 mod tables;
 
 use exec::Exec;
+pub use exec::Exhausted;
 pub use syntax::Error;
 
 pub fn decimal_value(letter: char) -> Option<u32> {
     class::decimal_value(letter)
+}
+
+pub fn is_letter_or_digit(letter: char) -> bool {
+    class::is_letter_or_digit(letter)
 }
 use syntax::{Node, Requirement};
 
@@ -67,15 +72,34 @@ impl Regex {
             .map(|found| self.names[found].1)
     }
 
-    pub fn is_match(&self, text: &str) -> bool {
-        self.find(text).is_some()
+    pub fn is_match(&self, text: &str) -> Result<bool, Exhausted> {
+        Ok(self.find(text)?.is_some())
     }
 
-    pub fn find<'r, 't>(&'r self, text: &'t str) -> Option<Match<'r, 't>> {
+    pub fn find<'r, 't>(&'r self, text: &'t str) -> Result<Option<Match<'r, 't>>, Exhausted> {
         self.find_at(text, 0)
     }
 
-    pub fn find_at<'r, 't>(&'r self, text: &'t str, from: usize) -> Option<Match<'r, 't>> {
+    pub fn find_at<'r, 't>(
+        &'r self,
+        text: &'t str,
+        from: usize,
+    ) -> Result<Option<Match<'r, 't>>, Exhausted> {
+        let mut exec = Exec::new(text);
+        let found = self.search(&mut exec, text, from);
+        if exec.exhausted {
+            Err(Exhausted)
+        } else {
+            Ok(found)
+        }
+    }
+
+    fn search<'r, 't>(
+        &'r self,
+        exec: &mut Exec<'t>,
+        text: &'t str,
+        from: usize,
+    ) -> Option<Match<'r, 't>> {
         if !self.required.is_empty() {
             let mut seen = 0u128;
             let mut non_ascii = false;
@@ -93,7 +117,6 @@ impl Regex {
                 return None;
             }
         }
-        let mut exec = Exec::new(text);
         let mut start = from;
         loop {
             if self.anchored && start > 0 {
@@ -144,7 +167,7 @@ impl Regex {
         }
     }
 
-    pub fn replace_all(&self, text: &str, replacement: &str) -> String {
+    pub fn replace_all(&self, text: &str, replacement: &str) -> Result<String, Exhausted> {
         self.replace_all_with(text, |found| found.expand(replacement))
     }
 
@@ -152,16 +175,17 @@ impl Regex {
         &self,
         text: &str,
         mut replace: impl FnMut(&Match<'_, '_>) -> String,
-    ) -> String {
+    ) -> Result<String, Exhausted> {
         let mut output = String::with_capacity(text.len());
         let mut copied = 0;
         for found in self.find_iter(text) {
+            let found = found?;
             output.push_str(&text[copied..found.start]);
             output.push_str(&replace(&found));
             copied = found.end;
         }
         output.push_str(&text[copied..]);
-        output
+        Ok(output)
     }
 }
 
@@ -172,13 +196,20 @@ pub struct Matches<'r, 't> {
 }
 
 impl<'r, 't> Iterator for Matches<'r, 't> {
-    type Item = Match<'r, 't>;
+    type Item = Result<Match<'r, 't>, Exhausted>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let from = self.next?;
-        let Some(found) = self.regex.find_at(self.text, from) else {
-            self.next = None;
-            return None;
+        let found = match self.regex.find_at(self.text, from) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                self.next = None;
+                return None;
+            }
+            Err(exhausted) => {
+                self.next = None;
+                return Some(Err(exhausted));
+            }
         };
         self.next = if found.end > found.start {
             Some(found.end)
@@ -188,7 +219,7 @@ impl<'r, 't> Iterator for Matches<'r, 't> {
                 .next()
                 .map(|letter| found.end + letter.len_utf8())
         };
-        Some(found)
+        Some(Ok(found))
     }
 }
 

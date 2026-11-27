@@ -1,4 +1,5 @@
 use crate::Flavor;
+use crate::pattern::bounded;
 use crate::pattern::{Pattern, Replace};
 use crate::text::{parse_int, remove_file_extension};
 use crate::{radarr, sonarr};
@@ -62,6 +63,10 @@ static SERIES_PATTERNS: Patterns = Patterns {
 };
 
 pub fn parse_release_group(flavor: Flavor, title: &str) -> Option<String> {
+    bounded(|| release_group(flavor, title)).flatten()
+}
+
+fn release_group(flavor: Flavor, title: &str) -> Option<String> {
     let patterns = match flavor {
         Flavor::Movie => &MOVIE_PATTERNS,
         Flavor::Series => &SERIES_PATTERNS,

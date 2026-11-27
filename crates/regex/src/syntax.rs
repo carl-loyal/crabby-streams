@@ -192,7 +192,7 @@ impl Node {
     }
 }
 
-const FOLDS_TO_ASCII: [char; 4] = ['\u{130}', '\u{131}', '\u{17f}', '\u{212a}'];
+pub(crate) const FOLDS_TO_ASCII: [char; 2] = ['\u{130}', '\u{212a}'];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Requirement {
@@ -251,6 +251,7 @@ struct Parser<'p> {
     position: usize,
     unnamed: usize,
     names: Vec<String>,
+    numbered: Vec<usize>,
     references: Vec<GroupReference>,
 }
 
@@ -263,6 +264,7 @@ pub(crate) fn parse(pattern: &str) -> Result<Syntax, Error> {
         position: 0,
         unnamed: 0,
         names: Vec::new(),
+        numbered: Vec::new(),
         references: Vec::new(),
     };
     let mut root = parser.alternation(Flags::default())?;
@@ -276,12 +278,18 @@ pub(crate) fn parse(pattern: &str) -> Result<Syntax, Error> {
         .enumerate()
         .map(|(order, name)| (name.clone(), unnamed + 1 + order))
         .collect();
+    let known = |number: usize| {
+        (1..=unnamed).contains(&number)
+            || names.iter().any(|(_, index)| *index == number)
+            || parser.numbered.contains(&number)
+    };
     let mut references = Vec::with_capacity(parser.references.len());
     for reference in parser.references {
         references.push(match reference {
-            GroupReference::Unnamed(ordinal) => ordinal,
-            GroupReference::Number(number) if number <= unnamed + names.len() => number,
-            GroupReference::Number(_) => {
+            GroupReference::Unnamed(number) | GroupReference::Number(number) if known(number) => {
+                number
+            }
+            GroupReference::Unnamed(_) | GroupReference::Number(_) => {
                 return Err(Error {
                     position: 0,
                     message: "reference to an unknown group",
@@ -533,7 +541,10 @@ impl Parser<'_> {
             follow: None,
         };
         self.skip_extended(flags);
-        if matches!(self.peek(), Some('*' | '+' | '?')) {
+        let position = self.position;
+        let counted = self.peek() == Some('{') && self.counted().is_some();
+        self.position = position;
+        if counted || matches!(self.peek(), Some('*' | '+' | '?')) {
             return Err(self.error("nested quantifier"));
         }
         Ok(node)
@@ -657,6 +668,7 @@ impl Parser<'_> {
 
     fn named_group(&mut self, name: &str) -> usize {
         if let Ok(number) = name.parse::<usize>() {
+            self.numbered.push(number);
             return number;
         }
         let order = self

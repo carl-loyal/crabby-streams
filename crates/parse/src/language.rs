@@ -1,3 +1,4 @@
+use crate::pattern::bounded;
 use std::sync::LazyLock;
 
 use crabby_regex::Regex;
@@ -379,6 +380,10 @@ fn add_groups(
 }
 
 pub fn parse_languages(flavor: Flavor, title: &str) -> Vec<Language> {
+    bounded(|| languages(flavor, title)).unwrap_or_else(|| vec![Language::Unknown])
+}
+
+fn languages(flavor: Flavor, title: &str) -> Vec<Language> {
     let mut languages = match flavor {
         Flavor::Movie => movie_languages(title),
         Flavor::Series => series_languages(title),
@@ -420,10 +425,10 @@ pub fn parse_languages(flavor: Flavor, title: &str) -> Vec<Language> {
 fn movie_languages(title: &str) -> Vec<Language> {
     let mut languages = Vec::new();
     add_words(&mut languages, &title.to_lowercase(), MOVIE_WORDS);
-    for found in radarr::CASE_SENSITIVE_LANGUAGE.get().find_iter(title) {
+    for found in radarr::CASE_SENSITIVE_LANGUAGE.all(title) {
         add_groups(&mut languages, &found, MOVIE_CASE_SENSITIVE_GROUPS);
     }
-    for found in radarr::LANGUAGE.get().find_iter(title) {
+    for found in radarr::LANGUAGE.all(title) {
         add_groups(&mut languages, &found, MOVIE_GROUPS);
     }
     languages
@@ -447,7 +452,7 @@ fn series_languages(title: &str) -> Vec<Language> {
     if let Some(found) = sonarr::CASE_SENSITIVE_LANGUAGE.find(&title) {
         add_groups(&mut languages, &found, SERIES_CASE_SENSITIVE_GROUPS);
     }
-    for found in SERIES_LANGUAGE.find_iter(&title) {
+    for found in crate::pattern::all(&SERIES_LANGUAGE, &title) {
         add_groups(&mut languages, &found, SERIES_GROUPS);
     }
     if lower.contains("english") {

@@ -43,6 +43,65 @@ struct Check {
     multi_season: Option<bool>,
     split_episode: Option<bool>,
     special: Option<bool>,
+    directory: Option<bool>,
+    primary_title: Option<String>,
+    titles: Option<Vec<String>>,
+    loose_title: Option<String>,
+    year: Option<u32>,
+    title_without_year: Option<String>,
+    title_year: Option<i32>,
+    any: Option<bool>,
+    quality_known: Option<bool>,
+    release_title: Option<String>,
+    all_titles: Option<Vec<String>>,
+    loose_series_title: Option<String>,
+}
+
+fn loose(title: &str) -> String {
+    title
+        .chars()
+        .filter(|letter| letter.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn check_movie(report: &mut Report, check: &Check) {
+    let parsed = parse_movie_title(&check.title, check.directory.unwrap_or(false));
+    if check.none == Some(true) {
+        if let Some(parsed) = parsed {
+            report.fail(&format!("want no result, got {parsed:?}"));
+        }
+        return;
+    }
+    let Some(parsed) = parsed else {
+        report.fail("want a movie, got none");
+        return;
+    };
+    if check.languages_contain.is_some()
+        || check.languages_exactly.is_some()
+        || check.language_count.is_some()
+        || check.languages_first.is_some()
+    {
+        check_languages(report, check, &parsed.languages);
+    }
+    let primary = parsed.titles.first().cloned().unwrap_or_default();
+    report.expect(
+        "primary title",
+        check.primary_title.clone(),
+        primary.clone(),
+    );
+    report.expect("titles", check.titles.clone(), parsed.titles.clone());
+    report.expect(
+        "loose title",
+        check.loose_title.as_deref().map(loose),
+        loose(&primary),
+    );
+    report.expect("year", check.year, parsed.year);
+    report.expect(
+        "release group",
+        check.release_group.clone(),
+        parsed.release_group.clone(),
+    );
 }
 
 fn nullable<'de, D: serde::Deserializer<'de>>(
@@ -173,10 +232,42 @@ fn check_episode(report: &mut Report, check: &Check) {
         }
         return;
     }
+    if check.any == Some(true) {
+        return;
+    }
     let Some(parsed) = parsed else {
         report.fail("want a result, got none");
         return;
     };
+    if check.source_from.is_some() || check.resolution_from.is_some() {
+        check_quality(report, check, &parsed.quality);
+    }
+    report.expect(
+        "known quality",
+        check.quality_known,
+        parsed.quality.definition.name != "Unknown",
+    );
+    report.expect(
+        "title without year",
+        check.title_without_year.clone(),
+        parsed.title_info.title_without_year.clone(),
+    );
+    report.expect("title year", check.title_year, parsed.title_info.year);
+    report.expect(
+        "release title",
+        check.release_title.clone(),
+        parsed.release_title.clone(),
+    );
+    report.expect(
+        "all titles",
+        check.all_titles.clone(),
+        sorted(parsed.title_info.all_titles.clone()),
+    );
+    report.expect(
+        "loose series title",
+        check.loose_series_title.as_deref().map(loose),
+        loose(&parsed.series_title),
+    );
     if check.api == "episode" && check.languages_contain.is_some()
         || check.languages_exactly.is_some()
         || check.language_count.is_some()
@@ -267,10 +358,7 @@ fn run(flavor: Flavor, data: &str) -> (usize, Vec<String>) {
             "languages" => {
                 check_languages(&mut report, &check, &parse_languages(flavor, &check.title));
             }
-            "movie" => match parse_movie_title(&check.title, true) {
-                Some(parsed) => check_languages(&mut report, &check, &parsed.languages),
-                None => report.fail("want a movie, got none"),
-            },
+            "movie" => check_movie(&mut report, &check),
             "episode" => check_episode(&mut report, &check),
             other => panic!("unknown api {other}"),
         }

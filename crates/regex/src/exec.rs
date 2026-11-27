@@ -1,7 +1,26 @@
-use crate::class::{is_word, lower};
+use crate::class::{equivalent, is_boundary_word};
 use crate::syntax::Node;
 
 pub(crate) const STEP_LIMIT: u32 = 2_000_000;
+pub(crate) const STACK_LIMIT: usize = 1 << 20;
+const STACK_CHECK_INTERVAL: u32 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exhausted;
+
+impl std::fmt::Display for Exhausted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the regular expression search used its step or stack budget")
+    }
+}
+
+impl std::error::Error for Exhausted {}
+
+#[inline(never)]
+fn stack_address() -> usize {
+    let marker = 0u8;
+    std::hint::black_box(&raw const marker) as usize
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Capture {
@@ -16,6 +35,7 @@ pub(crate) struct Exec<'t> {
     text: &'t str,
     pub(crate) captures: Vec<Capture>,
     steps: u32,
+    stack_base: usize,
     pub(crate) exhausted: bool,
 }
 
@@ -29,7 +49,7 @@ fn same_letter(left: char, right: char, fold: bool) -> bool {
     if left.is_ascii() && right.is_ascii() {
         return left.eq_ignore_ascii_case(&right);
     }
-    lower(left) == lower(right)
+    equivalent(left, right)
 }
 
 pub(crate) fn letter_matches(node: &Node, letter: char) -> bool {
@@ -56,6 +76,7 @@ impl<'t> Exec<'t> {
             text,
             captures: Vec::new(),
             steps: 0,
+            stack_base: stack_address(),
             exhausted: false,
         }
     }
@@ -97,7 +118,9 @@ impl<'t> Exec<'t> {
             return false;
         }
         self.steps += 1;
-        if self.steps > STEP_LIMIT {
+        let deep = self.steps.is_multiple_of(STACK_CHECK_INTERVAL)
+            && self.stack_base.abs_diff(stack_address()) > STACK_LIMIT;
+        if self.steps > STEP_LIMIT || deep {
             self.exhausted = true;
             return false;
         }
@@ -273,10 +296,10 @@ impl<'t> Exec<'t> {
             Node::Boundary { negated } => {
                 let before = self
                     .letter_at(position, true)
-                    .is_some_and(|(letter, _)| is_word(letter));
+                    .is_some_and(|(letter, _)| is_boundary_word(letter));
                 let after = self
                     .letter_at(position, false)
-                    .is_some_and(|(letter, _)| is_word(letter));
+                    .is_some_and(|(letter, _)| is_boundary_word(letter));
                 (before != after) != *negated
             }
             _ => false,
@@ -353,8 +376,8 @@ impl<'t> Exec<'t> {
         let (min, max, greedy) = (*min, *max, *greedy);
         let iterate = |exec: &mut Self, next: &mut Continuation<'_, 't>| {
             exec.run(node, position, back, &mut |exec, reached| {
-                if reached == position && count >= min {
-                    return false;
+                if reached == position && count + 1 >= min {
+                    return exec.can_follow(follow, reached) && next(exec, reached);
                 }
                 exec.repeat(repeat, count + 1, reached, back, next)
             })

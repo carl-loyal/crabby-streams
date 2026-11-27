@@ -170,6 +170,134 @@
 {"api": "quality", "method": "should_be_able_to_parse_repack", "title": "[SubsPlease] Anime Title - 01 (1080p) [B1F227CF]", "version": 1}
 {"api": "quality", "method": "should_be_able_to_parse_repack", "title": "[SubsPlease] Anime Title - 01v2 (1080p) [B1F227CF]", "version": 2}
 {"api": "quality", "method": "should_be_able_to_parse_repack", "title": "[SubsPlease] Anime Title - 01 v2 (1080p) [B1F227CF]", "version": 2}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "76El6LcgLzqb426WoVFg1vVVVGx4uCYopQkfjmLe"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "Vrq6e1Aba3U amCjuEgV5R2QvdsLEGYF3YQAQkw8"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "TDAsqTea7k4o6iofVx3MQGuDK116FSjPobMuh8oB"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "yp4nFodAAzoeoRc467HRh1mzuT17qeekmuJ3zFnL"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "oxXo8S2272KE1 lfppvxo3iwEJBrBmhlQVK1gqGc"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "dPBAtu681Ycy3A4NpJDH6kNVQooLxqtnsW1Umfiv"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "password - \"bdc435cb-93c4-4902-97ea-ca00568c3887.337\" yEnc"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "185d86a343e39f3341e35c4dad3f9959"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "ba27283b17c00d01193eacc02a8ba98eeb523a76"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "45a55debe3856da318cc35882ad07e43cd32fd15"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "86420f8ee425340d8894bf3bc636b66404b95f18"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "ce39afb7da6cf7c04eba3090f0a309f609883862"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "THIS SHOULD NEVER PARSE"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "Vh1FvU3bJXw6zs8EEUX4bMo5vbbMdHghxHirc.mkv"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "0e895c37245186812cb08aab1529cf8ee389dd05.mkv"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "08bbc153931ce3ca5fcafe1b92d3297285feb061.mkv"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "185d86a343e39f3341e35c4dad3ff159"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "ah63jka93jf0jh26ahjas961.mkv"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "qrdSD3rYzWb7cPdVIGSn4E7"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "QZC4HDl7ncmzyUj9amucWe1ddKU1oFMZDd8r0dEDUsTd"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "abc.xyz.af6021c37f7852"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "e096aeb3c2c0483a96f5b32fc6d10ff5"}
+{"api": "episode", "method": "should_not_parse_crap", "none": true, "title": "_unpack e096aeb3c2c0483a96f5b32fc6d10ff5.mkv"}
+{"api": "episode", "method": "should_parse_unknown_formats_without_error", "title": "علم نف) أ.دعادل الأبيض ٢٠٢٤ ٣ ٣"}
+{"api": "episode", "method": "should_parse_unknown_formats_without_error", "title": "ror-240618_1007-1022-"}
+{"api": "episode", "method": "should_not_parse_file_name_without_proper_spacing", "none": true, "title": "theseriestitle1618finale"}
+{"api": "episode", "method": "should_not_parse_invalid_release_name", "none": true, "title": "Series Title (2018) Complete 360p HDTV AAC H.264-NEXT"}
+{"api": "episode", "method": "should_not_parse_special_with_part_number", "none": true, "title": "Specials/Series - Episode Title (part 1)"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "5E96EB6652095794DF2CB17350F36D65"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "5F47E414BD562EDD5A59060437F9D118"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "19535F4CB7142CD9CEB47A3B85EB2362"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "3B36532103CB1253E97B4EB6D277D929"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "CAEB2FE8423ADC6EB0B6FBCC6EC8A025"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "05B789910CAC35AE2FD672B6A24C89C8"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "7863EE0CFD3924C017E742901A98E083"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "12E990AFFBCC28BBF3F5267558A7B4DA"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "402BB6DA2DFECB647B18F6457640A050"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "160A38B5775AE98D1D33576DA6AE30B5"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "295267850505E38766A6C217AE631CE3"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A7B1C2C6FBD2AE5BFE1AA5459C2E34B7"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "29688CE9C78AB804EC0FCEE81B6B06B5"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "038606FE6283EA720A09A7CA64758B1F"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "E7212CE276D59DB7019FBE01C9BE6FD8"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "8C02D4DFABEEDF12639B2CB9F81A014B"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "9185AC0CB29EC85593F2E4E5FE7BDAA0"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "91D81374EF4BBC2D295EFC79B1B81A7A"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "28FFDE20E32C08E3F0546652551EADB9"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "4DC474C347450979B70FAD1C88F5A9E5"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "55E7CE9D009AAC677B6AF3C37216596E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "F86C122D224DBD26380EAAD86D67D32E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "1F43F68A857194E67D8A12961FD7B443"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "21BA3A20DBB91C6800648DF3F82C9A46"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "3920D6DB20350D63E3B9AFD596688E4A"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "D3FCBD6D6F12B222EDA470242C4A9643"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "671CF26F82A47721306A39975E1B02BE"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "8EDC05B837C752E81CD513673A7D133C"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "42400BB3C68D5A01F8F3DDB1EE364C07"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "5AFDE35377D8708AEC6EBEF9C48A7674"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "F40FE2075D1C363E3B7918739B28FDC6"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "034720294185F21FD172979CC87EB2C9"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "B9D0DB8EF5887E27DD57248C5F2AED58"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "E8255A2E656DAF4334E2657C935A8E77"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "3E60B40C0FAF739CE8D9D3A56BF9C274"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "16892E1DBF45E8697084FB886F93E5E3"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "7DEB3AB3D8ACFA04A62BF99DBDD75A15"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "8245D2090FCA731792A5F89182DE305D"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "25C199FFF8E20780957464142B036AC8"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "C24C113D0A0898F968BA0845D3BBB4AB"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "B12E05688F5A6501488AE3D28DB8E41C"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "8E69998AB57C8113BD33DC71F688D27E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "2DCEEFA49C13614938F971BA93ACE308"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "5618FD33C2B8BB2E42586315024EE505"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "BB10398DF99A2B8A8913118D1B55A674"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A9C3A0E0FC925E3CD3CF0BFEC8DC7915"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "89BD9B58FC55D85BEF0C7EB8126922E3"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A13E7969FFF37B54513CCA681E8D3AA2"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "22CAFB2D496CEFAA01D71B873DF5F10B"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A4D9968DA378919E53269BDB0A2595D3"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "F0F12A3DC8D081A8F98947C0D4778FA4"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "366E4F60AD458A9CE926F58CC4303F62"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "431156FFA1F8D881053336F0D368F12E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "458F769E915BF0F8F9E912C403D01CDF"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A0654332421BA8B6895A5E46D268DC63"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A3A6FC977FD932DEF120C22BF5C32FA5"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "E725CE35611C5AD75F49F31C3E629500"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A1C8DB6C181B7746047EFAD92C99FD6E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "56E8DB0E08592FEC443127A71D674DBB"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "2B740BB3FF81192033A4EBE138FC1BFB"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "C1AACDA7F2B24F1C3105FF14CE474F9B"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "60CD205B1E480E6B661FC56F709E3F60"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "CCDD0B9B217CADA2369108CB7F1C5F0B"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "1A1FDFCB4F7F0FA32C4E5B16F408A5E1"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "7C563FFD2F47026558417E641C71FF7E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "AD0DAE9350D8402FB3C9863C2AED3470"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A33E462AF8B8F95456A892755371F047"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "74D98B3928E1DE094A8D65F55F8B5EBA"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "A3A89AE42189E273163B0BCE34EBB193"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "1F06FEDDE5A58965F1DEA6D88FE1AFE7"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "2DC716B2DB635C7BCCFAC9602C27D842"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "3E70731EE0FACE9D2891A93472F02682"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "AF35C56D573198CF93DA247369738A4C"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "E55B433FCD74F27548A0B03219AD0508"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "4F35D3176D2B7BE0A3A71EED553F390E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "98B06D41EE9AEE7B06F0CC8E8A0913F7"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "AD93CD92E978DFFC033B97B470AE77C1"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "F1B76D6D2B8D85BF9FE4874B012CB72F"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "D0EC2962A153495D3300FABACCB27F61"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "CA878CC6AD1A75C7B2A50682D3310064"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "577A0D0F34662397D1314ABC3048494B"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "7990F1FD3EF7CDF5C288514FDE926A72"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "541E3899F49D81081F20378097AFAF0B"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "ABB5A9AB873C888036F1C6750FAC17A5"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "F2D8A63E75EBEE2685D27BF3D96963C6"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "0E702AECF5FED9A7D79FE85C9122A482"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "27CA76C4F27366C758F14AA698E49F7C"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "BA7F3F15ADA935D85E0D1FD546DEDE6B"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "05B4575698D23CDB6F32A1F5001570AE"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "6E6B6E3A29C796C235EF9019280E4B97"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "7DCBC2300741EA272725B662CFF43037"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "E3C09179D5F2357BB24DB0F452083C3E"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "1F6826C92280048DC2C85273EB22C1A4"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "02B16BECEBB66B059C084556C96548DB"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "18B985746DFDEA17BDAD8C2A7B2F0714"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "F274096A879657C9DAC4F09626B84C3D"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "7FA602B949A615C1D12650028E16C076"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "DF21A38F439B39E09487A9D0033111B0"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "D39F67B3DDE773E5F4F2647D02345943"}
+{"api": "episode", "method": "should_not_parse_md5", "none": true, "title": "EABD2584E248FAFD6E0352B787C4CCCA"}
 {"absolute": [], "air_date": "2011-04-18", "api": "episode", "episodes": [], "full_season": false, "method": "should_parse_daily_episode", "series_title": "Series Title", "title": "Series Title 2011 04 18 Emma Roberts HDTV XviD BFF"}
 {"absolute": [], "air_date": "2011-04-15", "api": "episode", "episodes": [], "full_season": false, "method": "should_parse_daily_episode", "series_title": "A Late Talk Show", "title": "A Late Talk Show 2011 04 15 1080i HDTV DD5 1 MPEG2 TrollHD"}
 {"absolute": [], "air_date": "2010-10-11", "api": "episode", "episodes": [], "full_season": false, "method": "should_parse_daily_episode", "series_title": "A Late Talk Show", "title": "A.Late.Talk.Show.2010.10.11.Johnny.Knoxville.iTouch-MW"}
@@ -533,6 +661,36 @@
 {"absolute": [], "api": "episode", "episodes": [1, 2], "full_season": false, "method": "should_parse_multiple_episodes", "seasons": [101], "series_title": "Series 2006", "title": "Series.2006.S101E01-E02.Some.Title.Name.1080p.WEB-DL.AAC2.0.H.264-Release"}
 {"absolute": [], "api": "episode", "episodes": [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28], "full_season": false, "method": "should_parse_multiple_episodes", "seasons": [4], "series_title": "Series Title", "title": "[AL] Series.Title.S04E17-28.Part.2.German.DL.DTS.1080p.BluRay.x264-Pudding.GerSub-sama"}
 {"absolute": [], "api": "episode", "episodes": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], "full_season": false, "method": "should_parse_multiple_episodes", "seasons": [4], "series_title": "Series Title", "title": "[AL] Series.Title.S04E01-16.German.DL.DTS.1080p.BluRay.x264-Pudding.GerSub-sama"}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series S03E14 720p HDTV X264-DIMENSION", "title_without_year": "Series", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series.S03E14.720p.HDTV.X264-DIMENSION", "title_without_year": "Series", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series-S03E14-720p-HDTV-X264-DIMENSION", "title_without_year": "Series", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series_S03E14_720p_HDTV_X264-DIMENSION", "title_without_year": "Series", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series 2022 S03E14 720p HDTV X264-DIMENSION", "title_without_year": "Series", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series (2022) S03E14 720p HDTV X264-DIMENSION", "title_without_year": "Series", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series.2022.S03E14.720p.HDTV.X264-DIMENSION", "title_without_year": "Series", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series-2022-S03E14-720p-HDTV-X264-DIMENSION", "title_without_year": "Series", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "Series_2022_S03E14_720p_HDTV_X264-DIMENSION", "title_without_year": "Series", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234 S03E14 720p HDTV X264-DIMENSION", "title_without_year": "1234", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234.S03E14.720p.HDTV.X264-DIMENSION", "title_without_year": "1234", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234-S03E14-720p-HDTV-X264-DIMENSION", "title_without_year": "1234", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234_S03E14_720p_HDTV_X264-DIMENSION", "title_without_year": "1234", "title_year": 0}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234 2022 S03E14 720p HDTV X264-DIMENSION", "title_without_year": "1234", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234 (2022) S03E14 720p HDTV X264-DIMENSION", "title_without_year": "1234", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234.2022.S03E14.720p.HDTV.X264-DIMENSION", "title_without_year": "1234", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234-2022-S03E14-720p-HDTV-X264-DIMENSION", "title_without_year": "1234", "title_year": 2022}
+{"api": "episode", "method": "should_parse_series_title_info", "title": "1234_2022_S03E14_720p_HDTV_X264-DIMENSION", "title_without_year": "1234", "title_year": 2022}
+{"any": true, "api": "episode", "method": "should_clean_up_invalid_path_characters", "title": "Sonar TV - Series Title : 02 Road From Code [S04].mp4"}
+{"api": "episode", "method": "should_remove_request_info_from_title", "series_title": "2 Developers Series", "title": "[scnzbefnet][509103] 2.Developers.Series.S03E18.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "method": "should_parse_quality_from_extension", "quality_known": true, "resolution_from": "Extension", "source_from": "Extension", "title": "Series.S01E02.Chained.Title.mkv"}
+{"api": "episode", "method": "should_parse_quality_from_extension", "quality_known": true, "resolution_from": "Extension", "source_from": "Extension", "title": "Show - S01E01 - Title.avi"}
+{"api": "episode", "method": "should_parse_releasetitle", "release_title": "Series.S01E02.Chained.Title", "title": "Series.S01E02.Chained.Title.mkv"}
+{"all_titles": ["Series: Legacy", "Босх: Спадок"], "api": "episode", "method": "should_parse_multiple_series_titles", "title": "Босх: Спадок (S2E1) / Series: Legacy (S2E1) (2023) WEB-DL 1080p Ukr/Eng | sub Eng"}
+{"all_titles": ["Series: Legacy", "Босх: Спадок"], "api": "episode", "method": "should_parse_multiple_series_titles", "title": "Босх: Спадок / Series: Legacy / S2E1-4 of 10 (2023) WEB-DL 1080p Ukr/Eng | sub Eng"}
+{"all_titles": ["Series: Legacy", "Босх: Спадок"], "api": "episode", "method": "should_parse_multiple_series_titles", "title": "Босх: Спадок AKA Series: Legacy S02 1080p NF WEB-DL Dual- Audio DD+ 5.1 Atmos H.264-APEX"}
+{"all_titles": ["Series Legacy", "Босх Спадок"], "api": "episode", "method": "should_parse_multiple_series_titles", "title": "Босх.Спадок.AKA.Series.Legacy.S02.1080p.NF.WEB-DL.DUAL.DDP5.1.Atmos.H.264-APEX"}
+{"all_titles": ["Series E", "Series J"], "api": "episode", "method": "should_parse_multiple_series_titles", "title": "[Judas] Series E (Series J) (Season 04) [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs] (Batch)"}
+{"all_titles": ["Serie", "Series"], "api": "episode", "method": "should_parse_multiple_series_titles", "title": "Serie / Series [S01E02] [MULTI] [1080p] [HMAX] [WEB-DL] [H.264] [DDP5.1.Atmos-K83] [Lektor i Napisy PL]"}
+{"api": "episode", "language_count": 1, "languages_contain": ["Unknown"], "method": "should_parse_language_after_parsing_title", "title": "[Reza] Series in Russian - S01E08 [WEBRip 1080p HEVC AAC] (Dual Audio) (Tokidoki Bosotto Russiago de Dereru Tonari no Alya-san)"}
 {"api": "quality", "method": "should_parse_sdtv_quality", "quality": "SDTV", "title": "S07E23 .avi ", "version": 1}
 {"api": "quality", "method": "should_parse_sdtv_quality", "quality": "SDTV", "title": "The.Series.S01E13.x264-CtrlSD", "version": 1}
 {"api": "quality", "method": "should_parse_sdtv_quality", "quality": "SDTV", "title": "The Series S02E01 HDTV XviD 2HD", "version": 1}
@@ -1235,6 +1393,7 @@
 {"absolute": [], "api": "episode", "episodes": [389], "full_season": false, "method": "should_parse_japanese_variety_show_format", "seasons": [1], "series_title": "乃木坂工事中", "title": "221204 乃木坂工事中 ep389.mp4"}
 {"absolute": [], "api": "episode", "episodes": [11], "full_season": false, "method": "should_parse_decimal_number_as_special", "seasons": [1], "series_title": "Series Title", "special": true, "title": "Series Title S01E11.5 [SP]-The Poppies Bloom Red on the Battlefield"}
 {"absolute": [], "api": "episode", "episodes": [1], "full_season": false, "method": "should_parse_split_episode", "seasons": [6], "series_title": "Series Title", "split_episode": true, "title": "Series.Title.S06E01b.Fade.Out.Fade.in.Part.2.1080p.DSNP.WEB-DL.AAC2.0.H.264-FLUX"}
+{"api": "episode", "method": "should_parse_sub_group_from_title_as_release_group", "release_group": "GHOST", "title": "[GHOST][1080p] Series - 25 [BD HEVC 10bit Dual Audio AC3][AE0ADDBA]"}
 {"absolute": [12], "api": "episode", "full_season": false, "method": "should_parse_chinese_anime_releases", "release_group": "喵萌奶茶屋", "series_title": "Anime Series Title", "title": "【喵萌奶茶屋】★10月新番★[哥布林杀手/Anime Series Title][12END][720p][繁体][招募翻译校对]"}
 {"absolute": [1], "api": "episode", "full_season": false, "method": "should_parse_chinese_anime_releases", "release_group": "桜都字幕组", "series_title": "Anime Series Title", "title": "[桜都字幕组][盾之勇者成名录/Anime Series Title][01][BIG5][720P]"}
 {"absolute": [2], "api": "episode", "full_season": false, "method": "should_parse_chinese_anime_releases", "release_group": "YMDR", "series_title": "Anime Series Title", "title": "[YMDR][輝夜姬想讓人告白～天才們的戀愛頭腦戰～][Anime Series Title][2019][02][1080p][HEVC][JAP][BIG5][MP4-AAC][繁中]"}
@@ -1291,3 +1450,34 @@
 {"absolute": [1], "api": "episode", "full_season": false, "method": "should_parse_false_positive_chinese_anime_releases", "release_group": "BeanSub", "series_title": "Anime Series Title", "title": "[BeanSub][Anime_Series_Title][01][GB][1080P][x264_AAC]"}
 {"absolute": [], "api": "episode", "episodes": [], "full_season": true, "method": "should_parse_full_season_releases", "release_group": "SeeWEB", "seasons": [1], "series_title": "Series Towards You", "title": "【高清剧集网发布 www.DDHDTV.com】当我飞奔向你[全24集][国语音轨+简繁英字幕].Series.Towards.You.S01.2023.1080p.NF.WEB-DL.H264.DDP2.0-SeeWEB"}
 {"absolute": [], "api": "episode", "episodes": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "full_season": false, "method": "should_parse_multi_episode_release", "seasons": [1], "series_title": "Series Towards You", "title": "【高清剧集网发布 www.DDHDTV.com】当我飞奔向你[第01-15集][国语配音+中文字幕].Series.Towards.You.S01.2023.2160p.YK.WEB-DL.H265.AAC-BlackTV"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "[www.test.com] - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "test.net - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "[www.test-hyphen.com] - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "www.test123.org - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "[test.co.uk] - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "www.test-hyphen.net.au - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "[www.test123.co.nz] - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Series", "method": "should_not_parse_url_in_name", "title": "test-hyphen123.org.au - Series.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "episode", "loose_series_title": "Mad Series", "method": "should_not_parse_url_in_name", "title": "[www.test123.de] - Mad Series - Season 1 [Bluray720p]"}
+{"api": "episode", "loose_series_title": "Mad Series", "method": "should_not_parse_url_in_name", "title": "www.test-hyphen.de - Mad Series - Season 1 [Bluray1080p]"}
+{"api": "episode", "loose_series_title": "The Daily Series", "method": "should_not_parse_url_in_name", "title": "[test-hyphen123.co.za] - The Daily Series - 2023-05-26"}
+{"api": "episode", "loose_series_title": "The Series Bros. (2006)", "method": "should_not_parse_url_in_name", "title": "www.test123.co.za - The Series Bros. (2006) - S01E01"}
+{"api": "episode", "loose_series_title": "Series (2011)", "method": "should_not_parse_url_in_name", "title": "[www.test-hyphen.ca] - Series (2011) S01"}
+{"api": "episode", "loose_series_title": "Series Time", "method": "should_not_parse_url_in_name", "title": "test123.ca - Series Time S02 720p HDTV x264 CRON"}
+{"api": "episode", "loose_series_title": "Series Title", "method": "should_not_parse_url_in_name", "title": "[www.test-hyphen123.co.za] - Series Title S01E01"}
+{"api": "episode", "loose_series_title": "Series Super", "method": "should_not_parse_url_in_name", "title": "(seriesawake.com) Series Super - 57 [720p] [English Subbed]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "LOL", "title": "Series.2009.S01E14.English.HDTV.XviD-LOL[www.abb.com]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": null, "title": "Series 2009 S01E14 English HDTV XviD LOL[www.academy.org]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": null, "title": "Series Now S05 EXTRAS DVDRip XviD RUNNER[www.aetna.net]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "RUNNER", "title": "Series.Title.S01.EXTRAS.DVDRip.XviD-RUNNER[www.alfaromeo.io]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "C4TV", "title": "2020.Series.2011.12.02.PDTV.XviD-C4TV[rarbg.to]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "LOL", "title": "Series.Title.S01E14.English.HDTV.XviD-LOL[www.abbott.gov]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": null, "title": "Series 2020 S01E14 English HDTV XviD LOL[www.actor.org]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": null, "title": "Series Live S05 EXTRAS DVDRip XviD RUNNER[www.agency.net]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "RUNNER", "title": "Series.Title.S02.EXTRAS.DVDRip.XviD-RUNNER[www.airbus.io]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "C4TV", "title": "2021.Series.2012.12.02.PDTV.XviD-C4TV[rarbg.to]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "LOL", "title": "Series.2020.S01E14.English.HDTV.XviD-LOL[www.afl.com]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": null, "title": "Series 2021 S01E14 English HDTV XviD LOL[www.adult.org]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": null, "title": "Series Future S05 EXTRAS DVDRip XviD RUNNER[www.allstate.net]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "RUNNER", "title": "Series.Title.S03.EXTRAS.DVDRip.XviD-RUNNER[www.ally.io]"}
+{"api": "group", "method": "should_not_parse_url_in_group", "release_group": "C4TV", "title": "2022.Series.2013.12.02.PDTV.XviD-C4TV[rarbg.to]"}
