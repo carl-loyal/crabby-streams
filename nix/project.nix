@@ -157,6 +157,13 @@ let
         touch $out
       '';
 
+  refusedTrashEdit =
+    name: file: filter: message:
+    refusedTrash name ''
+      ${pkgs.jq}/bin/jq '${filter}' $out/${file} > edited.json
+      mv edited.json $out/${file}
+    '' message;
+
   lintSource = lib.fileset.toSource {
     inherit root;
     fileset = root;
@@ -247,6 +254,10 @@ in
       trash.profiles.movie.en-1080p = "missing-profile";
     };
 
+    settings-refuse-german-profile-for-english = refusedSettings "german-profile-for-english" {
+      trash.profiles.movie.en-1080p = "german-hd-bluray-web";
+    };
+
     settings-refuse-anime-profile-for-series = refusedSettings "anime-profile-for-series" {
       trash.profiles.series.en-1080p = "anime-remux-1080p";
     };
@@ -259,6 +270,30 @@ in
     trash-refuse-bad-expression =
       refusedTrash "bad-expression" "sed -i 's/HEVC(/HEVC((/' $out/sonarr/cf/x265-hd.json"
         "the regular expression does not compile";
+
+    trash-refuse-unbalanced-expression =
+      refusedTrashEdit "unbalanced-expression" "radarr/cf/x265-hd.json"
+        ''.specifications[0].fields.value = "x265)|(HEVC"''
+        "the regular expression does not compile";
+
+    trash-refuse-empty-expression =
+      refusedTrashEdit "empty-expression" "radarr/cf/x265-hd.json"
+        ''.specifications[0].fields.value = ""''
+        "the regular expression is empty";
+
+    trash-refuse-unknown-language =
+      refusedTrashEdit "unknown-language" "radarr/cf/german-dl.json"
+        ''(.specifications[] | select(.implementation == "LanguageSpecification") | .fields.value) = 9999''
+        "the value 9999 is not valid";
+
+    trash-refuse-unknown-quality =
+      refusedTrashEdit "unknown-quality" "radarr/quality-profiles/hd-bluray-web.json"
+        ''.items[0].name = "NoSuchQuality"''
+        "names unknown quality NoSuchQuality";
+
+    trash-refuse-duplicate-format =
+      refusedTrash "duplicate-format" "cp $out/radarr/cf/x265-hd.json $out/radarr/cf/zz-duplicate.json"
+        "more than one format with the id";
 
     lint =
       pkgs.runCommand "crabby-streams-lint"

@@ -131,6 +131,14 @@ fn modifier_id(modifier: Modifier) -> i32 {
     }
 }
 
+pub(crate) fn known_language(flavor: Flavor, language: Language) -> Language {
+    if language.id(flavor).is_some() {
+        language
+    } else {
+        Language::Unknown
+    }
+}
+
 fn found(regex: &Regex, text: Option<&str>) -> bool {
     text.is_some_and(|text| regex.is_match(text).unwrap_or(false))
 }
@@ -153,7 +161,10 @@ impl Compiled {
     }
 
     fn language(release: &Release, id: i32, except: bool) -> bool {
-        let wanted = match release.original_language {
+        let original = release
+            .original_language
+            .map(|original| known_language(release.flavor, original));
+        let wanted = match original {
             Some(original) if id == ORIGINAL_LANGUAGE && original != Language::Unknown => {
                 original.id(release.flavor)
             }

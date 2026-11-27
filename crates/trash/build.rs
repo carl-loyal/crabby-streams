@@ -4,12 +4,27 @@ mod data;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crabby_parse::{Language, Resolution, qualities};
 use serde::Deserialize;
 use serde_json::Value;
 
 use data::{Condition, Data, Format, Group, GroupFormat, Guide, Item, Profile, Size, Sizes, Test};
 
 const GUIDES_VARIABLE: &str = "CRABBY_TRASH_GUIDES";
+const MOVIE_SOURCES: std::ops::RangeInclusive<i32> = 0..=9;
+const SERIES_SOURCES: std::ops::RangeInclusive<i32> = 0..=7;
+const MODIFIERS: std::ops::RangeInclusive<i32> = 0..=5;
+const RELEASE_TYPES: std::ops::RangeInclusive<i32> = 0..=4;
+const RESOLUTIONS: [Resolution; 8] = [
+    Resolution::Unknown,
+    Resolution::R360p,
+    Resolution::R480p,
+    Resolution::R540p,
+    Resolution::R576p,
+    Resolution::R720p,
+    Resolution::R1080p,
+    Resolution::R2160p,
+];
 const REVISION_VARIABLE: &str = "CRABBY_TRASH_REVISION";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +34,13 @@ enum Flavor {
 }
 
 impl Flavor {
+    fn parse(self) -> crabby_parse::Flavor {
+        match self {
+            Self::Movie => crabby_parse::Flavor::Movie,
+            Self::Series => crabby_parse::Flavor::Series,
+        }
+    }
+
     fn directory(self) -> &'static str {
         match self {
             Self::Movie => "radarr",
@@ -152,10 +174,20 @@ fn pattern(value: &Value, context: &str) -> String {
     let source = value
         .as_str()
         .unwrap_or_else(|| panic!("{context}: the value is not a string"));
-    if let Err(error) = crabby_regex::Regex::new(&format!("(?i:{source})")) {
-        panic!("{context}: the regular expression does not compile: {error}");
+    if source.is_empty() {
+        panic!("{context}: the regular expression is empty");
+    }
+    for candidate in [source.to_owned(), format!("(?i:{source})")] {
+        if let Err(error) = crabby_regex::Regex::new(&candidate) {
+            panic!("{context}: the regular expression does not compile: {error}");
+        }
     }
     source.to_owned()
+}
+
+fn checked(value: i32, valid: bool, context: &str) -> i32 {
+    assert!(valid, "{context}: the value {value} is not valid");
+    value
 }
 
 fn test(flavor: Flavor, specification: &RawSpecification, context: &str) -> Test {
@@ -167,16 +199,37 @@ fn test(flavor: Flavor, specification: &RawSpecification, context: &str) -> Test
     match (specification.implementation.as_str(), flavor) {
         ("ReleaseTitleSpecification", _) => Test::ReleaseTitle(pattern(value, context)),
         ("ReleaseGroupSpecification", _) => Test::ReleaseGroup(pattern(value, context)),
-        ("SourceSpecification", _) => Test::Source(number(value, context)),
-        ("ResolutionSpecification", _) => Test::Resolution(number(value, context)),
-        ("QualityModifierSpecification", Flavor::Movie) => {
-            Test::QualityModifier(number(value, context))
+        ("SourceSpecification", _) => {
+            let id = number(value, context);
+            let sources = match flavor {
+                Flavor::Movie => MOVIE_SOURCES,
+                Flavor::Series => SERIES_SOURCES,
+            };
+            Test::Source(checked(id, sources.contains(&id), context))
         }
-        ("LanguageSpecification", _) => Test::Language {
-            id: number(value, context),
-            except: except.unwrap_or(false),
-        },
-        ("ReleaseTypeSpecification", Flavor::Series) => Test::ReleaseType(number(value, context)),
+        ("ResolutionSpecification", _) => {
+            let id = number(value, context);
+            let known = RESOLUTIONS
+                .iter()
+                .any(|resolution| *resolution as i32 == id);
+            Test::Resolution(checked(id, known, context))
+        }
+        ("QualityModifierSpecification", Flavor::Movie) => {
+            let id = number(value, context);
+            Test::QualityModifier(checked(id, MODIFIERS.contains(&id), context))
+        }
+        ("LanguageSpecification", _) => {
+            let id = number(value, context);
+            let known = Language::from_id(flavor.parse(), id).is_some();
+            Test::Language {
+                id: checked(id, known, context),
+                except: except.unwrap_or(false),
+            }
+        }
+        ("ReleaseTypeSpecification", Flavor::Series) => {
+            let id = number(value, context);
+            Test::ReleaseType(checked(id, RELEASE_TYPES.contains(&id), context))
+        }
         ("IndexerFlagSpecification", _) => Test::IndexerFlag(number(value, context)),
         (implementation, _) => panic!("{context}: unknown condition type {implementation}"),
     }
@@ -281,7 +334,60 @@ fn sizes(path: &Path) -> Sizes {
     }
 }
 
+fn check_unique<'a>(flavor: Flavor, kind: &str, ids: impl Iterator<Item = &'a str>) {
+    let mut seen = HashSet::new();
+    for id in ids {
+        assert!(
+            seen.insert(id),
+            "{} has more than one {kind} with the id {id}",
+            flavor.directory()
+        );
+    }
+}
+
+fn check_qualities(flavor: Flavor, profile: &Profile) {
+    let known: HashSet<&str> = qualities(flavor.parse())
+        .iter()
+        .map(|definition| definition.name)
+        .collect();
+    for item in &profile.items {
+        let names: Vec<&str> = if item.qualities.is_empty() {
+            vec![item.name.as_str()]
+        } else {
+            item.qualities.iter().map(String::as_str).collect()
+        };
+        for name in names {
+            assert!(
+                known.contains(name),
+                "{} profile {} names unknown quality {name}",
+                flavor.directory(),
+                profile.slug
+            );
+        }
+    }
+}
+
 fn check_references(flavor: Flavor, guide: &Guide) {
+    check_unique(
+        flavor,
+        "format",
+        guide.formats.iter().map(|format| format.id.as_str()),
+    );
+    check_unique(
+        flavor,
+        "group",
+        guide.groups.iter().map(|group| group.id.as_str()),
+    );
+    check_unique(
+        flavor,
+        "profile",
+        guide.profiles.iter().map(|profile| profile.id.as_str()),
+    );
+    check_unique(
+        flavor,
+        "size table",
+        guide.sizes.iter().map(|sizes| sizes.id.as_str()),
+    );
     let formats: HashSet<&str> = guide
         .formats
         .iter()
@@ -295,6 +401,7 @@ fn check_references(flavor: Flavor, guide: &Guide) {
     let tables: HashSet<&str> = guide.sizes.iter().map(|sizes| sizes.id.as_str()).collect();
     let name = flavor.directory();
     for profile in &guide.profiles {
+        check_qualities(flavor, profile);
         for id in &profile.formats {
             assert!(
                 formats.contains(id.as_str()),

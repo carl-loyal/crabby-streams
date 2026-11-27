@@ -189,6 +189,13 @@ impl Language {
         }
     }
 
+    pub fn from_id(flavor: Flavor, id: i32) -> Option<Self> {
+        LANGUAGES
+            .iter()
+            .find(|entry| entry.language.id(flavor) == Some(id))
+            .map(|entry| entry.language)
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         LANGUAGES
             .iter()

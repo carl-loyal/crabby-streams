@@ -14,6 +14,7 @@ const SERIES_GUIDE: &str = "sonarr";
 const PROFILE_DIRECTORY: &str = "quality-profiles";
 const SCORE_SET_FIELD: &str = "trash_score_set";
 const ANIME_SCORE_SET_PART: &str = "anime";
+const GERMAN_SCORE_SET_PREFIX: &str = "german";
 const MAX_ATTEMPTS_PER_MINUTE: u64 = 1000;
 const MAX_NNTP_CONNECTIONS: u64 = 100;
 const MAX_TORBOX_REQUESTS_PER_MINUTE: u64 = 300;
@@ -629,22 +630,33 @@ fn check_trash(problems: &mut Problems, settings: &Settings, guides: Option<&Pat
         ),
     ] {
         check_profile_set(problems, key, set);
-        match guides {
-            Some(guides) => check_profile_files(problems, key, set, guides, flavors, anime),
-            None => problems.add(key, "CRABBY_TRASH_GUIDES must give the TRaSH Guides data"),
+        if let Some(guides) = guides {
+            check_profile_files(problems, key, set, guides, flavors, anime);
         }
+    }
+    if guides.is_none() {
+        problems.add(
+            "trash.profiles",
+            "CRABBY_TRASH_GUIDES must give the TRaSH Guides data",
+        );
     }
 }
 
-fn anime_profile(path: &Path) -> Option<bool> {
+struct ProfileKind {
+    anime: bool,
+    german: bool,
+}
+
+fn profile_kind(path: &Path) -> Option<ProfileKind> {
     let text = std::fs::read_to_string(path).ok()?;
     let profile: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some(
-        profile
-            .get(SCORE_SET_FIELD)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|set| set.contains(ANIME_SCORE_SET_PART)),
-    )
+    let score_set = profile
+        .get(SCORE_SET_FIELD)
+        .and_then(serde_json::Value::as_str);
+    Some(ProfileKind {
+        anime: score_set.is_some_and(|set| set.contains(ANIME_SCORE_SET_PART)),
+        german: score_set.is_some_and(|set| set.starts_with(GERMAN_SCORE_SET_PREFIX)),
+    })
 }
 
 fn check_profile_files(
@@ -655,24 +667,31 @@ fn check_profile_files(
     flavors: &[&str],
     anime: bool,
 ) {
-    for profile in [&set.en_1080p, &set.en_2160p, &set.de_1080p, &set.de_2160p] {
+    for (profile, german) in [
+        (&set.en_1080p, false),
+        (&set.en_2160p, false),
+        (&set.de_1080p, true),
+        (&set.de_2160p, true),
+    ] {
         for flavor in flavors {
             let path = guides
                 .join(flavor)
                 .join(PROFILE_DIRECTORY)
                 .join(format!("{profile}.json"));
-            match anime_profile(&path) {
-                None => problems.add(
+            let Some(kind) = profile_kind(&path) else {
+                problems.add(
                     key,
                     format!("{profile:?} is not a {flavor} profile of the TRaSH Guides"),
-                ),
-                Some(found) if found != anime && anime => {
-                    problems.add(key, format!("{profile:?} must be an anime profile"));
-                }
-                Some(found) if found != anime => {
-                    problems.add(key, format!("{profile:?} must not be an anime profile"));
-                }
-                Some(_) => {}
+                );
+                continue;
+            };
+            if kind.anime != anime {
+                let rule = if anime { "must" } else { "must not" };
+                problems.add(key, format!("{profile:?} {rule} be an anime profile"));
+            }
+            if kind.german != german {
+                let rule = if german { "must" } else { "must not" };
+                problems.add(key, format!("{profile:?} {rule} be a German profile"));
             }
         }
     }

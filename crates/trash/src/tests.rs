@@ -330,19 +330,70 @@ fn title(candidate: &Candidate<'static>) -> &'static str {
 }
 
 #[test]
+fn an_original_language_without_an_id_counts_as_unknown() {
+    const NOT_ORIGINAL: &str = "Language: Not Original";
+    let names = |flavor, title: &str, original| {
+        let parsed;
+        let episode;
+        let release = match flavor {
+            Flavor::Movie => {
+                parsed = parse_movie_title(title, false).expect("a title");
+                Release::movie(&parsed, &parsed.languages, Some(original))
+            }
+            Flavor::Series => {
+                episode = parse_episode_title(title).expect("a title");
+                Release::episode(&episode, &episode.languages, Some(original))
+            }
+        };
+        catalog(flavor)
+            .matching(&release)
+            .iter()
+            .any(|format| format.name() == NOT_ORIGINAL)
+    };
+    let episode = "Show.Title.S01E01.1080p.WEB-DL.DDP5.1.H.264-GRP";
+    let movie = "Movie.Title.2019.1080p.WEB-DL.DDP5.1.H.264-GRP";
+    assert_eq!(Language::Bengali.id(Flavor::Series), None);
+    assert_eq!(Language::Malay.id(Flavor::Movie), None);
+    assert_eq!(
+        names(Flavor::Series, episode, Language::Bengali),
+        names(Flavor::Series, episode, Language::Unknown)
+    );
+    assert_eq!(
+        names(Flavor::Movie, movie, Language::Malay),
+        names(Flavor::Movie, movie, Language::Unknown)
+    );
+    assert!(names(Flavor::Movie, movie, Language::Malay));
+    assert_eq!(
+        aggregate_languages(Flavor::Movie, &[Language::Original], Language::Malay),
+        [Language::Unknown]
+    );
+}
+
+#[test]
 fn languages_aggregate_like_radarr_and_sonarr() {
     let original = Language::English;
-    assert_eq!(aggregate_languages(&[], original), [Language::English]);
     assert_eq!(
-        aggregate_languages(&[Language::Unknown], original),
+        aggregate_languages(Flavor::Movie, &[], original),
         [Language::English]
     );
     assert_eq!(
-        aggregate_languages(&[Language::German, Language::Original], original),
+        aggregate_languages(Flavor::Movie, &[Language::Unknown], original),
+        [Language::English]
+    );
+    assert_eq!(
+        aggregate_languages(
+            Flavor::Movie,
+            &[Language::German, Language::Original],
+            original
+        ),
         [Language::German, Language::English]
     );
     assert_eq!(
-        aggregate_languages(&[Language::English, Language::Original], original),
+        aggregate_languages(
+            Flavor::Movie,
+            &[Language::English, Language::Original],
+            original
+        ),
         [Language::English, Language::Unknown]
     );
 }
@@ -435,6 +486,20 @@ fn ranking_follows_the_decision_comparer() {
     };
     let ranked = rank(movie, Protocol::Torrent, vec![bluray, large]);
     assert_eq!(ranked[0].candidate.size, 20 * GIGABYTE);
+    let old = Candidate {
+        age_hours: Some(24.0 * 400.0),
+        ..usenet
+    };
+    let fresh = Candidate {
+        age_hours: Some(0.5),
+        ..usenet
+    };
+    let ranked = rank(movie, Protocol::Usenet, vec![usenet, old, fresh]);
+    let ages: Vec<_> = ranked
+        .iter()
+        .map(|decision| decision.candidate.age_hours)
+        .collect();
+    assert_eq!(ages, [Some(0.5), Some(24.0 * 400.0), None]);
 }
 
 fn episode(title: &str, episode_count: usize, anime: bool) -> Candidate<'static> {

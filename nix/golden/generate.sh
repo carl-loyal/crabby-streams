@@ -2,9 +2,10 @@
 set -euo pipefail
 
 guides=$1
-movie_titles=$2
-series_titles=$3
-out=$4
+titles=$2
+out=$3
+movie_titles=$titles/movie-titles
+series_titles=$titles/series-titles
 
 work=$(mktemp -d)
 key=00000000000000000000000000000001
@@ -33,13 +34,18 @@ for service in "radarr:$radarr_port" "sonarr:$sonarr_port"; do
 EOF
 done
 
-Radarr -nobrowser -data="$work/radarr" >"$work/radarr.log" 2>&1 &
-radarr_pid=$!
-Sonarr -nobrowser -data="$work/sonarr" >"$work/sonarr.log" 2>&1 &
-sonarr_pid=$!
+radarr_pid=
+sonarr_pid=
+halt() {
+  if [ -n "$radarr_pid" ]; then
+    kill "$radarr_pid" "$sonarr_pid" 2>/dev/null || true
+    wait "$radarr_pid" "$sonarr_pid" 2>/dev/null || true
+  fi
+  radarr_pid=
+  sonarr_pid=
+}
 stop() {
-  kill "$radarr_pid" "$sonarr_pid" 2>/dev/null || true
-  wait "$radarr_pid" "$sonarr_pid" 2>/dev/null || true
+  halt
   rm -rf "$work"
 }
 trap stop EXIT
@@ -57,8 +63,53 @@ wait_for() {
   tail -n 40 "$log" >&2
   exit 1
 }
-wait_for "$radarr_port" "$work/radarr.log"
-wait_for "$sonarr_port" "$work/sonarr.log"
+start() {
+  Radarr -nobrowser -data="$work/radarr" >>"$work/radarr.log" 2>&1 &
+  radarr_pid=$!
+  Sonarr -nobrowser -data="$work/sonarr" >>"$work/sonarr.log" 2>&1 &
+  sonarr_pid=$!
+  wait_for "$radarr_port" "$work/radarr.log"
+  wait_for "$sonarr_port" "$work/sonarr.log"
+}
+
+clean_title() {
+  echo "$1" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9'
+}
+
+add_library() {
+  local id=0 title year language type clean
+  while IFS='|' read -r title year language; do
+    id=$((id + 1))
+    clean=$(clean_title "$title")
+    sqlite3 "$work/radarr/radarr.db" "
+      INSERT INTO MovieMetadata (Id, TmdbId, Images, Genres, Title, SortTitle, CleanTitle,
+        OriginalTitle, CleanOriginalTitle, OriginalLanguage, Status, Runtime, Year,
+        Recommendations, Keywords, Ratings)
+      VALUES ($id, $id, '[]', '[]', '$title', '$clean', '$clean', '$title', '$clean',
+        $language, 3, 100, $year, '[]', '[]', '{}');
+      INSERT INTO Movies (Path, Monitored, QualityProfileId, Tags, MovieFileId,
+        MinimumAvailability, MovieMetadataId)
+      VALUES ('/movies/$clean', 0, 1, '[]', 0, 3, $id);"
+  done <"$titles/movie-library"
+  id=0
+  while IFS='|' read -r title year language type; do
+    id=$((id + 1))
+    clean=$(clean_title "$title")
+    sqlite3 "$work/sonarr/sonarr.db" "
+      INSERT INTO Series (TvdbId, TvRageId, Title, TitleSlug, CleanTitle, Status, Images,
+        Path, Monitored, SeasonFolder, Runtime, SeriesType, UseSceneNumbering, Year,
+        Seasons, Actors, Ratings, Genres, SortTitle, QualityProfileId, Tags, TvMazeId,
+        OriginalLanguage, OriginalTitle, CleanOriginalTitle)
+      VALUES ($id, 0, '$title', '$clean', '$clean', 0, '[]', '/series/$clean', 0, 1, 24,
+        $type, 0, $year, '[{\"seasonNumber\":1,\"monitored\":false}]', '[]', '{}',
+        '[]', '$clean', 1, '[]', 0, $language, '$title', '$clean');"
+  done <"$titles/series-library"
+}
+
+start
+halt
+add_library
+start
 
 api() {
   curl -sf -G -H "X-Api-Key: $key" "http://127.0.0.1:$1$2" "${@:3}"
@@ -180,6 +231,7 @@ parse_all "$radarr_port" /api/v3/parse "$movie_titles" |
     version: .parsedMovieInfo.quality.revision.version,
     real: .parsedMovieInfo.quality.revision.real,
     languages: [ .languages[]?.name ],
+    original: (.movie.originalLanguage.name // null),
     group: .parsedMovieInfo.releaseGroup }' >"$out/movie-releases.jsonl"
 
 parse_all "$sonarr_port" /api/v5/parse "$series_titles" |
@@ -192,6 +244,7 @@ parse_all "$sonarr_port" /api/v5/parse "$series_titles" |
     version: .parsedEpisodeInfo.quality.revision.version,
     real: .parsedEpisodeInfo.quality.revision.real,
     languages: [ .languages[]?.name ],
+    original: (.series.originalLanguage.name // null),
     group: .parsedEpisodeInfo.releaseGroup }' >"$out/series-releases.jsonl"
 
 for file in movie-releases.jsonl series-releases.jsonl; do

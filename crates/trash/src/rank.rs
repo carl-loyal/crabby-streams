@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use crabby_parse::{Flavor, Language, Revision};
 
-use crate::format::{CustomFormat, Release};
+use crate::format::{CustomFormat, Release, known_language};
 use crate::profile::Profile;
 
 const BYTES_PER_MEGABYTE: f64 = 1024.0 * 1024.0;
@@ -15,6 +15,7 @@ const FRESH_SCORE: f64 = 1000.0;
 const DAY_OLD_SCORE: f64 = 100.0;
 const WEEK_OLD_SCORE: f64 = 10.0;
 const DAYS_PER_WEEK: f64 = 7.0;
+const UNKNOWN_AGE_SCORE: f64 = f64::NEG_INFINITY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Protocol {
@@ -63,7 +64,12 @@ impl Decision<'_> {
     }
 }
 
-pub fn aggregate_languages(parsed: &[Language], original: Language) -> Vec<Language> {
+pub fn aggregate_languages(
+    flavor: Flavor,
+    parsed: &[Language],
+    original: Language,
+) -> Vec<Language> {
+    let original = known_language(flavor, original);
     let mut languages = parsed.to_vec();
     if languages.is_empty() || languages == [Language::Unknown] {
         languages = vec![original];
@@ -109,7 +115,9 @@ fn wanted_language(profile: &Profile, candidate: &Candidate) -> bool {
             let original = candidate
                 .release
                 .original_language
-                .unwrap_or(Language::Unknown);
+                .map_or(Language::Unknown, |original| {
+                    known_language(profile.flavor(), original)
+                });
             languages.contains(&original)
         }
         Some(name) => Language::from_name(name).is_some_and(|wanted| languages.contains(&wanted)),
@@ -254,7 +262,8 @@ pub fn compare(
             if !both(Protocol::Usenet) {
                 return Ordering::Equal;
             }
-            let age = |candidate: &Candidate| age_score(candidate.age_hours.unwrap_or(0.0));
+            let age =
+                |candidate: &Candidate| candidate.age_hours.map_or(UNKNOWN_AGE_SCORE, age_score);
             age(x).total_cmp(&age(y))
         })
         .then_with(|| size_score(profile, left).cmp(&size_score(profile, right)))

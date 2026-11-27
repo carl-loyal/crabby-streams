@@ -5,13 +5,16 @@ use std::thread;
 use crabby_parse::{
     Definition, Flavor, Language, parse_episode_title, parse_movie_title, qualities,
 };
-use crabby_trash::{Profile, Release, SizeLimits, catalog, profiles};
+use crabby_trash::{
+    Profile, Release, ReleaseType, SizeLimits, aggregate_languages, catalog, profiles,
+};
 use serde::Deserialize;
 
 const PARSER_STACK_BYTES: usize = 16 * 1024 * 1024;
 const SHOWN_DIFFERENCES: usize = 25;
 const SIZE_TOLERANCE: f64 = 1e-9;
 const NO_LANGUAGE: &str = "Any";
+const FORMATS_SONARR_NEVER_MATCHES: [&str; 1] = ["German DL (undefined)"];
 
 const MOVIE_PROFILES: &str = include_str!("data/golden/movie-profiles.json");
 const SERIES_PROFILES: &str = include_str!("data/golden/series-profiles.json");
@@ -63,6 +66,8 @@ struct GoldenRelease {
     version: Option<u32>,
     real: Option<u32>,
     languages: Vec<String>,
+    original: Option<String>,
+    release_type: Option<String>,
     group: Option<String>,
 }
 
@@ -258,9 +263,6 @@ fn movie_sizes_match_recyclarr() {
         };
         for size in table {
             let found = profile.size_limits(definition(Flavor::Movie, &size.quality));
-            if found.is_none() {
-                continue;
-            }
             checked += 1;
             if !same_size(size, found) {
                 let subject = format!("{} {}", profile.name(), size.quality);
@@ -320,6 +322,27 @@ fn format_names(release: &Release, flavor: Flavor, synced: &BTreeSet<String>) ->
     names
 }
 
+fn release_type_name(release_type: ReleaseType) -> &'static str {
+    match release_type {
+        ReleaseType::Unknown => "unknown",
+        ReleaseType::SingleEpisode => "singleEpisode",
+        ReleaseType::MultiEpisode => "multiEpisode",
+        ReleaseType::SeasonPack => "seasonPack",
+        ReleaseType::MultiSeasonPack => "multiSeasonPack",
+    }
+}
+
+fn languages_with(
+    flavor: Flavor,
+    parsed: &[Language],
+    original: Option<Language>,
+) -> Vec<Language> {
+    match original {
+        Some(original) => aggregate_languages(flavor, parsed, original),
+        None => parsed.to_vec(),
+    }
+}
+
 fn compare_release(
     differences: &mut Differences,
     flavor: Flavor,
@@ -327,29 +350,35 @@ fn compare_release(
     golden: &GoldenRelease,
 ) {
     let title = golden.title.as_str();
+    let original = golden
+        .original
+        .as_deref()
+        .map(|name| Language::from_name(name).unwrap_or_else(|| panic!("unknown language {name}")));
     let found = match flavor {
         Flavor::Movie => parse_movie_title(title, false).map(|parsed| {
-            let languages = parsed.languages.clone();
-            let release = Release::movie(&parsed, &languages, None);
+            let languages = languages_with(flavor, &parsed.languages, original);
+            let release = Release::movie(&parsed, &languages, original);
             (
                 parsed.quality,
                 parsed.release_group.clone(),
                 language_names(&languages),
                 format_names(&release, flavor, synced),
+                None,
             )
         }),
         Flavor::Series => parse_episode_title(title).map(|parsed| {
-            let languages = parsed.languages.clone();
-            let release = Release::episode(&parsed, &languages, None);
+            let languages = languages_with(flavor, &parsed.languages, original);
+            let release = Release::episode(&parsed, &languages, original);
             (
                 parsed.quality,
                 parsed.release_group.clone(),
                 language_names(&languages),
                 format_names(&release, flavor, synced),
+                Some(release_type_name(release.release_type)),
             )
         }),
     };
-    let Some((quality, group, languages, formats)) = found else {
+    let Some((quality, group, languages, formats, release_type)) = found else {
         differences.check("parsed", title, golden.parsed, false);
         return;
     };
@@ -377,6 +406,12 @@ fn compare_release(
     );
     differences.check("languages", title, &golden.languages, &languages);
     differences.check("formats", title, &golden.formats, &formats);
+    differences.check(
+        "release type",
+        title,
+        golden.release_type.as_deref(),
+        release_type,
+    );
 }
 
 fn compare_releases(flavor: Flavor, text: &'static str) {
@@ -411,4 +446,34 @@ fn movie_releases_match_radarr() {
 #[test]
 fn series_releases_match_sonarr() {
     compare_releases(Flavor::Series, SERIES_RELEASES);
+}
+
+#[test]
+fn each_synced_format_matches_a_golden_release() {
+    for (flavor, text, never) in [
+        (Flavor::Movie, MOVIE_RELEASES, &[][..]),
+        (
+            Flavor::Series,
+            SERIES_RELEASES,
+            &FORMATS_SONARR_NEVER_MATCHES[..],
+        ),
+    ] {
+        let mut matched = BTreeSet::new();
+        let mut originals = BTreeSet::new();
+        for line in text.lines() {
+            let golden: GoldenRelease = serde_json::from_str(line).expect("a valid golden release");
+            matched.extend(golden.formats);
+            originals.extend(golden.original);
+        }
+        let unmatched: Vec<String> = synced_formats(flavor)
+            .into_iter()
+            .filter(|name| !matched.contains(name) && !never.contains(&name.as_str()))
+            .collect();
+        assert!(unmatched.is_empty(), "{flavor:?}: {unmatched:?}");
+        assert!(
+            never.iter().all(|name| !matched.contains(*name)),
+            "{flavor:?}"
+        );
+        assert!(originals.len() >= 3, "{flavor:?}: {originals:?}");
+    }
 }
