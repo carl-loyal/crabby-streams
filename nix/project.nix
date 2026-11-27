@@ -164,6 +164,24 @@ in
       ];
     };
 
+    settings-refuse-torbox-addon = refusedSettings "torbox-addon" {
+      sources.stremio = [
+        {
+          name = "dotted";
+          url = "https://stremio.torbox.app./manifest.json";
+        }
+      ];
+    };
+
+    settings-refuse-credential-host-pattern = refusedSettings "credential-host-pattern" {
+      torbox.credential-hosts = [
+        "api.torbox.app"
+        "search-api.torbox.app"
+        "news.torbox.app"
+        "*.torbox.app"
+      ];
+    };
+
     lint =
       pkgs.runCommand "crabby-streams-lint"
         {

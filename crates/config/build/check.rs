@@ -33,6 +33,8 @@ const MAX_RENDER_AHEAD_SECONDS: u64 = 600;
 const RENDER_NODE_PREFIX: &str = "/dev/dri/renderD";
 const CHROME_PREFIX: &str = "Chrome";
 const TORBOX_DOMAIN: &str = "torbox.app";
+const MAX_DNS_LABEL: usize = 63;
+const MAX_DNS_NAME: usize = 253;
 const SECRET_PARAMETERS: [&str; 8] = [
     "key",
     "apikey",
@@ -54,6 +56,18 @@ fn is_word(value: &str) -> bool {
 
 fn is_number(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|digit| digit.is_ascii_digit())
+}
+
+fn is_dns_name(host: &str) -> bool {
+    let label = |label: &str| {
+        (1..=MAX_DNS_LABEL).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|letter| {
+                letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-'
+            })
+    };
+    host.len() <= MAX_DNS_NAME && host.split('.').count() >= 2 && host.split('.').all(label)
 }
 
 fn is_torbox_host(host: &str) -> bool {
@@ -128,15 +142,15 @@ impl Problems {
         let url = self.base_url(key, value)?;
         self.require(url.scheme() == "https", key, "must use https");
         self.require(
-            matches!(url.host(), Some(Host::Domain(_))),
+            matches!(url.host(), Some(Host::Domain(domain)) if is_dns_name(domain)),
             key,
-            "must have a host name, not an address",
+            "must have a full host name, not an address",
         );
         Some(url)
     }
 
     fn host_name(&mut self, key: &str, value: &str) {
-        let valid = !value.contains([':', '/'])
+        let valid = is_dns_name(value)
             && matches!(Host::parse(value), Ok(Host::Domain(domain)) if domain == value);
         self.require(
             valid,

@@ -259,6 +259,8 @@ dependencies = [
  "bytes",
  "crabby-config",
  "httpdate",
+ "serde",
+ "serde_json",
  "tokio",
  "url",
  "wreq",

@@ -1,17 +1,19 @@
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
+use std::num::NonZeroU32;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use tokio::time::{Instant, sleep_until};
+use wreq::StatusCode;
 use wreq::header::{HeaderMap, RETRY_AFTER};
-use wreq::{RequestBuilder, Response, StatusCode};
 
-use crate::client::{Error, send};
+use crate::client::{Error, Request, Response};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
-const LONGEST_BLOCK: Duration = Duration::from_secs(900);
 const BACKOFF_WITHOUT_RETRY_AFTER: Duration = Duration::from_secs(5);
+const SHORTEST_RETRY_WAIT: Duration = Duration::from_secs(1);
+const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(30);
 const ATTEMPTS_WHEN_LIMITED: usize = 3;
 
 #[derive(Debug)]
@@ -28,8 +30,8 @@ pub struct RateLimiter {
 }
 
 impl RateLimiter {
-    pub fn new(capacity: u32, period: Duration) -> Self {
-        let capacity = usize::try_from(capacity.max(1)).unwrap_or(usize::MAX);
+    pub fn new(capacity: NonZeroU32, period: Duration) -> Self {
+        let capacity = usize::try_from(capacity.get()).unwrap_or(usize::MAX);
         Self {
             capacity,
             period,
@@ -40,22 +42,19 @@ impl RateLimiter {
         }
     }
 
-    pub fn per_minute(capacity: u32) -> Self {
+    pub fn per_minute(capacity: NonZeroU32) -> Self {
         Self::new(capacity, MINUTE)
     }
 
-    pub fn per_hour(capacity: u32) -> Self {
+    pub fn per_hour(capacity: NonZeroU32) -> Self {
         Self::new(capacity, HOUR)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn try_acquire(&self, now: Instant) -> Option<Instant> {
-        let mut state = self.state();
+    fn ready_at(&self, state: &mut State, now: Instant) -> Option<Instant> {
         if let Some(until) = state.blocked_until {
             if until > now {
                 return Some(until);
@@ -70,22 +69,44 @@ impl RateLimiter {
             state.granted.pop_front();
         }
         if state.granted.len() < self.capacity {
-            state.granted.push_back(now);
             return None;
         }
         state.granted.front().map(|oldest| *oldest + self.period)
     }
 
     pub async fn acquire(&self) {
-        while let Some(ready) = self.try_acquire(Instant::now()) {
-            sleep_until(ready).await;
-        }
+        acquire_all(&[self]).await;
     }
 
     pub fn block_for(&self, duration: Duration) {
-        let until = Instant::now() + duration.min(LONGEST_BLOCK);
+        let until = Instant::now() + duration;
         let mut state = self.state();
         state.blocked_until = Some(state.blocked_until.map_or(until, |known| known.max(until)));
+    }
+}
+
+fn try_acquire_all(limiters: &[&RateLimiter], now: Instant) -> Option<Instant> {
+    let mut ordered = limiters.to_vec();
+    ordered.sort_by_key(|limiter| std::ptr::from_ref(*limiter));
+    ordered.dedup_by(|left, right| std::ptr::eq(*left, *right));
+    let mut states: Vec<MutexGuard<'_, State>> =
+        ordered.iter().map(|limiter| limiter.state()).collect();
+    let ready = ordered
+        .iter()
+        .zip(states.iter_mut())
+        .filter_map(|(limiter, state)| limiter.ready_at(state, now))
+        .max();
+    if ready.is_none() {
+        for state in &mut states {
+            state.granted.push_back(now);
+        }
+    }
+    ready
+}
+
+pub async fn acquire_all(limiters: &[&RateLimiter]) {
+    while let Some(ready) = try_acquire_all(limiters, Instant::now()) {
+        sleep_until(ready).await;
     }
 }
 
@@ -98,25 +119,28 @@ pub fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     Some(date.duration_since(now).unwrap_or(Duration::ZERO))
 }
 
-pub async fn send_limited(
+pub async fn send_limited<'a>(
     limiters: &[&RateLimiter],
-    request: impl Fn() -> Result<RequestBuilder, Error>,
+    request: impl Fn() -> Result<Request<'a>, Error>,
 ) -> Result<Response, Error> {
+    let mut wait = BACKOFF_WITHOUT_RETRY_AFTER;
     for _ in 0..ATTEMPTS_WHEN_LIMITED {
-        for limiter in limiters {
-            limiter.acquire().await;
-        }
-        let response = send(request()?).await?;
+        acquire_all(limiters).await;
+        let response = request()?.send().await?;
         if response.status() != StatusCode::TOO_MANY_REQUESTS {
             return Ok(response);
         }
-        let wait = retry_after(response.headers(), SystemTime::now())
-            .unwrap_or(BACKOFF_WITHOUT_RETRY_AFTER);
+        wait = retry_after(response.headers(), SystemTime::now())
+            .unwrap_or(BACKOFF_WITHOUT_RETRY_AFTER)
+            .max(SHORTEST_RETRY_WAIT);
         for limiter in limiters {
             limiter.block_for(wait);
         }
+        if wait > LONGEST_RETRY_WAIT {
+            break;
+        }
     }
-    Err(Error::Status(StatusCode::TOO_MANY_REQUESTS))
+    Err(Error::RateLimited(wait))
 }
 
 #[cfg(test)]
@@ -124,9 +148,13 @@ mod tests {
     use super::*;
     use wreq::header::HeaderValue;
 
+    fn capacity(value: u32) -> NonZeroU32 {
+        NonZeroU32::new(value).expect("a capacity above zero")
+    }
+
     #[tokio::test(start_paused = true)]
     async fn grants_the_capacity_then_waits_for_the_window() {
-        let limiter = RateLimiter::new(3, MINUTE);
+        let limiter = RateLimiter::new(capacity(3), MINUTE);
         let start = Instant::now();
         for _ in 0..3 {
             limiter.acquire().await;
@@ -138,7 +166,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_block_delays_the_next_grant() {
-        let limiter = RateLimiter::per_minute(300);
+        let limiter = RateLimiter::per_minute(capacity(300));
         let start = Instant::now();
         limiter.block_for(Duration::from_secs(7));
         limiter.acquire().await;
@@ -146,12 +174,47 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_block_is_limited() {
-        let limiter = RateLimiter::per_hour(60);
+    async fn a_long_block_is_obeyed() {
+        let limiter = RateLimiter::per_hour(capacity(60));
         let start = Instant::now();
         limiter.block_for(Duration::from_secs(86_400));
         limiter.acquire().await;
-        assert_eq!(Instant::now() - start, LONGEST_BLOCK);
+        assert_eq!(Instant::now() - start, Duration::from_secs(86_400));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn limiters_grant_together() {
+        let general = RateLimiter::per_minute(capacity(2));
+        let creates = RateLimiter::per_hour(capacity(1));
+        let start = Instant::now();
+        creates.block_for(Duration::from_secs(50));
+        let (create_granted, first, second) = tokio::join!(
+            async {
+                acquire_all(&[&general, &creates]).await;
+                Instant::now() - start
+            },
+            async {
+                tokio::task::yield_now().await;
+                general.acquire().await;
+                Instant::now() - start
+            },
+            async {
+                tokio::task::yield_now().await;
+                general.acquire().await;
+                Instant::now() - start
+            },
+        );
+        assert_eq!(first, Duration::ZERO);
+        assert_eq!(second, Duration::ZERO);
+        assert_eq!(create_granted, MINUTE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_limiter_twice_is_one_grant() {
+        let limiter = RateLimiter::per_minute(capacity(1));
+        let start = Instant::now();
+        acquire_all(&[&limiter, &limiter]).await;
+        assert_eq!(Instant::now(), start);
     }
 
     #[test]

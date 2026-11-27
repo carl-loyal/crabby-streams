@@ -24,6 +24,21 @@ For fast work between two commits, use Cargo in the Nix shell:
    nix develop -c cargo clippy --all-targets -- -D warnings
    nix develop -c cargo fmt
 
+Dependency versions
+===================
+
+``Cargo.lock`` has one version of each crate. ``cargo update`` and
+``cargo generate-lockfile`` can add a second version of a crate. After you
+change the lock file, find these crates and select one version with
+``cargo update --precise``:
+
+.. code-block:: console
+
+   nix develop -c cargo tree --duplicates
+   nix develop -c cargo update --package CRATE@VERSION --precise OTHER
+
+``nix flake check`` stops if a crate has two versions.
+
 Build settings
 ==============
 

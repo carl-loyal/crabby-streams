@@ -1,15 +1,36 @@
 use std::fmt;
+use std::time::Duration;
 
+use bytes::Bytes;
 use crabby_config::credentials::{IndexerKey, Secret};
 use crabby_config::{oidc, timeouts, tmdb, torbox};
-use url::Url;
-use wreq::redirect::Policy;
-use wreq::{Method, RequestBuilder};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use url::{Host, Url, form_urlencoded};
+use wreq::header::{
+    ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE,
+    IF_NONE_MATCH, RANGE,
+};
+use wreq::redirect::{Action, Attempt, Policy};
+use wreq::{Method, StatusCode};
 
 include!(concat!(env!("OUT_DIR"), "/profile.rs"));
 
 const ANONYMOUS_REDIRECTS: usize = 5;
 const INDEXER_KEY_PARAMETER: &str = "apikey";
+const HTTPS: &str = "https";
+const HTTPS_PORT: u16 = 443;
+const ROOT_PATH: &str = "/";
+const JSON: &str = "application/json";
+const FORM: &str = "application/x-www-form-urlencoded";
+const ALLOWED_HEADERS: [HeaderName; 6] = [
+    ACCEPT,
+    ACCEPT_LANGUAGE,
+    CONTENT_TYPE,
+    IF_MODIFIED_SINCE,
+    IF_NONE_MATCH,
+    RANGE,
+];
 
 #[derive(Debug)]
 pub enum Error {
@@ -17,9 +38,12 @@ pub enum Error {
     InsecureScheme,
     Credentials,
     ForbiddenHost(String),
+    ForbiddenHeader(HeaderName),
+    Encode(String),
     Build(String),
     Transport(wreq::Error),
-    Status(wreq::StatusCode),
+    Status(StatusCode),
+    RateLimited(Duration),
 }
 
 impl From<wreq::Error> for Error {
@@ -41,11 +65,20 @@ impl fmt::Display for Error {
             Self::InsecureScheme => formatter.write_str("the URL does not use https"),
             Self::Credentials => formatter.write_str("the URL contains credentials"),
             Self::ForbiddenHost(host) => {
-                write!(formatter, "the credential cannot go to the host {host}")
+                write!(formatter, "the request cannot go to the host {host}")
             }
+            Self::ForbiddenHeader(name) => {
+                write!(formatter, "the request cannot set the header {name}")
+            }
+            Self::Encode(reason) => write!(formatter, "cannot encode the request body: {reason}"),
             Self::Build(reason) => write!(formatter, "cannot make the HTTP client: {reason}"),
             Self::Transport(error) => write!(formatter, "the request failed: {error}"),
             Self::Status(status) => write!(formatter, "the server answered with {status}"),
+            Self::RateLimited(wait) => write!(
+                formatter,
+                "the server limits the requests for {} seconds",
+                wait.as_secs()
+            ),
         }
     }
 }
@@ -71,10 +104,6 @@ fn build(builder: wreq::ClientBuilder) -> Result<wreq::Client, Error> {
         .map_err(|error| Error::Build(error.without_uri().to_string()))
 }
 
-pub async fn send(request: RequestBuilder) -> Result<wreq::Response, Error> {
-    Ok(request.send().await?)
-}
-
 fn parse(url: &str) -> Result<Url, Error> {
     let url = Url::parse(url).map_err(|error| Error::InvalidUrl(error.to_string()))?;
     if !url.username().is_empty() || url.password().is_some() {
@@ -83,33 +112,21 @@ fn parse(url: &str) -> Result<Url, Error> {
     Ok(url)
 }
 
-#[derive(Clone)]
-pub struct Anonymous {
-    client: wreq::Client,
+fn is_public_name<S: AsRef<str>>(host: Option<Host<S>>) -> bool {
+    matches!(host, Some(Host::Domain(domain)) if {
+        let domain = domain.as_ref();
+        domain.contains('.') && !domain.ends_with('.')
+    })
 }
 
-impl fmt::Debug for Anonymous {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Anonymous").finish_non_exhaustive()
-    }
-}
-
-impl Anonymous {
-    pub fn new() -> Result<Self, Error> {
-        let client = build(builder().redirect(Policy::limited(ANONYMOUS_REDIRECTS)))?;
-        Ok(Self { client })
-    }
-
-    pub fn request(&self, method: Method, url: &str) -> Result<RequestBuilder, Error> {
-        let url = parse(url)?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(Error::InsecureScheme);
-        }
-        Ok(self.client.request(method, url.as_str()))
-    }
-
-    pub fn get(&self, url: &str) -> Result<RequestBuilder, Error> {
-        self.request(Method::GET, url)
+fn follow_public_https(attempt: Attempt<'_>) -> Action {
+    let uri = &attempt.uri;
+    let public = uri.scheme_str() == Some(HTTPS)
+        && Host::parse(uri.host().unwrap_or_default()).is_ok_and(|host| is_public_name(Some(host)));
+    if attempt.previous.len() >= ANONYMOUS_REDIRECTS || !public {
+        attempt.stop()
+    } else {
+        attempt.follow()
     }
 }
 
@@ -120,19 +137,287 @@ pub enum Placement {
     Basic(&'static str),
 }
 
+#[derive(Clone, Copy)]
+struct Credential<'a> {
+    secret: &'a Secret,
+    placement: Placement,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Origin {
+    scheme: String,
+    host: String,
+    port: u16,
+    path_prefix: String,
+}
+
+impl Origin {
+    fn of_base(base: &str) -> Result<Self, Error> {
+        let url = parse(base)?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| Error::InvalidUrl("the URL has no host".to_owned()))?;
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| Error::InvalidUrl("the URL has no port".to_owned()))?;
+        let path = url.path();
+        let directory = path.rfind('/').map_or(ROOT_PATH, |end| &path[..=end]);
+        Ok(Self {
+            scheme: url.scheme().to_owned(),
+            host: host.to_owned(),
+            port,
+            path_prefix: directory.to_owned(),
+        })
+    }
+
+    fn of_host(host: &str) -> Self {
+        Self {
+            scheme: HTTPS.to_owned(),
+            host: host.to_owned(),
+            port: HTTPS_PORT,
+            path_prefix: ROOT_PATH.to_owned(),
+        }
+    }
+
+    fn allows(&self, url: &Url) -> bool {
+        url.scheme() == self.scheme
+            && url.host_str() == Some(self.host.as_str())
+            && url.port_or_known_default() == Some(self.port)
+            && url.path().starts_with(&self.path_prefix)
+    }
+}
+
+#[must_use]
+pub struct Request<'a> {
+    client: &'a wreq::Client,
+    method: Method,
+    url: Url,
+    credential: Option<Credential<'a>>,
+    headers: HeaderMap,
+    body: Option<Bytes>,
+    timeout: Option<Duration>,
+}
+
+impl fmt::Debug for Request<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Request")
+            .field("method", &self.method)
+            .field("host", &self.url.host_str())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Request<'a> {
+    fn new(
+        client: &'a wreq::Client,
+        method: Method,
+        url: Url,
+        credential: Option<Credential<'a>>,
+    ) -> Self {
+        Self {
+            client,
+            method,
+            url,
+            credential,
+            headers: HeaderMap::new(),
+            body: None,
+            timeout: None,
+        }
+    }
+
+    pub fn query(mut self, name: &str, value: &str) -> Self {
+        self.url.query_pairs_mut().append_pair(name, value);
+        self
+    }
+
+    pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Result<Self, Error> {
+        if !ALLOWED_HEADERS.contains(&name) {
+            return Err(Error::ForbiddenHeader(name));
+        }
+        self.headers.insert(name, value);
+        Ok(self)
+    }
+
+    pub fn json<T: Serialize + ?Sized>(self, value: &T) -> Result<Self, Error> {
+        let body = serde_json::to_vec(value).map_err(|error| Error::Encode(error.to_string()))?;
+        Ok(self.body(Bytes::from(body), HeaderValue::from_static(JSON)))
+    }
+
+    pub fn form(self, pairs: &[(&str, &str)]) -> Self {
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        self.body(Bytes::from(body), HeaderValue::from_static(FORM))
+    }
+
+    pub fn body(mut self, body: Bytes, content_type: HeaderValue) -> Self {
+        self.headers.insert(CONTENT_TYPE, content_type);
+        self.body = Some(body);
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    pub async fn send(self) -> Result<Response, Error> {
+        let mut url = self.url;
+        if let Some(Credential {
+            secret,
+            placement: Placement::Query(parameter),
+        }) = self.credential
+        {
+            let kept: Vec<(String, String)> = url
+                .query_pairs()
+                .filter(|(name, _)| name != parameter)
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect();
+            url.query_pairs_mut()
+                .clear()
+                .extend_pairs(kept)
+                .append_pair(parameter, secret.expose());
+        }
+        let mut request = self
+            .client
+            .request(self.method, url.as_str())
+            .headers(self.headers);
+        request = match self.credential {
+            Some(Credential {
+                secret,
+                placement: Placement::Bearer,
+            }) => request.bearer_auth(secret.expose()),
+            Some(Credential {
+                secret,
+                placement: Placement::Basic(username),
+            }) => request.basic_auth(username, Some(secret.expose())),
+            Some(Credential {
+                placement: Placement::Query(_),
+                ..
+            })
+            | None => request,
+        };
+        if let Some(body) = self.body {
+            request = request.body(body);
+        }
+        if let Some(timeout) = self.timeout {
+            request = request.timeout(timeout);
+        }
+        Ok(Response(request.send().await?))
+    }
+}
+
+pub struct Response(wreq::Response);
+
+impl fmt::Debug for Response {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Response")
+            .field("status", &self.0.status())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Response {
+    pub fn status(&self) -> StatusCode {
+        self.0.status()
+    }
+
+    pub fn headers(&self) -> &HeaderMap {
+        self.0.headers()
+    }
+
+    pub fn content_length(&self) -> Option<u64> {
+        self.0.content_length()
+    }
+
+    pub fn success(self) -> Result<Self, Error> {
+        let status = self.status();
+        if status.is_success() {
+            Ok(self)
+        } else {
+            Err(Error::Status(status))
+        }
+    }
+
+    pub async fn bytes(self) -> Result<Bytes, Error> {
+        Ok(self.0.bytes().await?)
+    }
+
+    pub async fn json<T: DeserializeOwned>(self) -> Result<T, Error> {
+        Ok(self.0.json().await?)
+    }
+}
+
+#[derive(Clone)]
+pub struct Anonymous {
+    client: wreq::Client,
+    public_only: bool,
+}
+
+impl fmt::Debug for Anonymous {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Anonymous").finish_non_exhaustive()
+    }
+}
+
+impl Anonymous {
+    pub fn new() -> Result<Self, Error> {
+        let client = build(
+            builder()
+                .https_only(true)
+                .redirect(Policy::custom(follow_public_https)),
+        )?;
+        Ok(Self {
+            client,
+            public_only: true,
+        })
+    }
+
+    pub fn request(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
+        let url = parse(url)?;
+        if self.public_only {
+            if url.scheme() != HTTPS {
+                return Err(Error::InsecureScheme);
+            }
+            if !is_public_name(url.host()) {
+                return Err(Error::ForbiddenHost(
+                    url.host_str().unwrap_or_default().to_owned(),
+                ));
+            }
+        } else if !matches!(url.scheme(), "http" | "https") {
+            return Err(Error::InsecureScheme);
+        }
+        Ok(Request::new(&self.client, method, url, None))
+    }
+
+    pub fn get(&self, url: &str) -> Result<Request<'_>, Error> {
+        self.request(Method::GET, url)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_plain_http_tests() -> Result<Self, Error> {
+        let client = build(builder().redirect(Policy::custom(follow_public_https)))?;
+        Ok(Self {
+            client,
+            public_only: false,
+        })
+    }
+}
+
 pub struct Credentialed {
     client: wreq::Client,
-    hosts: Vec<String>,
+    origins: Vec<Origin>,
     secret: Secret,
     placement: Placement,
-    plain_http: bool,
 }
 
 impl fmt::Debug for Credentialed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Credentialed")
-            .field("hosts", &self.hosts)
+            .field("origins", &self.origins)
             .field("secret", &self.secret)
             .field("placement", &self.placement)
             .finish_non_exhaustive()
@@ -140,100 +425,103 @@ impl fmt::Debug for Credentialed {
 }
 
 impl Credentialed {
-    fn new(hosts: Vec<String>, secret: Secret, placement: Placement) -> Result<Self, Error> {
-        let client = build(builder().redirect(Policy::none()).https_only(true))?;
+    fn new(origins: Vec<Origin>, secret: Secret, placement: Placement) -> Result<Self, Error> {
+        if origins.iter().any(|origin| origin.scheme != HTTPS) {
+            return Err(Error::InsecureScheme);
+        }
+        let client = build(
+            builder()
+                .redirect(Policy::none())
+                .https_only(true)
+                .timeout(timeouts::REQUEST),
+        )?;
         Ok(Self {
             client,
-            hosts,
+            origins,
             secret,
             placement,
-            plain_http: false,
         })
     }
 
     pub fn torbox(api_key: Secret) -> Result<Self, Error> {
-        let hosts = torbox::CREDENTIAL_HOSTS
+        let origins = torbox::CREDENTIAL_HOSTS
             .iter()
-            .map(|host| host.to_ascii_lowercase())
+            .map(|host| Origin::of_host(host))
             .collect();
-        Self::new(hosts, api_key, Placement::Bearer)
+        Self::new(origins, api_key, Placement::Bearer)
     }
 
     pub fn tmdb(read_token: Secret) -> Result<Self, Error> {
-        Self::new(host_of(tmdb::API_URL)?, read_token, Placement::Bearer)
+        Self::new(
+            vec![Origin::of_base(tmdb::API_URL)?],
+            read_token,
+            Placement::Bearer,
+        )
     }
 
     pub fn indexer(key: IndexerKey) -> Result<Self, Error> {
         Self::new(
-            host_of(key.indexer.url)?,
+            vec![Origin::of_base(key.indexer.url)?],
             key.key,
             Placement::Query(INDEXER_KEY_PARAMETER),
         )
     }
 
     pub fn oidc(client_secret: Secret) -> Result<Self, Error> {
+        let mut origin = Origin::of_base(oidc::ISSUER)?;
+        ROOT_PATH.clone_into(&mut origin.path_prefix);
         Self::new(
-            host_of(oidc::ISSUER)?,
+            vec![origin],
             client_secret,
             Placement::Basic(oidc::CLIENT_ID),
         )
     }
 
-    pub fn hosts(&self) -> &[String] {
-        &self.hosts
-    }
-
-    pub fn request(&self, method: Method, url: &str) -> Result<RequestBuilder, Error> {
-        let mut url = parse(url)?;
-        let secure = url.scheme() == "https" || (self.plain_http && url.scheme() == "http");
-        if !secure {
+    pub fn request(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
+        let url = parse(url)?;
+        if !self
+            .origins
+            .iter()
+            .any(|origin| origin.scheme == url.scheme())
+        {
             return Err(Error::InsecureScheme);
         }
-        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        if !self.hosts.contains(&host) {
-            return Err(Error::ForbiddenHost(host));
+        if !self.origins.iter().any(|origin| origin.allows(&url)) {
+            return Err(Error::ForbiddenHost(
+                url.host_str().unwrap_or_default().to_owned(),
+            ));
         }
-        if let Placement::Query(parameter) = self.placement {
-            url.query_pairs_mut()
-                .append_pair(parameter, self.secret.expose());
-        }
-        let request = self.client.request(method, url.as_str());
-        Ok(match self.placement {
-            Placement::Bearer => request.bearer_auth(self.secret.expose()),
-            Placement::Query(_) => request,
-            Placement::Basic(username) => request.basic_auth(username, Some(self.secret.expose())),
-        })
+        let credential = Credential {
+            secret: &self.secret,
+            placement: self.placement,
+        };
+        Ok(Request::new(&self.client, method, url, Some(credential)))
     }
 
-    pub fn get(&self, url: &str) -> Result<RequestBuilder, Error> {
+    pub fn get(&self, url: &str) -> Result<Request<'_>, Error> {
         self.request(Method::GET, url)
     }
 
-    pub fn post(&self, url: &str) -> Result<RequestBuilder, Error> {
+    pub fn post(&self, url: &str) -> Result<Request<'_>, Error> {
         self.request(Method::POST, url)
     }
 
     #[cfg(test)]
     pub(crate) fn for_plain_http_tests(
-        hosts: &[&str],
+        bases: &[&str],
         secret: Secret,
         placement: Placement,
     ) -> Result<Self, Error> {
         let client = build(builder().redirect(Policy::none()))?;
+        let origins = bases
+            .iter()
+            .map(|base| Origin::of_base(base))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             client,
-            hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
+            origins,
             secret,
             placement,
-            plain_http: true,
         })
     }
-}
-
-fn host_of(url: &str) -> Result<Vec<String>, Error> {
-    let url = parse(url)?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| Error::InvalidUrl("the URL has no host".to_owned()))?;
-    Ok(vec![host.to_ascii_lowercase()])
 }

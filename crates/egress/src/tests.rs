@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crabby_config::credentials::{IndexerKey, Secret};
@@ -6,16 +7,17 @@ use crabby_config::{Indexer, torbox};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use wreq::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::client::Credentialed;
-use crate::{Anonymous, Error, PROFILE, Placement, send};
+use crate::{Anonymous, Credentialed, Error, PROFILE, Placement, RateLimiter, send_limited};
 
 const SECRET: &str = "secret-value-for-the-test";
 const ALLOWED_ADDRESS: &str = "127.0.0.1:0";
 const OTHER_ADDRESS: &str = "127.0.0.2:0";
 const NO_CONNECTION_WAIT: Duration = Duration::from_millis(300);
 const REQUEST_HEAD_LIMIT: usize = 16 * 1024;
+const LONG_RETRY_AFTER: Duration = Duration::from_secs(3600);
 
 fn chrome_version(profile: Profile) -> Option<u32> {
     format!("{profile:?}").strip_prefix("Chrome")?.parse().ok()
@@ -58,6 +60,28 @@ fn ok_response() -> String {
     "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok".to_owned()
 }
 
+fn plain_http_client(address: SocketAddr, placement: Placement) -> Credentialed {
+    Credentialed::for_plain_http_tests(
+        &[&format!("http://{address}/")],
+        Secret::for_tests(SECRET),
+        placement,
+    )
+    .expect("make the client")
+}
+
+fn indexer_client(url: &'static str) -> Credentialed {
+    let indexer = Indexer {
+        name: "example",
+        url,
+        api_key: true,
+    };
+    Credentialed::indexer(IndexerKey {
+        indexer,
+        key: Secret::for_tests(SECRET),
+    })
+    .expect("make the client")
+}
+
 #[test]
 fn the_profile_is_the_newest_chrome_profile_of_wreq_util() {
     let newest = Profile::VARIANTS
@@ -82,6 +106,8 @@ fn torbox_credentials_refuse_other_hosts() {
     for url in [
         "https://example.org/",
         "https://api.torbox.app.example.org/",
+        "https://api.torbox.app./",
+        "https://api.torbox.app:8443/",
         "https://torbox.app/",
         "https://127.0.0.1/",
         "https://[::1]/",
@@ -104,39 +130,81 @@ fn torbox_credentials_refuse_other_hosts() {
 
 #[test]
 fn an_indexer_key_goes_only_to_its_indexer() {
-    let indexer = Indexer {
-        name: "example",
-        url: "https://indexer.example.org/api",
-        api_key: true,
-    };
-    let client = Credentialed::indexer(IndexerKey {
-        indexer,
-        key: Secret::for_tests(SECRET),
-    })
-    .expect("make the client");
-    assert_eq!(client.hosts(), ["indexer.example.org"]);
+    let client = indexer_client("https://indexer.example.org/1/api");
+    for url in [
+        "https://indexer.example.org/1/api?t=search",
+        "https://indexer.example.org/1/download?id=7",
+    ] {
+        assert!(client.get(url).is_ok(), "{url}");
+    }
+    for url in [
+        "https://other.example.org/1/api",
+        "https://indexer.example.org:9999/1/api",
+        "https://indexer.example.org/2/api",
+        "https://indexer.example.org/1/../2/api",
+        "https://indexer.example.org/1/%2e%2e/2/api",
+    ] {
+        assert!(
+            matches!(client.get(url), Err(Error::ForbiddenHost(_))),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn a_request_cannot_set_identifying_headers() {
+    let client = Credentialed::torbox(Secret::for_tests(SECRET)).expect("make the client");
+    for name in [USER_AGENT, AUTHORIZATION] {
+        let request = client
+            .get("https://api.torbox.app/v1/api/user/me")
+            .expect("allowed")
+            .header(name, HeaderValue::from_static("value"));
+        assert!(matches!(request, Err(Error::ForbiddenHeader(_))));
+    }
+}
+
+#[test]
+fn the_anonymous_client_accepts_only_public_https_names() {
+    let client = Anonymous::new().expect("make the client");
     assert!(
         client
-            .get("https://indexer.example.org/api?t=search")
+            .get("https://torrentio.strem.fun/manifest.json")
             .is_ok()
     );
     assert!(matches!(
-        client.get("https://other.example.org/api"),
-        Err(Error::ForbiddenHost(_))
+        client.get("http://torrentio.strem.fun/"),
+        Err(Error::InsecureScheme)
     ));
+    for url in [
+        "https://127.0.0.1/",
+        "https://[::1]/",
+        "https://localhost/",
+        "https://example.org./",
+    ] {
+        assert!(
+            matches!(client.get(url), Err(Error::ForbiddenHost(_))),
+            "{url}"
+        );
+    }
 }
 
 #[test]
 fn the_debug_output_hides_the_secret() {
     let client = Credentialed::torbox(Secret::for_tests(SECRET)).expect("make the client");
     assert!(!format!("{client:?}").contains(SECRET));
+    let request = client
+        .get("https://api.torbox.app/v1/api/user/me")
+        .expect("allowed");
+    let shown = format!("{request:?}");
+    assert!(!shown.contains(SECRET), "{shown}");
+    assert!(!shown.contains("/v1/api"), "{shown}");
 }
 
 #[tokio::test]
 async fn a_refused_request_makes_no_connection() {
     let (other, other_address) = listen(OTHER_ADDRESS).await;
     let client = Credentialed::for_plain_http_tests(
-        &["127.0.0.1"],
+        &["http://127.0.0.1:1/"],
         Secret::for_tests(SECRET),
         Placement::Bearer,
     )
@@ -154,20 +222,16 @@ async fn the_credential_does_not_follow_a_redirect() {
         "HTTP/1.1 302 Found\r\nlocation: http://{other_address}/steal\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
     );
     let request = answer_once(allowed, redirect);
-    let client = Credentialed::for_plain_http_tests(
-        &["127.0.0.1"],
-        Secret::for_tests(SECRET),
-        Placement::Bearer,
-    )
-    .expect("make the client");
-    let response = send(
-        client
-            .get(&format!("http://{allowed_address}/start"))
-            .expect("allowed"),
-    )
-    .await
-    .expect("get the redirect");
+    let client = plain_http_client(allowed_address, Placement::Bearer);
+    let response = client
+        .get(&format!("http://{allowed_address}/start"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect("get the redirect");
     assert_eq!(response.status(), 302);
+    let shown = format!("{response:?}");
+    assert!(!shown.contains("/start"), "{shown}");
     let head = request.await.expect("read the request");
     assert!(
         head.contains(&format!("authorization: bearer {SECRET}")),
@@ -177,18 +241,37 @@ async fn the_credential_does_not_follow_a_redirect() {
 }
 
 #[tokio::test]
+async fn the_anonymous_client_does_not_follow_a_redirect_to_an_address() {
+    let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
+    let (other, other_address) = listen(OTHER_ADDRESS).await;
+    let redirect = format!(
+        "HTTP/1.1 302 Found\r\nlocation: http://{other_address}/inside\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    );
+    let request = answer_once(allowed, redirect);
+    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let response = client
+        .get(&format!("http://{allowed_address}/"))
+        .expect("valid")
+        .send()
+        .await
+        .expect("get the redirect");
+    assert_eq!(response.status(), 302);
+    request.await.expect("read the request");
+    assert_no_connection(&other).await;
+}
+
+#[tokio::test]
 async fn each_request_uses_the_chrome_profile() {
     let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
     let request = answer_once(allowed, ok_response());
     let version = chrome_version(PROFILE).expect("a Chrome profile");
-    let client = Anonymous::new().expect("make the client");
-    let response = send(
-        client
-            .get(&format!("http://{allowed_address}/"))
-            .expect("valid"),
-    )
-    .await
-    .expect("get the response");
+    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let response = client
+        .get(&format!("http://{allowed_address}/"))
+        .expect("valid")
+        .send()
+        .await
+        .expect("get the response");
     assert_eq!(response.status(), 200);
     let head = request.await.expect("read the request");
     assert!(head.contains("user-agent: mozilla/5.0"), "{head}");
@@ -199,44 +282,58 @@ async fn each_request_uses_the_chrome_profile() {
 }
 
 #[tokio::test]
-async fn a_query_credential_reaches_only_the_allowed_host() {
+async fn a_query_credential_replaces_a_given_key() {
     let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
     let request = answer_once(allowed, ok_response());
-    let client = Credentialed::for_plain_http_tests(
-        &["127.0.0.1"],
-        Secret::for_tests(SECRET),
-        Placement::Query("apikey"),
-    )
-    .expect("make the client");
-    send(
-        client
-            .get(&format!("http://{allowed_address}/api?t=caps"))
-            .expect("allowed"),
-    )
-    .await
-    .expect("get the response");
+    let client = plain_http_client(allowed_address, Placement::Query("apikey"));
+    client
+        .get(&format!(
+            "http://{allowed_address}/api?apikey=attacker&t=caps"
+        ))
+        .expect("allowed")
+        .query("apikey", "caller")
+        .send()
+        .await
+        .expect("get the response");
     let head = request.await.expect("read the request");
     assert!(head.contains(&format!("apikey={SECRET}")), "{head}");
+    assert_eq!(head.matches("apikey=").count(), 1, "{head}");
+    assert!(head.contains("t=caps"), "{head}");
     assert!(!head.contains("authorization"), "{head}");
+}
+
+#[tokio::test]
+async fn a_long_retry_after_fails_at_once() {
+    let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
+    let limited = format!(
+        "HTTP/1.1 429 Too Many Requests\r\nretry-after: {}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        LONG_RETRY_AFTER.as_secs()
+    );
+    let request = answer_once(allowed, limited);
+    let client = plain_http_client(allowed_address, Placement::Bearer);
+    let limiter = RateLimiter::per_minute(NonZeroU32::new(300).expect("above zero"));
+    let result = send_limited(&[&limiter], || {
+        client.get(&format!("http://{allowed_address}/api"))
+    })
+    .await;
+    assert!(
+        matches!(result, Err(Error::RateLimited(wait)) if wait == LONG_RETRY_AFTER),
+        "{result:?}"
+    );
+    request.await.expect("read the request");
 }
 
 #[tokio::test]
 async fn a_transport_error_does_not_show_the_url() {
     let (listener, address) = listen(ALLOWED_ADDRESS).await;
     drop(listener);
-    let client = Credentialed::for_plain_http_tests(
-        &["127.0.0.1"],
-        Secret::for_tests(SECRET),
-        Placement::Query("apikey"),
-    )
-    .expect("make the client");
-    let error = send(
-        client
-            .get(&format!("http://{address}/api"))
-            .expect("allowed"),
-    )
-    .await
-    .expect_err("nothing listens");
+    let client = plain_http_client(address, Placement::Query("apikey"));
+    let error = client
+        .get(&format!("http://{address}/api"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect_err("nothing listens");
     let shown = format!("{error} {error:?}");
     assert!(!shown.contains(SECRET), "{shown}");
     assert!(!shown.contains("/api"), "{shown}");

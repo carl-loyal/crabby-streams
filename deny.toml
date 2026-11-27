@@ -22,11 +22,13 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
+  { crate = "async-tungstenite" },
   { crate = "attohttpc" },
   { crate = "awc" },
   { crate = "curl" },
   { crate = "curl-sys" },
   { crate = "ehttp" },
+  { crate = "h3" },
   { crate = "h2", wrappers = [
     "hyper",
   ] },
@@ -40,8 +42,11 @@ deny = [
   { crate = "isahc" },
   { crate = "minreq" },
   { crate = "native-tls" },
+  { crate = "quinn" },
   { crate = "reqwest" },
   { crate = "surf" },
+  { crate = "tokio-tungstenite" },
+  { crate = "tungstenite" },
   { crate = "ureq" },
   { crate = "wreq", wrappers = [
     "crabby-egress",
