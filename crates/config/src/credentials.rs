@@ -66,10 +66,12 @@ pub struct Credentials {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     NoDirectory,
+    RelativeDirectory,
     Missing(String),
     Unreadable { name: String, kind: io::ErrorKind },
     Empty(String),
     NotText(String),
+    ControlCharacter(String),
 }
 
 impl fmt::Display for Error {
@@ -79,12 +81,21 @@ impl fmt::Display for Error {
                 formatter,
                 "{DIRECTORY_VARIABLE} is not set. Start the server with systemd credentials"
             ),
+            Self::RelativeDirectory => {
+                write!(formatter, "{DIRECTORY_VARIABLE} is not an absolute path")
+            }
             Self::Missing(name) => write!(formatter, "the credential {name} is missing"),
             Self::Unreadable { name, kind } => {
                 write!(formatter, "cannot read the credential {name}: {kind}")
             }
             Self::Empty(name) => write!(formatter, "the credential {name} is empty"),
             Self::NotText(name) => write!(formatter, "the credential {name} is not UTF-8 text"),
+            Self::ControlCharacter(name) => {
+                write!(
+                    formatter,
+                    "the credential {name} contains a control character"
+                )
+            }
         }
     }
 }
@@ -97,7 +108,14 @@ pub fn load() -> Result<Credentials, Error> {
 }
 
 pub fn load_from(directory: &Path) -> Result<Credentials, Error> {
-    let nntp = if usenet::DIRECT_STREAMING {
+    load_with(directory, usenet::DIRECT_STREAMING)
+}
+
+fn load_with(directory: &Path, nntp_required: bool) -> Result<Credentials, Error> {
+    if !directory.is_absolute() {
+        return Err(Error::RelativeDirectory);
+    }
+    let nntp = if nntp_required {
         Some(NntpLogin {
             username: read(directory, TORBOX_NNTP_USERNAME)?,
             password: read(directory, TORBOX_NNTP_PASSWORD)?,
@@ -153,9 +171,14 @@ fn read_optional(directory: &Path, name: &str) -> Result<Option<Secret>, Error> 
         Error::NotText(name.to_owned())
     })?;
     let secret = Secret(text);
-    let trimmed = secret.expose().trim();
+    let trimmed = secret
+        .expose()
+        .trim_matches(|letter: char| letter.is_ascii_whitespace());
     if trimmed.is_empty() {
         return Err(Error::Empty(name.to_owned()));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(Error::ControlCharacter(name.to_owned()));
     }
     if trimmed.len() == secret.expose().len() {
         return Ok(Some(secret));
@@ -264,14 +287,48 @@ mod tests {
     }
 
     #[test]
-    fn nntp_login_needs_both_files() {
+    fn optional_nntp_login_needs_both_files() {
         let directory = Directory::complete();
         directory.put(TORBOX_NNTP_USERNAME, b"user");
-        let credentials = load_from(&directory.0);
-        if usenet::DIRECT_STREAMING {
-            assert!(credentials.is_err());
-        } else {
-            assert!(credentials.expect("load the credentials").nntp.is_none());
-        }
+        let credentials = load_with(&directory.0, false).expect("load the credentials");
+        assert!(credentials.nntp.is_none());
+        directory.put(TORBOX_NNTP_PASSWORD, b"password");
+        let credentials = load_with(&directory.0, false).expect("load the credentials");
+        assert!(credentials.nntp.is_some());
+    }
+
+    #[test]
+    fn required_nntp_login_must_exist() {
+        let directory = Directory::complete();
+        let _ = fs::remove_file(directory.0.join(TORBOX_NNTP_USERNAME));
+        directory.put(TORBOX_NNTP_PASSWORD, b"password");
+        let error = load_with(&directory.0, true).expect_err("the user name is missing");
+        assert_eq!(error, Error::Missing(TORBOX_NNTP_USERNAME.to_owned()));
+        directory.put(TORBOX_NNTP_USERNAME, b"user");
+        let credentials = load_with(&directory.0, true).expect("load the credentials");
+        assert_eq!(
+            credentials.nntp.expect("the login").username.expose(),
+            "user"
+        );
+    }
+
+    #[test]
+    fn a_relative_directory_is_an_error() {
+        assert_eq!(
+            load_from(Path::new("")).expect_err("the path is empty"),
+            Error::RelativeDirectory
+        );
+        assert_eq!(
+            load_from(Path::new("credentials")).expect_err("the path is relative"),
+            Error::RelativeDirectory
+        );
+    }
+
+    #[test]
+    fn a_control_character_is_an_error() {
+        let directory = Directory::complete();
+        directory.put(TORBOX_API_KEY, b"first\r\nInjected: header");
+        let error = load_from(&directory.0).expect_err("the key has a line break");
+        assert_eq!(error, Error::ControlCharacter(TORBOX_API_KEY.to_owned()));
     }
 }

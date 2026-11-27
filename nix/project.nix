@@ -7,15 +7,22 @@
 let
   jobserver = pkgs.callPackage ./jobserver { };
 
+  withJobserver =
+    derivation:
+    derivation.overrideAttrs (previous: {
+      nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
+    });
+
   pname = "crabby-streams";
   version = "0.1.0";
+
+  cargoSources = craneLib.fileset.commonCargoSources root;
 
   src = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions [
-      (craneLib.fileset.commonCargoSources root)
+      cargoSources
       (root + "/settings.toml")
-      (root + "/deny.toml")
     ];
   };
 
@@ -23,8 +30,10 @@ let
 
   settingsFile =
     settings:
-    (pkgs.formats.toml { }).generate "crabby-streams-settings.toml" (
-      lib.recursiveUpdate defaultSettings settings
+    withJobserver (
+      (pkgs.formats.toml { }).generate "crabby-streams-settings.toml" (
+        lib.recursiveUpdate defaultSettings settings
+      )
     );
 
   crateArgs = {
@@ -32,7 +41,15 @@ let
 
     strictDeps = true;
 
-    nativeBuildInputs = [ jobserver ];
+    nativeBuildInputs = [
+      jobserver
+      pkgs.cmake
+      pkgs.git
+      pkgs.perl
+      pkgs.rustPlatform.bindgenHook
+    ];
+
+    dontUseCmakeConfigure = true;
   };
 
   cargoArtifacts = craneLib.buildDepsOnly crateArgs;
@@ -64,14 +81,24 @@ let
 
   package = packageWithSettings { };
 
+  refusedSettings =
+    name: settings:
+    let
+      attempt = packageWithSettings settings;
+    in
+    pkgs.runCommand "crabby-streams-refuses-${name}"
+      {
+        nativeBuildInputs = [ jobserver ];
+        failure = pkgs.testers.testBuildFailure attempt;
+      }
+      ''
+        grep -q 'invalid build setting' $failure/testBuildFailure.log
+        touch $out
+      '';
+
   lintSource = lib.fileset.toSource {
     inherit root;
-    fileset = lib.fileset.unions [
-      (lib.fileset.fileFilter (file: file.hasExt "nix") root)
-      (lib.fileset.fileFilter (file: file.hasExt "rst") root)
-      (root + "/AGENTS.md")
-      (root + "/nix/jobserver/hook.sh")
-    ];
+    fileset = root;
   };
 
   documentationTools = pkgs.python3.withPackages (python: [
@@ -95,10 +122,14 @@ in
 
     test = craneLib.cargoTest (crateArgs // { inherit cargoArtifacts; });
 
-    format = craneLib.cargoFmt { inherit src pname version; };
+    format = craneLib.cargoFmt {
+      inherit src pname version;
+      nativeBuildInputs = [ jobserver ];
+    };
 
     toml-format = craneLib.taploFmt {
       inherit pname version;
+      nativeBuildInputs = [ jobserver ];
       src = lib.fileset.toSource {
         inherit root;
         fileset = lib.fileset.fileFilter (file: file.hasExt "toml") root;
@@ -108,6 +139,13 @@ in
     deny = craneLib.cargoDeny (
       crateArgs
       // {
+        src = lib.fileset.toSource {
+          inherit root;
+          fileset = lib.fileset.unions [
+            cargoSources
+            (root + "/deny.toml")
+          ];
+        };
         cargoDenyChecks = "bans licenses sources";
       }
     );
@@ -115,6 +153,15 @@ in
     settings-override = packageWithSettings {
       listen = "[::1]:8097";
       media.encoder = "software";
+    };
+
+    settings-refuse-addon-configuration = refusedSettings "addon-configuration" {
+      sources.stremio = [
+        {
+          name = "configured";
+          url = "https://torrentio.strem.fun/torbox%3Dabc";
+        }
+      ];
     };
 
     lint =

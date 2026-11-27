@@ -163,7 +163,7 @@ pub fn emit(settings: &Settings) -> String {
 
     let oidc = &settings.oidc;
     code.module("oidc", |code| {
-        code.url("ISSUER", &oidc.issuer);
+        code.text("ISSUER", &oidc.issuer);
         code.text("CLIENT_ID", &oidc.client_id);
         code.texts("SCOPES", &oidc.scopes);
         code.seconds("REFRESH_INTERVAL", oidc.refresh_interval_seconds);

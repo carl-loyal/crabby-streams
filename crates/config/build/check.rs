@@ -8,13 +8,57 @@ use crate::schema::{Addon, Indexer, ProfileSet, Settings};
 use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
 const MAX_CODE_LIFETIME_SECONDS: u64 = 600;
-const MAX_NNTP_CONNECTIONS: u32 = 100;
-const MAX_ADDON_PATH_SEGMENT: usize = 48;
-const RENDER_NODE_DIRECTORY: &str = "/dev/dri/";
+const MAX_ATTEMPTS_PER_MINUTE: u64 = 1000;
+const MAX_NNTP_CONNECTIONS: u64 = 100;
+const MAX_TORBOX_REQUESTS_PER_MINUTE: u64 = 300;
+const MAX_TORBOX_CREATES_PER_HOUR: u64 = 60;
+const MAX_TMDB_REQUESTS_PER_SECOND: u64 = 50;
+const MAX_ADDON_PATH_SEGMENT: usize = 24;
+const MAX_CACHE_ENTRIES: u64 = 1_000_000;
+const MAX_LIBRARY_ITEMS: u64 = 100_000;
+const MAX_REFRESH_HOURS: u64 = 24 * 30;
+const MAX_BATCH: u64 = 1000;
+const MAX_WAIT_SECONDS: u64 = 3 * 3600;
+const MAX_IDLE_MINUTES: u64 = 7 * 24 * 60;
+const MAX_TIMEOUT_MS: u64 = 300_000;
+const MAX_PLAYBACK_INFO_MS: u64 = 60_000;
+const MAX_SKIPME_TOLERANCE_MS: u64 = 5000;
+const MAX_PROBE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PROBE_DURATION_MS: u64 = 60_000;
+const MAX_READ_AHEAD_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_SEGMENT_SECONDS: u64 = 30;
+const MAX_SEGMENTS_AHEAD: u64 = 32;
+const MAX_TRANSCODES: u64 = 16;
+const MAX_RENDER_AHEAD_SECONDS: u64 = 600;
+const RENDER_NODE_PREFIX: &str = "/dev/dri/renderD";
 const CHROME_PREFIX: &str = "Chrome";
+const TORBOX_DOMAIN: &str = "torbox.app";
+const SECRET_PARAMETERS: [&str; 8] = [
+    "key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "session_id",
+    "access_token",
+    "api_key",
+];
+const SECRET_PARAMETER_SUFFIXES: [&str; 3] = ["_key", "_token", "_secret"];
 
 #[derive(Default)]
 struct Problems(Vec<String>);
+
+fn is_word(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|letter| letter.is_ascii_graphic())
+}
+
+fn is_number(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|digit| digit.is_ascii_digit())
+}
+
+fn is_torbox_host(host: &str) -> bool {
+    host == TORBOX_DOMAIN || host.ends_with(&format!(".{TORBOX_DOMAIN}"))
+}
 
 impl Problems {
     fn add(&mut self, key: &str, message: impl Display) {
@@ -27,8 +71,13 @@ impl Problems {
         }
     }
 
-    fn positive(&mut self, key: &str, value: u64) {
-        self.require(value > 0, key, "must be greater than zero");
+    fn bounded(&mut self, key: &str, value: impl Into<u64>, maximum: u64) {
+        let value = value.into();
+        self.require(
+            (1..=maximum).contains(&value),
+            key,
+            format!("must be from 1 to {maximum}"),
+        );
     }
 
     fn name(&mut self, key: &str, value: &str) {
@@ -40,6 +89,14 @@ impl Problems {
             valid,
             key,
             format!("{value:?} must have only a-z, 0-9 and '-' and start with a letter"),
+        );
+    }
+
+    fn word(&mut self, key: &str, value: &str) {
+        self.require(
+            is_word(value),
+            key,
+            format!("{value:?} must be printable ASCII without spaces"),
         );
     }
 
@@ -67,9 +124,25 @@ impl Problems {
         Some(url)
     }
 
+    fn outbound_url(&mut self, key: &str, value: &str) -> Option<Url> {
+        let url = self.base_url(key, value)?;
+        self.require(url.scheme() == "https", key, "must use https");
+        self.require(
+            matches!(url.host(), Some(Host::Domain(_))),
+            key,
+            "must have a host name, not an address",
+        );
+        Some(url)
+    }
+
     fn host_name(&mut self, key: &str, value: &str) {
-        let valid = !value.contains([':', '/']) && Host::parse(value).is_ok();
-        self.require(valid, key, format!("{value:?} is not a host name"));
+        let valid = !value.contains([':', '/'])
+            && matches!(Host::parse(value), Ok(Host::Domain(domain)) if domain == value);
+        self.require(
+            valid,
+            key,
+            format!("{value:?} must be a lowercase host name, not an address"),
+        );
     }
 
     fn permutation(&mut self, key: &str, values: &[String], known: &[&str]) {
@@ -90,24 +163,39 @@ impl Problems {
         );
     }
 
-    fn unique_names<'a>(&mut self, key: &str, names: impl Iterator<Item = &'a str>) {
+    fn unique<'a>(&mut self, key: &str, values: impl Iterator<Item = &'a str>) {
         let mut seen = BTreeSet::new();
-        for name in names {
-            self.require(
-                seen.insert(name),
-                key,
-                format!("the name {name:?} is used twice"),
-            );
+        for value in values {
+            self.require(seen.insert(value), key, format!("{value:?} is given twice"));
         }
     }
 
     fn tmdb_path(&mut self, key: &str, value: &str) {
         let allowed = |letter: char| letter.is_ascii_alphanumeric() || "/_?=&.,|-".contains(letter);
-        let valid = !value.is_empty()
-            && !value.starts_with('/')
-            && !value.contains("//")
-            && value.chars().all(allowed);
-        self.require(valid, key, format!("{value:?} is not a relative TMDB path"));
+        let (path, query) = value.split_once('?').unwrap_or((value, ""));
+        let path_valid = !path.is_empty()
+            && path
+                .split('/')
+                .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+        let query_valid = query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .all(|pair| {
+                let name = pair
+                    .split_once('=')
+                    .map_or(pair, |(name, _)| name)
+                    .to_ascii_lowercase();
+                !name.is_empty()
+                    && !SECRET_PARAMETERS.contains(&name.as_str())
+                    && !SECRET_PARAMETER_SUFFIXES
+                        .iter()
+                        .any(|suffix| name.ends_with(suffix))
+            });
+        self.require(
+            value.chars().all(allowed) && path_valid && query_valid,
+            key,
+            format!("{value:?} must be a relative TMDB path without keys"),
+        );
     }
 }
 
@@ -123,65 +211,109 @@ pub fn check(settings: &Settings) -> Vec<String> {
     problems.0
 }
 
-fn check_server(problems: &mut Problems, settings: &Settings) {
+fn check_listen(problems: &mut Problems, listen: &str) {
+    let valid = match listen.parse::<SocketAddr>() {
+        Ok(SocketAddr::V4(address)) => address.port() != 0,
+        Ok(SocketAddr::V6(address)) => {
+            address.port() != 0 && address.scope_id() == 0 && address.flowinfo() == 0
+        }
+        Err(_) => false,
+    };
     problems.require(
-        settings.listen.parse::<SocketAddr>().is_ok(),
+        valid,
         "listen",
-        format!("{:?} is not an address with a port", settings.listen),
+        format!("{listen:?} must be an address with a port that is not 0 and no IPv6 scope"),
     );
+}
+
+fn check_server(problems: &mut Problems, settings: &Settings) {
+    check_listen(problems, &settings.listen);
     if let Some(url) = problems.base_url("public-url", &settings.public_url) {
         problems.require(url.path() == "/", "public-url", "must not have a path");
     }
+    let name = &settings.server_name;
     problems.require(
-        !settings.server_name.trim().is_empty(),
+        !name.trim().is_empty()
+            && name.trim() == name
+            && name
+                .chars()
+                .all(|letter| letter == ' ' || letter.is_ascii_graphic()),
         "server-name",
-        "must not be empty",
+        "must be printable ASCII without spaces at the ends",
     );
     problems.require(
-        settings.render_node.starts_with(RENDER_NODE_DIRECTORY)
-            && settings.render_node.len() > RENDER_NODE_DIRECTORY.len(),
+        settings
+            .render_node
+            .strip_prefix(RENDER_NODE_PREFIX)
+            .is_some_and(is_number),
         "render-node",
-        format!("must be a device in {RENDER_NODE_DIRECTORY}"),
+        format!("must be {RENDER_NODE_PREFIX} and a number"),
     );
-    let version = settings.http_emulation.strip_prefix(CHROME_PREFIX);
     problems.require(
-        version.is_some_and(|number| {
-            !number.is_empty() && number.chars().all(|digit| digit.is_ascii_digit())
-        }),
+        settings
+            .http_emulation
+            .strip_prefix(CHROME_PREFIX)
+            .is_some_and(is_number),
         "http-emulation",
-        "must be a Chrome profile, for example Chrome149",
+        "must be a Chrome profile of wreq-util, for example Chrome149",
     );
+
     let timeouts = &settings.timeouts;
-    problems.positive("timeouts.connect-ms", timeouts.connect_ms);
-    problems.positive("timeouts.request-ms", timeouts.request_ms);
-    problems.positive("timeouts.playback-info-ms", timeouts.playback_info_ms);
+    problems.bounded("timeouts.connect-ms", timeouts.connect_ms, MAX_TIMEOUT_MS);
+    problems.bounded("timeouts.request-ms", timeouts.request_ms, MAX_TIMEOUT_MS);
+    problems.bounded(
+        "timeouts.playback-info-ms",
+        timeouts.playback_info_ms,
+        MAX_PLAYBACK_INFO_MS,
+    );
+    problems.require(
+        timeouts.connect_ms <= timeouts.request_ms,
+        "timeouts.connect-ms",
+        "must not be greater than timeouts.request-ms",
+    );
+
     let cache = &settings.cache;
-    problems.positive("cache.metadata-entries", cache.metadata_entries.into());
-    problems.positive("cache.ranking-items", cache.ranking_items.into());
-    problems.positive("cache.link-entries", cache.link_entries.into());
-    problems.positive("cache.image-entries", cache.image_entries.into());
+    problems.bounded(
+        "cache.metadata-entries",
+        cache.metadata_entries,
+        MAX_CACHE_ENTRIES,
+    );
+    problems.bounded(
+        "cache.ranking-items",
+        cache.ranking_items,
+        MAX_CACHE_ENTRIES,
+    );
+    problems.bounded("cache.link-entries", cache.link_entries, MAX_CACHE_ENTRIES);
+    problems.bounded(
+        "cache.image-entries",
+        cache.image_entries,
+        MAX_CACHE_ENTRIES,
+    );
 }
 
 fn check_oidc(problems: &mut Problems, settings: &Settings) {
     let oidc = &settings.oidc;
-    if let Some(url) = problems.base_url("oidc.issuer", &oidc.issuer) {
-        problems.require(url.scheme() == "https", "oidc.issuer", "must use https");
+    problems.outbound_url("oidc.issuer", &oidc.issuer);
+    problems.word("oidc.client-id", &oidc.client_id);
+    for scope in &oidc.scopes {
+        problems.word("oidc.scopes", scope);
     }
-    problems.require(
-        !oidc.client_id.is_empty(),
-        "oidc.client-id",
-        "must not be empty",
-    );
+    problems.unique("oidc.scopes", oidc.scopes.iter().map(String::as_str));
     problems.require(
         oidc.scopes.iter().any(|scope| scope == "openid"),
         "oidc.scopes",
         "must contain openid",
     );
-    problems.positive(
+    problems.bounded(
         "oidc.refresh-interval-seconds",
         oidc.refresh_interval_seconds,
+        MAX_WAIT_SECONDS,
     );
-    problems.positive("oidc.login-timeout-seconds", oidc.login_timeout_seconds);
+    problems.bounded(
+        "oidc.login-timeout-seconds",
+        oidc.login_timeout_seconds,
+        MAX_WAIT_SECONDS,
+    );
 
     let claims = [
         &oidc.claims.language,
@@ -189,12 +321,10 @@ fn check_oidc(problems: &mut Problems, settings: &Settings) {
         &oidc.claims.categories,
         &oidc.claims.anime_audio,
     ];
-    problems.require(
-        claims.iter().all(|claim| !claim.is_empty()),
-        "oidc.claims",
-        "a claim name must not be empty",
-    );
-    problems.unique_names("oidc.claims", claims.iter().map(|claim| claim.as_str()));
+    for claim in claims {
+        problems.word("oidc.claims", claim);
+    }
+    problems.unique("oidc.claims", claims.iter().map(|claim| claim.as_str()));
 
     problems.permutation(
         "oidc.precedence.language",
@@ -213,26 +343,41 @@ fn check_oidc(problems: &mut Problems, settings: &Settings) {
     );
 
     let quick_connect = &settings.quick_connect;
-    problems.require(
-        (1..=MAX_CODE_LIFETIME_SECONDS).contains(&quick_connect.code_lifetime_seconds),
+    problems.bounded(
         "quick-connect.code-lifetime-seconds",
-        format!("must be from 1 to {MAX_CODE_LIFETIME_SECONDS}"),
+        quick_connect.code_lifetime_seconds,
+        MAX_CODE_LIFETIME_SECONDS,
     );
-    problems.positive(
+    problems.bounded(
         "quick-connect.attempts-per-minute",
-        quick_connect.attempts_per_minute.into(),
+        quick_connect.attempts_per_minute,
+        MAX_ATTEMPTS_PER_MINUTE,
     );
 }
 
 fn check_metadata(problems: &mut Problems, settings: &Settings) {
     let tmdb = &settings.tmdb;
-    problems.base_url("tmdb.api-url", &tmdb.api_url);
-    problems.base_url("tmdb.image-url", &tmdb.image_url);
-    problems.positive("tmdb.requests-per-second", tmdb.requests_per_second.into());
+    problems.outbound_url("tmdb.api-url", &tmdb.api_url);
+    problems.outbound_url("tmdb.image-url", &tmdb.image_url);
+    problems.bounded(
+        "tmdb.requests-per-second",
+        tmdb.requests_per_second,
+        MAX_TMDB_REQUESTS_PER_SECOND,
+    );
 
     let anime = &settings.anime;
-    problems.base_url("anime.mapping-url", &anime.mapping_url);
-    problems.positive("anime.mapping-refresh-hours", anime.mapping_refresh_hours);
+    problems.outbound_url("anime.mapping-url", &anime.mapping_url);
+    problems.bounded(
+        "anime.mapping-refresh-hours",
+        anime.mapping_refresh_hours,
+        MAX_REFRESH_HOURS,
+    );
+    problems.require(anime.genre > 0, "anime.genre", "must be a TMDB genre ID");
+    problems.require(
+        !anime.original_languages.is_empty() || !anime.keywords.is_empty(),
+        "anime",
+        "the rule needs original languages or keywords",
+    );
     problems.require(
         anime.original_languages.iter().all(|language| {
             language.len() == 2 && language.chars().all(|letter| letter.is_ascii_lowercase())
@@ -240,10 +385,19 @@ fn check_metadata(problems: &mut Problems, settings: &Settings) {
         "anime.original-languages",
         "must contain ISO 639-1 codes",
     );
+    problems.require(
+        anime.keywords.iter().all(|keyword| *keyword > 0),
+        "anime.keywords",
+        "must contain TMDB keyword IDs",
+    );
 
     let library = &settings.library;
-    problems.positive("library.item-cap", library.item_cap.into());
-    problems.positive("library.refresh-hours", library.refresh_hours);
+    problems.bounded("library.item-cap", library.item_cap, MAX_LIBRARY_ITEMS);
+    problems.bounded(
+        "library.refresh-hours",
+        library.refresh_hours,
+        MAX_REFRESH_HOURS,
+    );
     for (key, paths) in [
         ("library.movies", &library.movies),
         ("library.shows", &library.shows),
@@ -253,29 +407,49 @@ fn check_metadata(problems: &mut Problems, settings: &Settings) {
         for path in paths {
             problems.tmdb_path(key, path);
         }
+        problems.unique(key, paths.iter().map(String::as_str));
     }
 
     let segments = &settings.segments;
-    problems.base_url("segments.skipme-url", &segments.skipme_url);
-    problems.positive(
-        "segments.requests-per-minute",
-        segments.requests_per_minute.into(),
+    problems.outbound_url("segments.skipme-url", &segments.skipme_url);
+    problems.bounded(
+        "segments.duration-tolerance-ms",
+        segments.duration_tolerance_ms,
+        MAX_SKIPME_TOLERANCE_MS,
     );
-    problems.positive("segments.batch-size", segments.batch_size.into());
+    problems.bounded(
+        "segments.requests-per-minute",
+        segments.requests_per_minute,
+        MAX_ATTEMPTS_PER_MINUTE,
+    );
+    problems.bounded("segments.batch-size", segments.batch_size, MAX_BATCH);
 }
 
 fn check_torbox(problems: &mut Problems, settings: &Settings) {
     let torbox = &settings.torbox;
+    problems.require(
+        !torbox.credential_hosts.is_empty(),
+        "torbox.credential-hosts",
+        "must not be empty",
+    );
     for host in &torbox.credential_hosts {
         problems.host_name("torbox.credential-hosts", host);
+        problems.require(
+            is_torbox_host(host),
+            "torbox.credential-hosts",
+            format!("{host:?} must be {TORBOX_DOMAIN} or a subdomain of it"),
+        );
     }
+    problems.unique(
+        "torbox.credential-hosts",
+        torbox.credential_hosts.iter().map(String::as_str),
+    );
     let credential_host = |host: &str| torbox.credential_hosts.iter().any(|known| known == host);
     for (key, value) in [
         ("torbox.api-url", &torbox.api_url),
         ("torbox.search-url", &torbox.search_url),
     ] {
-        if let Some(url) = problems.base_url(key, value) {
-            problems.require(url.scheme() == "https", key, "must use https");
+        if let Some(url) = problems.outbound_url(key, value) {
             let host = url.host_str().unwrap_or_default();
             problems.require(
                 credential_host(host),
@@ -284,17 +458,31 @@ fn check_torbox(problems: &mut Problems, settings: &Settings) {
             );
         }
     }
-    problems.positive(
+    problems.bounded(
         "torbox.requests-per-minute",
-        torbox.requests_per_minute.into(),
+        torbox.requests_per_minute,
+        MAX_TORBOX_REQUESTS_PER_MINUTE,
     );
-    problems.positive(
+    problems.bounded(
         "torbox.uncached-creates-per-hour",
-        torbox.uncached_creates_per_hour.into(),
+        torbox.uncached_creates_per_hour,
+        MAX_TORBOX_CREATES_PER_HOUR,
     );
-    problems.positive("torbox.uncached-wait-seconds", torbox.uncached_wait_seconds);
-    problems.positive("torbox.idle-removal-minutes", torbox.idle_removal_minutes);
-    problems.positive("torbox.cache-check-batch", torbox.cache_check_batch.into());
+    problems.bounded(
+        "torbox.uncached-wait-seconds",
+        torbox.uncached_wait_seconds,
+        MAX_WAIT_SECONDS,
+    );
+    problems.bounded(
+        "torbox.idle-removal-minutes",
+        torbox.idle_removal_minutes,
+        MAX_IDLE_MINUTES,
+    );
+    problems.bounded(
+        "torbox.cache-check-batch",
+        torbox.cache_check_batch,
+        MAX_BATCH,
+    );
 
     let usenet = &settings.usenet;
     problems.host_name("usenet.nntp-host", &usenet.nntp_host);
@@ -303,28 +491,34 @@ fn check_torbox(problems: &mut Problems, settings: &Settings) {
         "usenet.nntp-host",
         "must be in torbox.credential-hosts",
     );
-    problems.positive("usenet.nntp-port", usenet.nntp_port.into());
-    problems.require(
-        (1..=MAX_NNTP_CONNECTIONS).contains(&usenet.connections),
+    problems.bounded("usenet.nntp-port", usenet.nntp_port, u16::MAX.into());
+    problems.bounded(
         "usenet.connections",
-        format!("must be from 1 to {MAX_NNTP_CONNECTIONS}"),
+        usenet.connections,
+        MAX_NNTP_CONNECTIONS,
     );
 }
 
 fn check_sources(problems: &mut Problems, settings: &Settings) {
     let sources = &settings.sources;
-    problems.positive("sources.source-timeout-ms", sources.source_timeout_ms);
+    problems.bounded(
+        "sources.source-timeout-ms",
+        sources.source_timeout_ms,
+        MAX_TIMEOUT_MS,
+    );
+    problems.bounded("sources.deadline-ms", sources.deadline_ms, MAX_TIMEOUT_MS);
     problems.require(
         sources.deadline_ms >= sources.source_timeout_ms,
         "sources.deadline-ms",
         "must not be less than sources.source-timeout-ms",
     );
+    let credential_hosts = &settings.torbox.credential_hosts;
     for (key, indexers) in [
         ("sources.torznab", &sources.torznab),
         ("sources.newznab", &sources.newznab),
     ] {
         for indexer in indexers {
-            check_indexer(problems, key, indexer);
+            check_indexer(problems, key, indexer, credential_hosts);
         }
     }
     for addon in &sources.stremio {
@@ -336,31 +530,55 @@ fn check_sources(problems: &mut Problems, settings: &Settings) {
         .chain(&sources.newznab)
         .map(|indexer| indexer.name.as_str())
         .chain(sources.stremio.iter().map(|addon| addon.name.as_str()));
-    problems.unique_names("sources", names);
+    problems.unique("sources", names);
 }
 
-fn check_indexer(problems: &mut Problems, key: &str, indexer: &Indexer) {
+fn check_indexer(
+    problems: &mut Problems,
+    key: &str,
+    indexer: &Indexer,
+    credential_hosts: &[String],
+) {
     problems.name(key, &indexer.name);
-    problems.base_url(key, &indexer.url);
+    if let Some(url) = problems.outbound_url(key, &indexer.url) {
+        let host = url.host_str().unwrap_or_default();
+        problems.require(
+            !credential_hosts.iter().any(|known| known == host),
+            key,
+            format!("{host:?} is a TorBox host. Use sources.include-torbox-search"),
+        );
+    }
 }
 
 fn check_addon(problems: &mut Problems, addon: &Addon) {
     let key = "sources.stremio";
     problems.name(key, &addon.name);
-    if let Some(url) = problems.base_url(key, &addon.url) {
-        let anonymous = !url.path().contains('=')
-            && url.path_segments().is_some_and(|mut segments| {
-                segments.all(|segment| segment.len() <= MAX_ADDON_PATH_SEGMENT)
-            });
-        problems.require(
-            anonymous,
-            key,
-            format!(
-                "{:?} must be the anonymous addon URL without a configuration",
-                addon.url
-            ),
-        );
-    }
+    let Some(url) = problems.outbound_url(key, &addon.url) else {
+        return;
+    };
+    let host = url.host_str().unwrap_or_default();
+    problems.require(
+        !is_torbox_host(host),
+        key,
+        format!("{host:?} is a TorBox host and cannot be an anonymous addon"),
+    );
+    let plain_segment = |segment: &str| {
+        segment.len() <= MAX_ADDON_PATH_SEGMENT
+            && segment.chars().all(|letter| {
+                letter.is_ascii_lowercase() || letter.is_ascii_digit() || "._-".contains(letter)
+            })
+    };
+    let anonymous = url
+        .path_segments()
+        .is_some_and(|mut segments| segments.all(plain_segment));
+    problems.require(
+        anonymous,
+        key,
+        format!(
+            "{:?} must be the anonymous addon URL without a configuration",
+            addon.url
+        ),
+    );
 }
 
 fn check_trash(problems: &mut Problems, settings: &Settings) {
@@ -388,20 +606,41 @@ fn check_profile_set(problems: &mut Problems, key: &str, set: &ProfileSet) {
 fn check_media(problems: &mut Problems, settings: &Settings) {
     let media = &settings.media;
     problems.one_of("media.encoder", &media.encoder, Encoder::CODES);
-    problems.positive("media.probe-bytes", media.probe_bytes);
-    problems.positive("media.probe-duration-ms", media.probe_duration_ms);
-    problems.positive("media.read-ahead-bytes", media.read_ahead_bytes);
-    problems.positive("media.upstream-range-bytes", media.upstream_range_bytes);
+    problems.bounded("media.probe-bytes", media.probe_bytes, MAX_PROBE_BYTES);
+    problems.bounded(
+        "media.probe-duration-ms",
+        media.probe_duration_ms,
+        MAX_PROBE_DURATION_MS,
+    );
+    problems.bounded(
+        "media.read-ahead-bytes",
+        media.read_ahead_bytes,
+        MAX_READ_AHEAD_BYTES,
+    );
+    problems.bounded(
+        "media.upstream-range-bytes",
+        media.upstream_range_bytes,
+        MAX_READ_AHEAD_BYTES,
+    );
     problems.require(
         media.upstream_range_bytes <= media.read_ahead_bytes,
         "media.upstream-range-bytes",
         "must not be greater than media.read-ahead-bytes",
     );
-    problems.positive("media.segment-seconds", media.segment_seconds.into());
-    problems.positive("media.segments-ahead", media.segments_ahead.into());
-    problems.positive("media.transcodes", media.transcodes.into());
-    problems.positive(
+    problems.bounded(
+        "media.segment-seconds",
+        media.segment_seconds,
+        MAX_SEGMENT_SECONDS,
+    );
+    problems.bounded(
+        "media.segments-ahead",
+        media.segments_ahead,
+        MAX_SEGMENTS_AHEAD,
+    );
+    problems.bounded("media.transcodes", media.transcodes, MAX_TRANSCODES);
+    problems.bounded(
         "media.subtitle-render-ahead-seconds",
-        media.subtitle_render_ahead_seconds.into(),
+        media.subtitle_render_ahead_seconds,
+        MAX_RENDER_AHEAD_SECONDS,
     );
 }

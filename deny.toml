@@ -7,6 +7,7 @@ allow = [
   "Apache-2.0",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  "CDLA-Permissive-2.0",
   "ISC",
   "MIT",
   "Unicode-3.0",
@@ -26,6 +27,13 @@ deny = [
   { crate = "curl" },
   { crate = "curl-sys" },
   { crate = "ehttp" },
+  { crate = "h2", wrappers = [
+    "hyper",
+  ] },
+  { crate = "http2", wrappers = [
+    "wreq",
+    "wreq-proto",
+  ] },
   { crate = "http_req" },
   { crate = "hyper-rustls" },
   { crate = "hyper-tls" },
@@ -35,6 +43,13 @@ deny = [
   { crate = "reqwest" },
   { crate = "surf" },
   { crate = "ureq" },
+  { crate = "wreq", wrappers = [
+    "crabby-egress",
+    "wreq-util",
+  ] },
+  { crate = "wreq-util", wrappers = [
+    "crabby-egress",
+  ] },
 ]
 
 [[bans.features]]
