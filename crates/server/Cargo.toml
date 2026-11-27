@@ -1,0 +1,14 @@
+[package]
+name = "crabby-streams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+crabby-config.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

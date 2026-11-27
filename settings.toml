@@ -1,0 +1,124 @@
+listen = "127.0.0.1:8096"
+public-url = "http://127.0.0.1:8096"
+server-name = "crabby-streams"
+render-node = "/dev/dri/renderD128"
+http-emulation = "Chrome149"
+
+[oidc]
+issuer = "https://idm.example.org/oauth2/openid/crabby-streams"
+client-id = "crabby-streams"
+scopes = ["openid", "profile", "email"]
+refresh-interval-seconds = 3600
+login-timeout-seconds = 600
+
+[oidc.claims]
+language = "media_language"
+quality = "media_quality"
+categories = "media_categories"
+anime-audio = "media_anime_audio"
+
+[oidc.precedence]
+language = ["de", "en"]
+quality = ["2160p", "1080p"]
+anime-audio = ["sub", "dub"]
+
+[quick-connect]
+code-lifetime-seconds = 300
+attempts-per-minute = 10
+
+[tmdb]
+api-url = "https://api.themoviedb.org/3"
+image-url = "https://image.tmdb.org/t/p"
+requests-per-second = 20
+
+[anime]
+mapping-url = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json"
+mapping-refresh-hours = 24
+genre = 16
+original-languages = ["ja"]
+keywords = [210024]
+
+[library]
+item-cap = 1000
+refresh-hours = 12
+movies = ["movie/popular", "trending/movie/week", "movie/top_rated"]
+shows = ["tv/popular", "trending/tv/week", "tv/top_rated"]
+anime = ["discover/tv?with_keywords=210024&sort_by=popularity.desc"]
+
+[torbox]
+api-url = "https://api.torbox.app/v1/api"
+search-url = "https://search-api.torbox.app"
+credential-hosts = [
+  "api.torbox.app",
+  "search-api.torbox.app",
+  "news.torbox.app",
+]
+requests-per-minute = 300
+uncached-creates-per-hour = 60
+uncached-wait-seconds = 900
+idle-removal-minutes = 120
+cache-check-batch = 100
+
+[usenet]
+nntp-host = "news.torbox.app"
+nntp-port = 563
+connections = 20
+direct-streaming = false
+
+[sources]
+deadline-ms = 8000
+source-timeout-ms = 6000
+include-torbox-search = true
+
+[[sources.stremio]]
+name = "torrentio"
+url = "https://torrentio.strem.fun"
+
+[trash]
+preferred-protocol = "torrent"
+
+[trash.profiles.movie]
+en-1080p = "hd-bluray-web"
+en-2160p = "remux-2160p-alternative"
+de-1080p = "german-hd-bluray-web"
+de-2160p = "german-uhd-bluray-web-alternative"
+
+[trash.profiles.series]
+en-1080p = "web-1080p-alternative"
+en-2160p = "web-2160p-alternative"
+de-1080p = "german-hd-bluray-web"
+de-2160p = "german-uhd-bluray-web-alternative"
+
+[trash.profiles.anime]
+en-1080p = "anime-remux-1080p"
+en-2160p = "anime-remux-1080p"
+de-1080p = "german-anime-hd-bluray-web"
+de-2160p = "german-anime-hd-bluray-web"
+
+[segments]
+skipme-url = "https://database.skipme.deno.net/v3"
+duration-tolerance-ms = 5000
+requests-per-minute = 30
+batch-size = 50
+
+[media]
+encoder = "qsv"
+probe-bytes = 10485760
+probe-duration-ms = 5000
+read-ahead-bytes = 33554432
+upstream-range-bytes = 16777216
+segment-seconds = 6
+segments-ahead = 4
+transcodes = 2
+subtitle-render-ahead-seconds = 30
+
+[cache]
+metadata-entries = 20000
+ranking-items = 64
+link-entries = 4096
+image-entries = 2048
+
+[timeouts]
+connect-ms = 5000
+request-ms = 15000
+playback-info-ms = 1500

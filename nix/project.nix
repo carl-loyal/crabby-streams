@@ -1,0 +1,159 @@
+{
+  lib,
+  pkgs,
+  craneLib,
+  root,
+}:
+let
+  jobserver = pkgs.callPackage ./jobserver { };
+
+  pname = "crabby-streams";
+  version = "0.1.0";
+
+  src = lib.fileset.toSource {
+    inherit root;
+    fileset = lib.fileset.unions [
+      (craneLib.fileset.commonCargoSources root)
+      (root + "/settings.toml")
+      (root + "/deny.toml")
+    ];
+  };
+
+  defaultSettings = builtins.fromTOML (builtins.readFile (root + "/settings.toml"));
+
+  settingsFile =
+    settings:
+    (pkgs.formats.toml { }).generate "crabby-streams-settings.toml" (
+      lib.recursiveUpdate defaultSettings settings
+    );
+
+  crateArgs = {
+    inherit src pname version;
+
+    strictDeps = true;
+
+    nativeBuildInputs = [ jobserver ];
+  };
+
+  cargoArtifacts = craneLib.buildDepsOnly crateArgs;
+
+  packageWithSettings =
+    settings:
+    craneLib.buildPackage (
+      crateArgs
+      // {
+        inherit cargoArtifacts;
+
+        doCheck = false;
+
+        cargoExtraArgs = "--locked --package crabby-streams";
+
+        passthru.withSettings = packageWithSettings;
+
+        meta = {
+          description = "Debrid media server with a Jellyfin API";
+          license = lib.licenses.agpl3Only;
+          mainProgram = "crabby-streams";
+          platforms = [ "x86_64-linux" ];
+        };
+      }
+      // lib.optionalAttrs (settings != { }) {
+        CRABBY_SETTINGS = settingsFile settings;
+      }
+    );
+
+  package = packageWithSettings { };
+
+  lintSource = lib.fileset.toSource {
+    inherit root;
+    fileset = lib.fileset.unions [
+      (lib.fileset.fileFilter (file: file.hasExt "nix") root)
+      (lib.fileset.fileFilter (file: file.hasExt "rst") root)
+      (root + "/AGENTS.md")
+      (root + "/nix/jobserver/hook.sh")
+    ];
+  };
+
+  documentationTools = pkgs.python3.withPackages (python: [
+    python.docutils
+    python.pygments
+  ]);
+in
+{
+  inherit package;
+
+  checks = {
+    inherit package;
+
+    clippy = craneLib.cargoClippy (
+      crateArgs
+      // {
+        inherit cargoArtifacts;
+        cargoClippyExtraArgs = "--all-targets -- -D warnings";
+      }
+    );
+
+    test = craneLib.cargoTest (crateArgs // { inherit cargoArtifacts; });
+
+    format = craneLib.cargoFmt { inherit src pname version; };
+
+    toml-format = craneLib.taploFmt {
+      inherit pname version;
+      src = lib.fileset.toSource {
+        inherit root;
+        fileset = lib.fileset.fileFilter (file: file.hasExt "toml") root;
+      };
+    };
+
+    deny = craneLib.cargoDeny (
+      crateArgs
+      // {
+        cargoDenyChecks = "bans licenses sources";
+      }
+    );
+
+    settings-override = packageWithSettings {
+      listen = "[::1]:8097";
+      media.encoder = "software";
+    };
+
+    lint =
+      pkgs.runCommand "crabby-streams-lint"
+        {
+          nativeBuildInputs = [
+            jobserver
+            documentationTools
+            pkgs.deadnix
+            pkgs.markdownlint-cli
+            pkgs.mdformat
+            pkgs.nixfmt
+            pkgs.shellcheck
+            pkgs.statix
+          ];
+        }
+        ''
+          cd ${lintSource}
+          find . -name '*.nix' -exec nixfmt --check {} +
+          statix check .
+          deadnix --fail .
+          shellcheck nix/jobserver/hook.sh
+          mdformat --check --wrap 79 AGENTS.md
+          markdownlint AGENTS.md
+          for document in $(find . -name '*.rst'); do
+            rst2pseudoxml --exit-status=1 "$document" >/dev/null
+          done
+          if LC_ALL=C grep -rlP '[^\x00-\x7F]' .; then
+            echo "These files have characters that are not ASCII"
+            exit 1
+          fi
+          touch $out
+        '';
+  };
+
+  devShell = craneLib.devShell {
+    packages = crateArgs.nativeBuildInputs ++ [
+      pkgs.cargo-deny
+      pkgs.taplo
+    ];
+  };
+}
