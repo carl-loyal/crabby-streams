@@ -1,0 +1,9050 @@
+[
+  {
+    "name": "Base Profile",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEBDL-480p | WEBRip-480p",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-480p",
+          "WEBDL-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": true,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEBDL-720p | WEBRip-720p",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-720p",
+          "WEBDL-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": true,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEBDL-1080p | WEBRip-1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-1080p",
+          "WEBDL-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": true,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEBDL-2160p | WEBRip-2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-2160p",
+          "WEBDL-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": true,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (no HDR/DV)": -10000,
+      "v0": -51,
+      "v1": 1,
+      "v2": 2,
+      "v3": 3,
+      "v4": 4,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500,
+      "German LQ": -35000,
+      "German LQ (release title)": -35000,
+      "German Microsized": -35000
+    }
+  },
+  {
+    "name": "HD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "HD Bluray Tier 01": 1800,
+      "HD Bluray Tier 02": 1750,
+      "HD Bluray Tier 03": 1700,
+      "x265 (HD)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "Remux + WEB 1080p",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (HD)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "Remux + WEB 2160p",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": true,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (no HDR/DV)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "Remux 2160p (Alternative)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": true,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": true,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": true,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": true,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": true,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "HD Bluray Tier 01": 1800,
+      "HD Bluray Tier 02": 1750,
+      "HD Bluray Tier 03": 1700,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "x265 (no HDR/DV)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "Remux 2160p (Combined)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": true,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "HD Bluray Tier 01": 1800,
+      "HD Bluray Tier 02": 1750,
+      "HD Bluray Tier 03": 1700,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "x265 (no HDR/DV)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "UHD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "x265 (no HDR/DV)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "WEB 1080p",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "x265 (HD)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "WEB 2160p",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD",
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "x265 (no HDR/DV)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "WEBDL 2160p (Combined)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "x265 (no HDR/DV)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[Anime] Remux-1080p",
+    "minFormatScore": 100,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": true,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": true,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p",
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux 1080p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-1080p",
+          "Remux-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 975,
+      "Remux Tier 02": 950,
+      "Remux Tier 03": 925,
+      "AV1": -10000,
+      "VOSTFR": -10000,
+      "Anime BD Tier 01": 1400,
+      "Anime BD Tier 02": 1300,
+      "Anime BD Tier 03": 1200,
+      "Anime BD Tier 04": 1100,
+      "Anime BD Tier 05": 1000,
+      "Anime BD Tier 06": 900,
+      "Anime BD Tier 07": 800,
+      "Anime BD Tier 08": 700,
+      "Anime Web Tier 01": 600,
+      "Anime Web Tier 02": 500,
+      "Anime Web Tier 03": 400,
+      "Anime Web Tier 04": 300,
+      "Anime Web Tier 05": 200,
+      "Anime Web Tier 06": 100,
+      "Anime Raws": -10000,
+      "Anime LQ Groups": -10000,
+      "v0": -51,
+      "v1": 1,
+      "v2": 2,
+      "v3": 3,
+      "v4": 4,
+      "VRV": 10,
+      "Dubs Only": -10000
+    }
+  },
+  {
+    "name": "[French MULTi.VF] HD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "French",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "x265 (HD)": -10000,
+      "Language: Not French": -10000,
+      "Language: Original + French": 500,
+      "FR HD Bluray Tier 01": 1800,
+      "FR HD Bluray Tier 02": 1750,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "[French MULTi.VF] HD Remux (1080p)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "French",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (HD)": -10000,
+      "Language: Not French": -10000,
+      "Language: Original + French": 500,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "FR Remux Tier 01": 1950,
+      "FR Remux Tier 02": 1900,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "[French MULTi.VF] UHD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "French",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "Language: Not French": -10000,
+      "Language: Original + French": 500,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "FR Remux Tier 01": 1950,
+      "FR Remux Tier 02": 1900,
+      "FR UHD Bluray Tier 01": 1800,
+      "FR UHD Bluray Tier 02": 1750,
+      "x265 (no HDR/DV)": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[French MULTi.VF] UHD Remux (2160p)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "French",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": true,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "Language: Not French": -10000,
+      "Language: Original + French": 500,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "FR Remux Tier 01": 1950,
+      "FR Remux Tier 02": 1900,
+      "FR UHD Bluray Tier 01": 1800,
+      "FR UHD Bluray Tier 02": 1750,
+      "x265 (no HDR/DV)": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[French MULTi.VO] HD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "HD Bluray Tier 01": 1800,
+      "HD Bluray Tier 02": 1750,
+      "HD Bluray Tier 03": 1700,
+      "x265 (HD)": -10000,
+      "Language: Not Original": -10000,
+      "Language: Original + French": 500,
+      "FR HD Bluray Tier 01": 1800,
+      "FR HD Bluray Tier 02": 1750,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "[French MULTi.VO] HD Remux (1080p)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (HD)": -10000,
+      "Language: Not Original": -10000,
+      "Language: Original + French": 500,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "FR Remux Tier 01": 1950,
+      "FR Remux Tier 02": 1900,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "[French MULTi.VO] UHD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "Language: Not Original": -10000,
+      "Language: Original + French": 500,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "FR Remux Tier 01": 1950,
+      "FR Remux Tier 02": 1900,
+      "FR UHD Bluray Tier 01": 1800,
+      "FR UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "x265 (no HDR/DV)": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[French MULTi.VO] UHD Remux (2160p)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": true,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "Language: Not Original": -10000,
+      "Language: Original + French": 500,
+      "FR WEB Tier 01": 1700,
+      "FR WEB Tier 02": 1650,
+      "FR Scene Groups": 1500,
+      "FR Remux Tier 01": 1950,
+      "FR Remux Tier 02": 1900,
+      "FR UHD Bluray Tier 01": 1800,
+      "FR UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "x265 (no HDR/DV)": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[French VOSTFR] HD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "HD Bluray Tier 01": 1800,
+      "HD Bluray Tier 02": 1750,
+      "HD Bluray Tier 03": 1700,
+      "x265 (HD)": -10000,
+      "VOSTFR": 1000,
+      "Language: Not Original": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "[French VOSTFR] HD Remux (1080p)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (HD)": -10000,
+      "VOSTFR": 1000,
+      "Language: Not Original": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20
+    }
+  },
+  {
+    "name": "[French VOSTFR] UHD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "VOSTFR": 1000,
+      "Language: Not Original": -10000,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "x265 (no HDR/DV)": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[French VOSTFR] UHD Remux (2160p)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray|WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": true,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "VOSTFR": 1000,
+      "Language: Not Original": -10000,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "x265 (no HDR/DV)": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "FR LQ": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[German] Anime HD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 35000,
+    "language": "Any",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBRip-480p",
+          "WEBDL-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBRip-2160p",
+          "WEBDL-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Merged QPs",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-720p",
+          "WEBDL-720p",
+          "Bluray-720p",
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 350,
+      "WEB Tier 02": 250,
+      "WEB Tier 03": 150,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -35000,
+      "LQ": -35000,
+      "LQ (Release Title)": -35000,
+      "3D": -35000,
+      "AV1": -35000,
+      "1080p": 50,
+      "HD Bluray Tier 01": 1050,
+      "HD Bluray Tier 02": 1000,
+      "HD Bluray Tier 03": 950,
+      "720p": 5,
+      "VOSTFR": -35000,
+      "German 1080p Booster": 650,
+      "German": 10000,
+      "German DL": 11000,
+      "German DL (undefined)": 11000,
+      "Anime BD Tier 01": 1400,
+      "Anime BD Tier 02": 1300,
+      "Anime BD Tier 03": 1200,
+      "Anime BD Tier 04": 1100,
+      "Anime BD Tier 05": 1000,
+      "Anime BD Tier 06": 900,
+      "Anime BD Tier 07": 800,
+      "Anime BD Tier 08": 700,
+      "Anime Web Tier 01": 600,
+      "Anime Web Tier 02": 500,
+      "Anime Web Tier 03": 400,
+      "Anime Web Tier 04": 300,
+      "Anime Web Tier 05": 200,
+      "Anime Web Tier 06": 100,
+      "Anime Raws": -35000,
+      "Anime LQ Groups": -35000,
+      "v0": -51,
+      "v1": 1,
+      "v2": 2,
+      "v3": 3,
+      "v4": 4,
+      "Not German, Japanese or English": -35000,
+      "German Subbed": 9000,
+      "German Anime Bluray Tier 01": 2900,
+      "German Anime Bluray Tier 02": 2650,
+      "German Anime Bluray Tier 03": 2300,
+      "German Anime Web Tier 01": 2100,
+      "German Anime Web Tier 02": 1900,
+      "German Anime Web Tier 03": 1800,
+      "German Anime Scene": 1700,
+      "Black and White Editions": -35000,
+      "Extras": -35000,
+      "Line/Mic Dubbed": -35000,
+      "Sing-Along Versions": -35000,
+      "Upscaled": -35000,
+      "German LQ": -35000,
+      "German LQ (release title)": -35000,
+      "German Microsized": -35000
+    }
+  },
+  {
+    "name": "[German] HD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 35000,
+    "language": "Any",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Merged QPs",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-720p",
+          "WEBDL-720p",
+          "Bluray-720p",
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -35000,
+      "LQ": -35000,
+      "LQ (Release Title)": -35000,
+      "3D": -35000,
+      "AV1": -35000,
+      "1080p": 50,
+      "HD Bluray Tier 01": 1800,
+      "HD Bluray Tier 02": 1750,
+      "HD Bluray Tier 03": 1700,
+      "720p": 5,
+      "German 1080p Booster": 650,
+      "German": 10000,
+      "German DL": 11000,
+      "German DL (undefined)": 11000,
+      "Not German or English": -35000,
+      "German Bluray Tier 01": 2900,
+      "German Bluray Tier 02": 2650,
+      "German Bluray Tier 03": 2300,
+      "German Web Tier 01": 2100,
+      "German Web Tier 02": 1900,
+      "German Web Tier 03": 1800,
+      "German Scene": 1700,
+      "Black and White Editions": -35000,
+      "Extras": -35000,
+      "Line/Mic Dubbed": -35000,
+      "Sing-Along Versions": -35000,
+      "Upscaled": -35000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "German LQ": -35000,
+      "German LQ (release title)": -35000,
+      "German Microsized": -35000
+    }
+  },
+  {
+    "name": "[German] HD Remux + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 35000,
+    "language": "Any",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Merged QPs",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Remux-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -35000,
+      "LQ": -35000,
+      "LQ (Release Title)": -35000,
+      "3D": -35000,
+      "AV1": -35000,
+      "1080p": 50,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "720p": 5,
+      "German 1080p Booster": 650,
+      "German": 10000,
+      "German DL": 11000,
+      "German DL (undefined)": 11000,
+      "Not German or English": -35000,
+      "German Web Tier 01": 2100,
+      "German Web Tier 02": 1900,
+      "German Web Tier 03": 1800,
+      "German Scene": 1700,
+      "German Remux Tier 01": 4000,
+      "German Remux Tier 02": 3900,
+      "Black and White Editions": -35000,
+      "Extras": -35000,
+      "Line/Mic Dubbed": -35000,
+      "Sing-Along Versions": -35000,
+      "Upscaled": -35000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "German LQ": -35000,
+      "German LQ (release title)": -35000,
+      "German Microsized": -35000
+    }
+  },
+  {
+    "name": "[German] Remux + WEB 2160p",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 35000,
+    "language": "Any",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Merged QPs",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-2160p",
+          "WEBDL-2160p",
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -35000,
+      "LQ": -35000,
+      "LQ (Release Title)": -35000,
+      "3D": -35000,
+      "AV1": -35000,
+      "1080p": 50,
+      "2160p": 100,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "720p": 5,
+      "German 1080p Booster": 650,
+      "German 2160p Booster": 9000,
+      "German": 10000,
+      "German DL": 11000,
+      "German DL (undefined)": 11000,
+      "Not German or English": -35000,
+      "German Web Tier 01": 2100,
+      "German Web Tier 02": 1900,
+      "German Web Tier 03": 1800,
+      "German Scene": 1700,
+      "x265 (no HDR/DV)": -35000,
+      "German Remux Tier 01": 4000,
+      "German Remux Tier 02": 3900,
+      "Black and White Editions": -35000,
+      "Extras": -35000,
+      "Line/Mic Dubbed": -35000,
+      "Sing-Along Versions": -35000,
+      "Upscaled": -35000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500,
+      "German LQ": -35000,
+      "German LQ (release title)": -35000,
+      "German Microsized": -35000
+    }
+  },
+  {
+    "name": "[German] UHD Bluray + WEB",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 35000,
+    "language": "Any",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "WEB 1080p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Merged QPs",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-2160p",
+          "WEBDL-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -35000,
+      "LQ": -35000,
+      "LQ (Release Title)": -35000,
+      "3D": -35000,
+      "AV1": -35000,
+      "1080p": 50,
+      "2160p": 100,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "720p": 5,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "German 1080p Booster": 650,
+      "German 2160p Booster": 9000,
+      "German": 10000,
+      "German DL": 11000,
+      "German DL (undefined)": 11000,
+      "Not German or English": -35000,
+      "German Bluray Tier 01": 2900,
+      "German Bluray Tier 02": 2650,
+      "German Bluray Tier 03": 2300,
+      "German Web Tier 01": 2100,
+      "German Web Tier 02": 1900,
+      "German Web Tier 03": 1800,
+      "German Scene": 1700,
+      "x265 (no HDR/DV)": -35000,
+      "Black and White Editions": -35000,
+      "Extras": -35000,
+      "Line/Mic Dubbed": -35000,
+      "Sing-Along Versions": -35000,
+      "Upscaled": -35000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500,
+      "German LQ": -35000,
+      "German LQ (release title)": -35000,
+      "German Microsized": -35000
+    }
+  },
+  {
+    "name": "[German] UHD Bluray + WEB (Alternative)",
+    "minFormatScore": 0,
+    "cutoffFormatScore": 35000,
+    "language": "Any",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Merged QPs",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-720p",
+          "WEBDL-720p",
+          "Bluray-720p",
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p",
+          "WEBRip-2160p",
+          "WEBDL-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -35000,
+      "LQ": -35000,
+      "LQ (Release Title)": -35000,
+      "3D": -35000,
+      "AV1": -35000,
+      "1080p": 50,
+      "2160p": 100,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "HD Bluray Tier 01": 1800,
+      "HD Bluray Tier 02": 1750,
+      "HD Bluray Tier 03": 1700,
+      "720p": 5,
+      "UHD Bluray Tier 01": 1800,
+      "UHD Bluray Tier 02": 1750,
+      "UHD Bluray Tier 03": 1700,
+      "German 1080p Booster": 650,
+      "German 2160p Booster": 9000,
+      "German": 10000,
+      "German DL": 11000,
+      "German DL (undefined)": 11000,
+      "Not German or English": -35000,
+      "German Bluray Tier 01": 2900,
+      "German Bluray Tier 02": 2650,
+      "German Bluray Tier 03": 2300,
+      "German Web Tier 01": 2100,
+      "German Web Tier 02": 1900,
+      "German Web Tier 03": 1800,
+      "German Scene": 1700,
+      "x265 (no HDR/DV)": -35000,
+      "Black and White Editions": -35000,
+      "Extras": -35000,
+      "Line/Mic Dubbed": -35000,
+      "Sing-Along Versions": -35000,
+      "Upscaled": -35000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "HDR": 500,
+      "German LQ": -35000,
+      "German LQ (release title)": -35000,
+      "German Microsized": -35000
+    }
+  },
+  {
+    "name": "[SQP] SQP-1 (1080p)",
+    "minFormatScore": 1000,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB-1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p",
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "TrueHD ATMOS": -10000,
+      "DTS X": -10000,
+      "DD+ ATMOS": 135,
+      "TrueHD": -10000,
+      "DTS-HD MA": -10000,
+      "DTS-HD HRA": -10000,
+      "DD+": 125,
+      "DD": 115,
+      "BHDStudio": 1000,
+      "hallowed": 600,
+      "HD Bluray Tier 01": 1100,
+      "HD Bluray Tier 02": 1050,
+      "HD Bluray Tier 03": 1000,
+      "x265 (HD)": -10000,
+      "720p": 5,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": -10000,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000
+    }
+  },
+  {
+    "name": "[SQP] SQP-1 (2160p)",
+    "minFormatScore": 1000,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB-1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-720p",
+          "WEBDL-720p",
+          "WEBRip-1080p",
+          "WEBDL-1080p",
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": true,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "TrueHD ATMOS": -10000,
+      "DTS X": -10000,
+      "DD+ ATMOS": 135,
+      "TrueHD": -10000,
+      "DTS-HD MA": -10000,
+      "DTS-HD HRA": -10000,
+      "DD+": 125,
+      "DD": 115,
+      "BHDStudio": 1000,
+      "hallowed": 600,
+      "HD Bluray Tier 01": 1100,
+      "HD Bluray Tier 02": 1050,
+      "HD Bluray Tier 03": 1000,
+      "720p": 5,
+      "UHD Bluray Tier 01": 1100,
+      "UHD Bluray Tier 02": 1050,
+      "UHD Bluray Tier 03": 1000,
+      "DV (w/o HDR fallback)": -10000,
+      "x265 (no HDR/DV)": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": -10000,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[SQP] SQP-1 WEB (1080p)",
+    "minFormatScore": 1000,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "WEB 2160p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB-1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "TrueHD ATMOS": -10000,
+      "DTS X": -10000,
+      "DD+ ATMOS": 135,
+      "TrueHD": -10000,
+      "DTS-HD MA": -10000,
+      "DTS-HD HRA": -10000,
+      "DD+": 125,
+      "DD": 115,
+      "BHDStudio": 550,
+      "hallowed": 600,
+      "HD Bluray Tier 01": 1100,
+      "HD Bluray Tier 02": 1050,
+      "HD Bluray Tier 03": 1000,
+      "x265 (HD)": -10000,
+      "720p": 5,
+      "2.0 Stereo": -175,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": -10000,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000
+    }
+  },
+  {
+    "name": "[SQP] SQP-1 WEB (2160p)",
+    "minFormatScore": 1000,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB-1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB-2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "TrueHD ATMOS": -10000,
+      "DTS X": -10000,
+      "DD+ ATMOS": 135,
+      "TrueHD": -10000,
+      "DTS-HD MA": -10000,
+      "DTS-HD HRA": -10000,
+      "DD+": 125,
+      "DD": 115,
+      "BHDStudio": 550,
+      "hallowed": 600,
+      "HD Bluray Tier 01": 1100,
+      "HD Bluray Tier 02": 1050,
+      "HD Bluray Tier 03": 1000,
+      "720p": 5,
+      "UHD Bluray Tier 01": 1100,
+      "UHD Bluray Tier 02": 1050,
+      "UHD Bluray Tier 03": 1000,
+      "DV (w/o HDR fallback)": -10000,
+      "x265 (no HDR/DV)": -10000,
+      "2.0 Stereo": -175,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": -10000,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[SQP] SQP-2",
+    "minFormatScore": 550,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "WEB|Remux|Bluray|2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Remux-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "2160p": 151,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "UHD Bluray Tier 01": 2300,
+      "UHD Bluray Tier 02": 2200,
+      "UHD Bluray Tier 03": 2100,
+      "x265 (no HDR/DV)": -10000,
+      "x264": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[SQP] SQP-3",
+    "minFormatScore": 550,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "WEB|Remux|2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "2160p": 151,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (no HDR/DV)": -10000,
+      "x264": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[SQP] SQP-3 (Audio)",
+    "minFormatScore": 3350,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "WEB|Remux|2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-1080p",
+          "WEBDL-1080p",
+          "Remux-1080p",
+          "WEBRip-2160p",
+          "WEBDL-2160p",
+          "Remux-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "2160p": 151,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (no HDR/DV)": -10000,
+      "x264": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[SQP] SQP-4",
+    "minFormatScore": 550,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Bluray-2160p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "WEB|2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBRip-1080p",
+          "WEBDL-1080p",
+          "WEBRip-2160p",
+          "WEBDL-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "2160p": 151,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "x265 (no HDR/DV)": -10000,
+      "x264": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500
+    }
+  },
+  {
+    "name": "[SQP] SQP-4 (MA Hybrid)",
+    "minFormatScore": 3970,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": false,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB-1080p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "Bluray|WEB-2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-2160p",
+          "WEBRip-2160p",
+          "Bluray-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "WEB Tier 01": 30,
+      "WEB Tier 02": 20,
+      "WEB Tier 03": 10,
+      "Repack/Proper": 1,
+      "Repack2": 2,
+      "Repack3": 3,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "TrueHD ATMOS": 2510,
+      "DTS X": 2510,
+      "ATMOS (undefined)": 480,
+      "DD+ ATMOS": 480,
+      "TrueHD": 2180,
+      "DTS-HD MA": 2180,
+      "FLAC": 380,
+      "PCM": 380,
+      "DTS-HD HRA": 330,
+      "DD+": 280,
+      "DTS-ES": 330,
+      "DTS": 75,
+      "AAC": 80,
+      "DD": 80,
+      "BHDStudio": 3900,
+      "hallowed": 3910,
+      "x265 (no HDR/DV)": -10000,
+      "2.0 Stereo": 310,
+      "5.1 Surround": 780,
+      "6.1 Surround": 780,
+      "7.1 Surround": 830,
+      "WEBDL Boost": 3970,
+      "TheFarm": 10,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 1040,
+      "PLAY": 1040,
+      "No-RlsGroup": -10000,
+      "HDR": 510
+    }
+  },
+  {
+    "name": "[SQP] SQP-5",
+    "minFormatScore": 550,
+    "cutoffFormatScore": 10000,
+    "language": "Original",
+    "items": [
+      {
+        "name": "Unknown",
+        "allowed": false,
+        "qualities": [
+          "Unknown"
+        ]
+      },
+      {
+        "name": "WORKPRINT",
+        "allowed": false,
+        "qualities": [
+          "WORKPRINT"
+        ]
+      },
+      {
+        "name": "CAM",
+        "allowed": false,
+        "qualities": [
+          "CAM"
+        ]
+      },
+      {
+        "name": "TELESYNC",
+        "allowed": false,
+        "qualities": [
+          "TELESYNC"
+        ]
+      },
+      {
+        "name": "TELECINE",
+        "allowed": false,
+        "qualities": [
+          "TELECINE"
+        ]
+      },
+      {
+        "name": "REGIONAL",
+        "allowed": false,
+        "qualities": [
+          "REGIONAL"
+        ]
+      },
+      {
+        "name": "DVDSCR",
+        "allowed": false,
+        "qualities": [
+          "DVDSCR"
+        ]
+      },
+      {
+        "name": "SDTV",
+        "allowed": false,
+        "qualities": [
+          "SDTV"
+        ]
+      },
+      {
+        "name": "DVD",
+        "allowed": false,
+        "qualities": [
+          "DVD"
+        ]
+      },
+      {
+        "name": "DVD-R",
+        "allowed": false,
+        "qualities": [
+          "DVD-R"
+        ]
+      },
+      {
+        "name": "WEB 480p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-480p",
+          "WEBRip-480p"
+        ]
+      },
+      {
+        "name": "Bluray-480p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-480p"
+        ]
+      },
+      {
+        "name": "Bluray-576p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-576p"
+        ]
+      },
+      {
+        "name": "HDTV-720p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-720p"
+        ]
+      },
+      {
+        "name": "WEB 720p",
+        "allowed": false,
+        "qualities": [
+          "WEBDL-720p",
+          "WEBRip-720p"
+        ]
+      },
+      {
+        "name": "Bluray-720p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-720p"
+        ]
+      },
+      {
+        "name": "HDTV-1080p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-1080p"
+        ]
+      },
+      {
+        "name": "Bluray-1080p",
+        "allowed": false,
+        "qualities": [
+          "Bluray-1080p"
+        ]
+      },
+      {
+        "name": "HDTV-2160p",
+        "allowed": false,
+        "qualities": [
+          "HDTV-2160p"
+        ]
+      },
+      {
+        "name": "Remux-2160p",
+        "allowed": false,
+        "qualities": [
+          "Remux-2160p"
+        ]
+      },
+      {
+        "name": "BR-DISK",
+        "allowed": false,
+        "qualities": [
+          "BR-DISK"
+        ]
+      },
+      {
+        "name": "Raw-HD",
+        "allowed": false,
+        "qualities": [
+          "Raw-HD"
+        ]
+      },
+      {
+        "name": "Remux-1080p",
+        "allowed": true,
+        "qualities": [
+          "Remux-1080p"
+        ]
+      },
+      {
+        "name": "WEBDL|Bluray|2160p",
+        "allowed": true,
+        "qualities": [
+          "WEBDL-1080p",
+          "WEBRip-1080p",
+          "Bluray-2160p",
+          "WEBRip-2160p",
+          "WEBDL-2160p"
+        ]
+      }
+    ],
+    "sizes": [],
+    "scores": {
+      "Remux Tier 01": 1950,
+      "Remux Tier 02": 1900,
+      "Remux Tier 03": 1850,
+      "WEB Tier 01": 1700,
+      "WEB Tier 02": 1650,
+      "WEB Tier 03": 1600,
+      "Repack/Proper": 5,
+      "Repack2": 6,
+      "Repack3": 7,
+      "BR-DISK": -10000,
+      "LQ": -10000,
+      "LQ (Release Title)": -10000,
+      "3D": -10000,
+      "AV1": -10000,
+      "1080p": 50,
+      "2160p": 151,
+      "TrueHD ATMOS": 5000,
+      "DTS X": 4500,
+      "ATMOS (undefined)": 3000,
+      "DD+ ATMOS": 3000,
+      "TrueHD": 2750,
+      "DTS-HD MA": 2500,
+      "FLAC": 2250,
+      "PCM": 2250,
+      "DTS-HD HRA": 2000,
+      "DD+": 1750,
+      "DTS-ES": 1500,
+      "DTS": 1250,
+      "AAC": 1000,
+      "DD": 750,
+      "UHD Bluray Tier 01": 2300,
+      "UHD Bluray Tier 02": 2200,
+      "UHD Bluray Tier 03": 2100,
+      "x265 (no HDR/DV)": -10000,
+      "x264": -10000,
+      "Bad Dual Groups": -10000,
+      "Black and White Editions": -10000,
+      "Extras": -10000,
+      "Generated Dynamic HDR": -10000,
+      "Line/Mic Dubbed": -10000,
+      "Sing-Along Versions": -10000,
+      "Upscaled": -10000,
+      "BCORE": 15,
+      "CRiT": 20,
+      "IMF": 20,
+      "MA": 20,
+      "No-RlsGroup": -10000,
+      "HDR": 500
+    }
+  }
+]

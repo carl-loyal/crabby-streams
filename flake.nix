@@ -59,6 +59,14 @@
       packages = forAllSystems (system: {
         default = project.${system}.package;
         crabby-streams = project.${system}.package;
+        inherit (project.${system}) golden;
+      });
+
+      apps = forAllSystems (system: {
+        golden = {
+          type = "app";
+          program = "${project.${system}.goldenUpdate}/bin/crabby-golden";
+        };
       });
 
       checks = forAllSystems (system: project.${system}.checks);

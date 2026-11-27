@@ -50,6 +50,19 @@ settings, give a different file:
 
    nix develop -c env CRABBY_SETTINGS=/path/to/settings.toml cargo build
 
+Golden data
+===========
+
+The tests of ``crabby-trash`` compare the results with Radarr, Sonarr and
+Recyclarr. The data is in ``crates/trash/tests/data/golden``. After you
+change the TRaSH Guides revision in ``nix/trash.nix``, make the data again:
+
+.. code-block:: console
+
+   nix run .#golden
+
+The command runs the services in the Nix sandbox without network access.
+
 Secrets for local tests
 =======================
 

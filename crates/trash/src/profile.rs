@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use crabby_parse::{Definition, Flavor};
+use crabby_parse::{Definition, Flavor, Quality};
 
 use crate::data::{self, Sizes};
 use crate::format::{CustomFormat, Release};
@@ -10,7 +10,6 @@ const MOVIE_MAXIMUM_LIMIT: f64 = 2000.0;
 const MOVIE_PREFERRED_LIMIT: f64 = 1999.0;
 const SERIES_MAXIMUM_LIMIT: f64 = 1000.0;
 const SERIES_PREFERRED_LIMIT: f64 = 995.0;
-const ANIME_SCORE_SET_PREFIX: &str = "anime";
 const MOVIE_SIZE_KIND: &str = "movie";
 const ANIME_SIZE_KIND: &str = "anime";
 const GERMAN_SCORE_SET_PREFIX: &str = "german";
@@ -23,6 +22,333 @@ const DUAL_AUDIO_TIER_ABOVE_SCORE: i32 = 101;
 const NO_PENALTY_SCORE: i32 = 0;
 const GERMAN_SUBBED_PREFERRED_SCORE: i32 = 12_000;
 const GERMAN_AUDIO_ONLY_PENALTY: i32 = -10_000;
+
+struct DefaultSize {
+    quality: Quality,
+    minimum: f64,
+    preferred: Option<f64>,
+    maximum: Option<f64>,
+}
+
+use Quality as Q;
+
+const MOVIE_DEFAULT_SIZES: [DefaultSize; 30] = [
+    DefaultSize {
+        quality: Q::Unknown,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Workprint,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Cam,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Telesync,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Telecine,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Regional,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Dvdscr,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Sdtv,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Dvd,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Dvdr,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webdl480p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webrip480p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray480p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray576p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Hdtv720p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webdl720p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webrip720p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray720p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Hdtv1080p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webdl1080p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webrip1080p,
+        minimum: 0.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray1080p,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Remux1080p,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Hdtv2160p,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Webdl2160p,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Webrip2160p,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Bluray2160p,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Remux2160p,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Brdisk,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::RawHd,
+        minimum: 0.0,
+        preferred: None,
+        maximum: None,
+    },
+];
+
+const SERIES_DEFAULT_SIZES: [DefaultSize; 22] = [
+    DefaultSize {
+        quality: Q::Unknown,
+        minimum: 1.0,
+        preferred: Some(95.0),
+        maximum: Some(199.9),
+    },
+    DefaultSize {
+        quality: Q::Sdtv,
+        minimum: 2.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webrip480p,
+        minimum: 2.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Webdl480p,
+        minimum: 2.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Dvd,
+        minimum: 2.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray480p,
+        minimum: 2.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray576p,
+        minimum: 2.0,
+        preferred: Some(95.0),
+        maximum: Some(100.0),
+    },
+    DefaultSize {
+        quality: Q::Hdtv720p,
+        minimum: 3.0,
+        preferred: Some(95.0),
+        maximum: Some(125.0),
+    },
+    DefaultSize {
+        quality: Q::Hdtv1080p,
+        minimum: 4.0,
+        preferred: Some(95.0),
+        maximum: Some(125.0),
+    },
+    DefaultSize {
+        quality: Q::RawHd,
+        minimum: 4.0,
+        preferred: Some(95.0),
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Webrip720p,
+        minimum: 3.0,
+        preferred: Some(95.0),
+        maximum: Some(130.0),
+    },
+    DefaultSize {
+        quality: Q::Webdl720p,
+        minimum: 3.0,
+        preferred: Some(95.0),
+        maximum: Some(130.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray720p,
+        minimum: 4.0,
+        preferred: Some(95.0),
+        maximum: Some(130.0),
+    },
+    DefaultSize {
+        quality: Q::Webrip1080p,
+        minimum: 4.0,
+        preferred: Some(95.0),
+        maximum: Some(130.0),
+    },
+    DefaultSize {
+        quality: Q::Webdl1080p,
+        minimum: 4.0,
+        preferred: Some(95.0),
+        maximum: Some(130.0),
+    },
+    DefaultSize {
+        quality: Q::Bluray1080p,
+        minimum: 4.0,
+        preferred: Some(95.0),
+        maximum: Some(155.0),
+    },
+    DefaultSize {
+        quality: Q::Remux1080p,
+        minimum: 35.0,
+        preferred: Some(95.0),
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Hdtv2160p,
+        minimum: 35.0,
+        preferred: Some(95.0),
+        maximum: Some(199.9),
+    },
+    DefaultSize {
+        quality: Q::Webrip2160p,
+        minimum: 35.0,
+        preferred: Some(95.0),
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Webdl2160p,
+        minimum: 35.0,
+        preferred: Some(95.0),
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Bluray2160p,
+        minimum: 35.0,
+        preferred: Some(95.0),
+        maximum: None,
+    },
+    DefaultSize {
+        quality: Q::Remux2160p,
+        minimum: 35.0,
+        preferred: Some(95.0),
+        maximum: None,
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AnimeAudio {
@@ -76,16 +402,34 @@ fn format_ids(flavor: Flavor, profile: &'static data::Profile) -> Vec<&'static s
     ids
 }
 
+fn is_anime(profile: &data::Profile) -> bool {
+    profile
+        .score_set
+        .as_deref()
+        .is_some_and(|set| set.contains(ANIME_SCORE_SET_PART))
+}
+
+fn default_size(flavor: Flavor, definition: &Definition) -> Option<SizeLimits> {
+    let table: &[DefaultSize] = match flavor {
+        Flavor::Movie => &MOVIE_DEFAULT_SIZES,
+        Flavor::Series => &SERIES_DEFAULT_SIZES,
+    };
+    table
+        .iter()
+        .find(|size| size.quality == definition.quality)
+        .map(|size| SizeLimits {
+            minimum: size.minimum,
+            preferred: size.preferred,
+            maximum: size.maximum,
+        })
+}
+
 fn size_table(flavor: Flavor, profile: &data::Profile) -> Option<&'static Sizes> {
     let sizes = &guide(flavor).sizes;
     match &profile.size_table {
         Some(id) => sizes.iter().find(|table| &table.id == id),
         None => {
-            let anime = profile
-                .score_set
-                .as_deref()
-                .is_some_and(|set| set.starts_with(ANIME_SCORE_SET_PREFIX));
-            let kind = if anime {
+            let kind = if is_anime(profile) {
                 ANIME_SIZE_KIND
             } else {
                 MOVIE_SIZE_KIND
@@ -136,10 +480,7 @@ impl Profile {
     }
 
     pub fn anime(&self) -> bool {
-        self.data
-            .score_set
-            .as_deref()
-            .is_some_and(|set| set.contains(ANIME_SCORE_SET_PART))
+        is_anime(self.data)
     }
 
     fn german(&self) -> bool {
@@ -225,11 +566,14 @@ impl Profile {
             Flavor::Movie => (MOVIE_MAXIMUM_LIMIT, MOVIE_PREFERRED_LIMIT),
             Flavor::Series => (SERIES_MAXIMUM_LIMIT, SERIES_PREFERRED_LIMIT),
         };
-        let size = self
-            .sizes?
-            .qualities
-            .iter()
-            .find(|size| size.quality == definition.name)?;
+        let Some(size) = self.sizes.and_then(|sizes| {
+            sizes
+                .qualities
+                .iter()
+                .find(|size| size.quality == definition.name)
+        }) else {
+            return default_size(self.flavor, definition);
+        };
         Some(SizeLimits {
             minimum: size.min,
             preferred: (size.preferred < preferred_limit).then_some(size.preferred),

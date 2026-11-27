@@ -15,6 +15,30 @@ let
 
   trash = withJobserver (pkgs.callPackage ./trash.nix { });
 
+  golden = withJobserver (
+    pkgs.callPackage ./golden {
+      inherit trash;
+      fixtures =
+        lib.fileset.toSource {
+          inherit root;
+          fileset = root + "/crates/parse/tests/data";
+        }
+        + "/crates/parse/tests/data";
+    }
+  );
+
+  goldenUpdate = withJobserver (
+    pkgs.writeShellApplication {
+      name = "crabby-golden";
+      runtimeInputs = [ pkgs.coreutils ];
+      text = ''
+        target=crates/trash/tests/data/golden
+        mkdir -p "$target"
+        install -m 644 ${golden}/* "$target"/
+      '';
+    }
+  );
+
   trashEnvironment = {
     CRABBY_TRASH_GUIDES = "${trash}/docs/json";
     CRABBY_TRASH_REVISION = trash.rev;
@@ -31,6 +55,7 @@ let
       cargoSources
       (root + "/settings.toml")
       (root + "/crates/parse/tests/data")
+      (root + "/crates/trash/tests/data")
     ];
   };
 
@@ -143,7 +168,7 @@ let
   ]);
 in
 {
-  inherit package;
+  inherit package golden goldenUpdate;
 
   checks = {
     inherit package;
@@ -260,7 +285,7 @@ in
           for document in $(find . -name '*.rst'); do
             rst2pseudoxml --exit-status=1 "$document" >/dev/null
           done
-          find . -path ./crates/parse/tests/data -prune -o -type f -print0 >"$TMPDIR/files"
+          find . \( -path ./crates/parse/tests/data -o -path ./crates/trash/tests/data \) -prune -o -type f -print0 >"$TMPDIR/files"
           while IFS= read -r -d "" file; do
             status=0
             LC_ALL=C grep -qP '[^\x00-\x7F]' "$file" || status=$?
