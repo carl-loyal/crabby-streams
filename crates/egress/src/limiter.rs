@@ -15,6 +15,7 @@ const BACKOFF_WITHOUT_RETRY_AFTER: Duration = Duration::from_secs(5);
 const SHORTEST_RETRY_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(30);
 const ATTEMPTS_WHEN_LIMITED: usize = 3;
+const LONGEST_BLOCK: Duration = Duration::from_secs(86_400);
 
 #[derive(Debug)]
 struct State {
@@ -79,7 +80,7 @@ impl RateLimiter {
     }
 
     pub fn block_for(&self, duration: Duration) {
-        let until = Instant::now() + duration;
+        let until = Instant::now() + duration.min(LONGEST_BLOCK);
         let mut state = self.state();
         state.blocked_until = Some(state.blocked_until.map_or(until, |known| known.max(until)));
     }
@@ -178,6 +179,7 @@ mod tests {
         let limiter = RateLimiter::per_hour(capacity(60));
         let start = Instant::now();
         limiter.block_for(Duration::from_secs(86_400));
+        limiter.block_for(Duration::MAX);
         limiter.acquire().await;
         assert_eq!(Instant::now() - start, Duration::from_secs(86_400));
     }

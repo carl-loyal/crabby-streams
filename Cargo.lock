@@ -311,6 +311,7 @@ version = "0.1.0"
 name = "crabby-sources"
 version = "0.1.0"
 dependencies = [
+ "btls",
  "crabby-config",
  "crabby-egress",
  "crabby-parse",

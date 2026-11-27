@@ -19,7 +19,7 @@ pub use model::{Found, Identity, InfoHash, NzbLink, Query, Wanted};
 pub use resolve::Resolver;
 pub use search::{Report, Source, configured, dedupe, search};
 pub use torbox::{Download, RemoteFile, TorBox};
-pub use torznab::Feed;
+pub use torznab::{Endpoint, Feed};
 
 #[cfg(test)]
 mod tests;

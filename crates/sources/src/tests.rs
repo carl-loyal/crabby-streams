@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::date::rfc2822;
 use crate::links::Links;
+use crate::model::{Sink, take};
 use crate::multipart::Form;
 use crate::pick::pick;
 use crate::torznab::{id_requests, parse, text_requests};
@@ -18,6 +19,7 @@ use crate::*;
 
 const HASH: &str = "c9e15763f722f23e98a29decdfae341b98d53056";
 const HASH_BASE32: &str = "ZHQVOY7XELZD5GFCTXWN7LRUDOMNKMCW";
+const NZB_LINK: &str = "https://indexer.example.org/api?t=get&id=abc";
 const OTHER_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 const NOW: i64 = 1_795_600_000;
 const STORAGE_SECRET: &str = "a test storage key that is long enough for the store";
@@ -173,6 +175,15 @@ fn found(title: &str, identity: Identity) -> Found {
     }
 }
 
+fn indexer() -> Endpoint {
+    Endpoint {
+        feed: Feed::Torznab,
+        route: Route::Indexer(0),
+        url: "https://indexer.example.org/api".to_owned(),
+        origin: "indexer",
+    }
+}
+
 fn hash() -> InfoHash {
     InfoHash::parse(HASH).expect("a hash")
 }
@@ -236,7 +247,7 @@ const NEWZNAB_FEED: &str = r#"<rss><channel>
 <item>
   <title>The.Matrix.1999.1080p.WEB-DL</title>
   <guid>abc</guid>
-  <enclosure url="https://indexer.example.org/api?t=get&amp;id=abc" length="7000" type="application/x-nzb"/>
+  <enclosure url="https://indexer.example.org/api?t=get&amp;id=abc&amp;apikey=SECRETKEY" length="7000" type="application/x-nzb"/>
   <newznab:attr name="size" value="7100"/>
 </item>
 </channel></rss>"#;
@@ -274,17 +285,19 @@ fn torznab_and_newznab_feeds_give_releases() {
     )
     .expect("items");
     assert_eq!(nzbs.len(), 1);
-    assert_eq!(
-        nzbs[0].identity,
-        Identity::Nzb("thematrix19991080pwebdl".to_owned())
-    );
+    assert_eq!(nzbs[0].identity, Identity::nzb(NZB_LINK));
     assert_eq!(nzbs[0].size, 7100);
     assert_eq!(
         nzbs[0].nzb,
         Some(NzbLink {
             route: Route::Indexer(1),
-            url: "https://indexer.example.org/api?t=get&id=abc".to_owned()
+            url: NZB_LINK.to_owned()
         })
+    );
+    let shown = format!("{:?}", nzbs[0]);
+    assert!(
+        !shown.contains("SECRETKEY") && !shown.contains("id=abc"),
+        "{shown}"
     );
     assert!(matches!(
         parse(
@@ -379,28 +392,43 @@ fn duplicates_merge_by_hash_and_nzb_identity() {
     second.seeders = Some(9);
     second.origins = vec!["other"];
     second.filename = Some("a.mkv".to_owned());
-    let close = Found {
-        size: 1010,
-        ..found("N", Identity::nzb("N"))
+    let nzb = |link: &str, size| Found {
+        size,
+        ..found("Show.S01E02.1080p.WEB", Identity::nzb(link))
     };
-    let far = Found {
-        size: 5000,
-        ..found("N", Identity::nzb("n"))
-    };
+    let short = |link: &str| found("01", Identity::nzb(link));
     let merged = dedupe(vec![
         first,
-        found("N", Identity::nzb("N")),
+        nzb("https://a.example.org/1", 1000),
         second,
-        close,
-        far,
+        nzb("https://b.example.org/1", 1010),
+        nzb("https://c.example.org/1", 5000),
+        nzb("https://c.example.org/1", 5000),
+        short("https://d.example.org/1"),
+        short("https://e.example.org/1"),
     ]);
-    assert_eq!(merged.len(), 3);
+    assert_eq!(merged.len(), 5);
     assert_eq!(merged[0].title, "A");
     assert_eq!(merged[0].seeders, Some(9));
     assert_eq!(merged[0].origins, vec!["test", "other"]);
     assert_eq!(merged[0].filename.as_deref(), Some("a.mkv"));
     assert_eq!(merged[1].size, 1000);
     assert_eq!(merged[2].size, 5000);
+    let huge = Found {
+        size: u64::MAX,
+        ..found("Show.S01E02.1080p.WEB", Identity::nzb("x"))
+    };
+    let tiny = Found {
+        size: 1,
+        ..found("Show.S01E02.1080p.WEB", Identity::nzb("y"))
+    };
+    assert_eq!(dedupe(vec![huge, tiny]).len(), 2);
+    let kanji = found(
+        "\u{9032}\u{6483}\u{306e}\u{5de8}\u{4eba} 01",
+        Identity::nzb("p"),
+    );
+    let other = found("\u{9b3c}\u{6ec5}\u{306e}\u{5203} 01", Identity::nzb("q"));
+    assert_eq!(dedupe(vec![kanji, other]).len(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -414,18 +442,18 @@ async fn a_slow_source_does_not_block_the_others() {
         vec![Route::Indexer(0)],
     );
     let list = vec![
-        Source::Feed {
+        Source::Feed(Endpoint {
             feed: Feed::Torznab,
             route: Route::Indexer(0),
             url: "https://slow.example.org/api".to_owned(),
             origin: "slow",
-        },
-        Source::Feed {
+        }),
+        Source::Feed(Endpoint {
             feed: Feed::Torznab,
             route: Route::TorBoxSearch,
             url: "https://search.example.org/torznab/api".to_owned(),
             origin: "torbox",
-        },
+        }),
         Source::Addon {
             url: "https://addon.example.org",
             origin: "addon",
@@ -458,18 +486,11 @@ async fn a_text_search_follows_an_empty_id_search() {
             reply(200, "<rss><channel></channel></rss>")
         }
     });
-    let found = torznab::search(
-        mock.as_ref(),
-        Route::Indexer(0),
-        "https://indexer.example.org/api",
-        Feed::Torznab,
-        "indexer",
-        &episode_query(),
-        NOW,
-    )
-    .await
-    .expect("releases");
-    assert_eq!(found.len(), 4);
+    let sink = Sink::default();
+    torznab::search(&mock, &indexer(), &episode_query(), NOW, &sink)
+        .await
+        .expect("releases");
+    assert_eq!(take(&sink).len(), 4);
     assert_eq!(mock.calls().len(), 4);
 }
 
@@ -512,10 +533,7 @@ fn files_are_picked_for_the_wanted_item() {
         absolute: None,
     };
     assert!(pick(&files, missing, None).is_none());
-    assert_eq!(
-        pick(&files[1..2], missing, None).map(|file| file.id),
-        Some(1)
-    );
+    assert!(pick(&files[1..2], missing, None).is_none());
 }
 
 #[test]
@@ -772,12 +790,9 @@ async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
     let release = Found {
         nzb: Some(NzbLink {
             route: Route::Indexer(0),
-            url: "https://indexer.example.org/api?t=get&id=abc".to_owned(),
+            url: NZB_LINK.to_owned(),
         }),
-        ..found(
-            "The.Matrix.1999.1080p.WEB-DL",
-            Identity::nzb("The.Matrix.1999.1080p.WEB-DL"),
-        )
+        ..found("The.Matrix.1999.1080p.WEB-DL", Identity::nzb(NZB_LINK))
     };
     let link = resolver
         .resolve(&release, Wanted::Movie, NOW)
@@ -800,7 +815,7 @@ async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
         .collect();
     assert_eq!(parameter(requests[0], "usenet_id"), Some("9"));
     let stored = store
-        .download_by_hash(DownloadKind::Usenet, "thematrix19991080pwebdl")
+        .download_by_hash(DownloadKind::Usenet, &Identity::nzb(NZB_LINK).text())
         .expect("read")
         .map(|download| download.remote_id);
     assert_eq!(stored, Some(9));
@@ -849,4 +864,286 @@ fn links_expire_and_are_bounded() {
     assert!(links.get(&key("c"), NOW + 10).is_none());
     links.forget(DownloadKind::Torrent, 2);
     assert!(links.get(&key("b"), NOW).is_none());
+}
+
+#[test]
+fn hostile_dates_and_feeds_do_not_panic() {
+    assert_eq!(
+        rfc2822("01 \u{418}\u{44e}\u{43d} 2020 00:00:00 +0000"),
+        None
+    );
+    assert_eq!(rfc2822("01 Jan 9999999999999999 00:00:00 +0000"), None);
+    assert_eq!(rfc2822("01 Jan 2000 99999999999999:00:00 +0000"), None);
+    let feed = format!(
+        "<rss><channel><item><title>A</title><torznab:attr name=\"infohash\" value=\"{HASH}\"/><pubDate>01 \u{418}\u{44e}\u{43d} 2020 00:00:00 +0000</pubDate><size>18446744073709551615</size></item></channel></rss>"
+    );
+    let items = parse(&feed, Feed::Torznab, Route::Indexer(0), "x", NOW).expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].age_hours, None);
+}
+
+#[test]
+fn large_feeds_parse_in_linear_time() {
+    const FEED_BYTES: usize = 2 * 1024 * 1024;
+    const LIMIT: Duration = Duration::from_secs(20);
+    let item = "<item><title>a</title></item>";
+    let feed = format!(
+        "<rss><channel>{}</channel></rss>",
+        item.repeat(FEED_BYTES / item.len())
+    );
+    let started = std::time::Instant::now();
+    assert!(parse(&feed, Feed::Torznab, Route::Indexer(0), "x", NOW).is_ok());
+    let text = "&".repeat(FEED_BYTES);
+    assert_eq!(crate::xml::decode(&text).len(), FEED_BYTES);
+    assert!(started.elapsed() < LIMIT, "{:?}", started.elapsed());
+}
+
+#[test]
+fn extras_are_found_by_directory_or_last_word() {
+    let file = |id, name: &str| RemoteFile {
+        id,
+        name: name.to_owned(),
+        size: 100 + u64::try_from(id).expect("an id"),
+    };
+    let show = vec![file(1, "Trailer.Park.Boys.S01E02.1080p.WEB.mkv")];
+    assert_eq!(pick(&show, episode(), None).map(|file| file.id), Some(1));
+    let extras = vec![file(1, "Extras.S01E02.720p.mkv")];
+    assert_eq!(pick(&extras, episode(), None).map(|file| file.id), Some(1));
+    let movie = vec![
+        file(1, "Movie.2010/Extras/Making.Of.mkv"),
+        file(2, "Movie.2010/Movie.2010.1080p-sample.mkv"),
+        file(0, "Movie.2010/Movie.2010.1080p.mkv"),
+    ];
+    assert_eq!(
+        pick(&movie, Wanted::Movie, None).map(|file| file.id),
+        Some(0)
+    );
+    let wrong = vec![file(1, "Show.S01E05.1080p.WEB.mkv")];
+    assert!(pick(&wrong, episode(), None).is_none());
+    let unnamed = vec![file(1, "video.mkv")];
+    assert_eq!(pick(&unnamed, episode(), None).map(|file| file.id), Some(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_request_keeps_the_results_of_the_other() {
+    let mock = Mock::new(|call| {
+        if parameter(call, "ep").is_some() {
+            reply(200, TORZNAB_FEED)
+        } else {
+            reply(200, "<rss><channel></channel></rss>")
+        }
+    });
+    let slow = Mock::with_slow(|_| reply(200, ""), vec![Route::Indexer(0)]);
+    let both = Arc::new(Either { fast: mock, slow });
+    let report = search(&both, vec![Source::Feed(indexer())], &episode_query(), NOW).await;
+    assert_eq!(report.found.len(), 2);
+    assert_eq!(report.failed, vec![("indexer", Error::Timeout)]);
+}
+
+struct Either {
+    fast: Arc<Mock>,
+    slow: Arc<Mock>,
+}
+
+impl Http for Either {
+    async fn send(&self, call: Call) -> Result<Reply, Error> {
+        if parameter(&call, "ep").is_some() {
+            self.fast.send(call).await
+        } else {
+            self.slow.send(call).await
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_huge_retry_after_gives_up_without_a_panic() {
+    let mock = Mock::new(|_| Reply {
+        status: 429,
+        retry_after: Some(Duration::from_secs(u64::MAX)),
+        body: Bytes::new(),
+    });
+    let client = TorBox::new(Arc::clone(&mock));
+    assert_eq!(
+        client.downloads(DownloadKind::Torrent).await,
+        Err(Error::RateLimited)
+    );
+    assert_eq!(
+        client.create_torrent(hash(), false).await,
+        Err(Error::RateLimited)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_delete_keeps_the_download() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    store
+        .add_download(DownloadKind::Torrent, 77, HASH, NOW)
+        .await
+        .expect("added");
+    let mock = Mock::new(|_| reply(503, "Service Unavailable"));
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    assert_eq!(resolver.remove_idle(NOW * 2).await, Err(Error::Status(503)));
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, 77)
+            .expect("read")
+            .is_some()
+    );
+    let gone = Mock::new(|call| {
+        if call.url.ends_with("controltorrent") {
+            reply(
+                500,
+                json!({"success": false, "error": "UNKNOWN"}).to_string(),
+            )
+        } else {
+            data(Value::Null)
+        }
+    });
+    let resolver = Resolver::new(gone, Arc::clone(&store));
+    assert_eq!(resolver.remove_idle(NOW * 2).await, Ok(1));
+}
+
+#[tokio::test]
+async fn different_nzbs_with_similar_titles_have_their_own_downloads() {
+    let directory = TestDirectory::new();
+    let created = Arc::new(AtomicUsize::new(0));
+    let next = Arc::clone(&created);
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, format!("<nzb>{url}</nzb>"))
+        } else if url.ends_with("createusenetdownload") {
+            let id = 10 + next.fetch_add(1, Ordering::SeqCst);
+            data(json!({"usenetdownload_id": id}))
+        } else if url.ends_with("usenet/mylist") {
+            let id = parameter(call, "id").unwrap_or_default().to_owned();
+            data(
+                json!({"id": id.parse::<i64>().unwrap_or(0), "download_present": true, "files": [{"id": 1, "name": "a.mkv", "size": 5}]}),
+            )
+        } else if url.ends_with("usenet/requestdl") {
+            data(json!(format!(
+                "https://cdn.example.org/{}",
+                parameter(call, "usenet_id").unwrap_or_default()
+            )))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver =
+        Resolver::new(Arc::clone(&mock), directory.store()).with_poll(Duration::from_millis(5));
+    let release = |title: &str, id: &str| {
+        let url = format!("https://indexer.example.org/api?t=get&id={id}");
+        Found {
+            nzb: Some(NzbLink {
+                route: Route::Indexer(0),
+                url: url.clone(),
+            }),
+            ..found(title, Identity::nzb(&url))
+        }
+    };
+    let first = release("\u{9032}\u{6483}\u{306e}\u{5de8}\u{4eba} 01", "first");
+    let second = release("\u{9b3c}\u{6ec5}\u{306e}\u{5203} 01", "second");
+    let one = resolver
+        .resolve(&first, Wanted::Movie, NOW)
+        .await
+        .expect("a link");
+    let two = resolver
+        .resolve(&second, Wanted::Movie, NOW)
+        .await
+        .expect("a link");
+    assert_ne!(one.url, two.url);
+    assert_eq!(created.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_queued_torrent_is_adopted_when_it_starts() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let running = Arc::clone(&started);
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        let listed = running.load(Ordering::SeqCst);
+        if url.ends_with("torrents/createtorrent") {
+            data(json!({"queued_id": 5, "hash": HASH}))
+        } else if url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            if listed {
+                data(
+                    json!([{"id": 88, "hash": HASH, "download_present": true, "files": torrent_files()}]),
+                )
+            } else {
+                data(json!([]))
+            }
+        } else if url.ends_with("torrents/mylist") {
+            data(
+                json!({"id": 88, "hash": HASH, "download_present": true, "files": torrent_files()}),
+            )
+        } else if url.ends_with("requestdl") {
+            data(json!("https://cdn.example.org/queued"))
+        } else if url.ends_with("controltorrent") {
+            data(Value::Null)
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let release = found("Show.S01", Identity::Torrent(hash()));
+    assert_eq!(
+        resolver.resolve(&release, episode(), NOW).await,
+        Err(Error::Queued(5))
+    );
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, -5)
+            .expect("read")
+            .is_some()
+    );
+    started.store(true, Ordering::SeqCst);
+    let link = resolver
+        .resolve(&release, episode(), NOW + 10)
+        .await
+        .expect("a link");
+    assert_eq!(link.download, 88);
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, -5)
+            .expect("read")
+            .is_none()
+    );
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, 88)
+            .expect("read")
+            .is_some()
+    );
+    store
+        .add_download(DownloadKind::Torrent, -6, OTHER_HASH, NOW)
+        .await
+        .expect("added");
+    let idle = NOW + 10 + i64::try_from(torbox::IDLE_REMOVAL.as_secs()).expect("seconds") + 1;
+    assert_eq!(resolver.remove_idle(idle).await, Ok(2));
+    assert_eq!(mock.count("controltorrent"), 1);
+}
+
+#[tokio::test]
+async fn the_download_list_is_read_in_pages() {
+    let mock = Mock::new(|call| {
+        let offset: usize = parameter(call, "offset")
+            .unwrap_or("0")
+            .parse()
+            .unwrap_or(0);
+        let count = if offset == 0 { 1000 } else { 1 };
+        let items: Vec<Value> = (0..count)
+            .map(|index| json!({"id": offset + index, "hash": OTHER_HASH}))
+            .collect();
+        data(Value::Array(items))
+    });
+    let client = TorBox::new(Arc::clone(&mock));
+    let downloads = client
+        .downloads(DownloadKind::Torrent)
+        .await
+        .expect("downloads");
+    assert_eq!(downloads.len(), 1001);
+    assert_eq!(mock.count("torrents/mylist"), 2);
 }

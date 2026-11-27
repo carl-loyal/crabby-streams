@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+btls = { version = "0.5.6", default-features = false }
 crabby-config.workspace = true
 crabby-egress.workspace = true
 crabby-parse.workspace = true

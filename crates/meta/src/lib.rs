@@ -673,6 +673,7 @@ impl<S: Source> Meta<S> {
                         Err(error) => {
                             exhausted[position] = true;
                             failed.insert(target);
+                            failed.insert(LibraryKind::Anime);
                             counts.failed_pages += 1;
                             last_error = Some(error);
                         }
@@ -684,15 +685,34 @@ impl<S: Source> Meta<S> {
         if seen.is_empty() {
             return Err(last_error.unwrap_or(Error::Malformed("the lists are empty")));
         }
+        let mut restored = Vec::new();
         for kind in LibraryKind::ALL {
             let old = previous.get(kind);
             let library = libraries.get_mut(kind);
             if failed.contains(&kind) && old.items.len() > library.items.len() {
                 library.items.clone_from(&old.items);
                 library.refreshed = old.refreshed;
+                restored.push(kind);
             } else {
                 library.refreshed = Some(now);
             }
+        }
+        let fresh: HashSet<ItemKey> = LibraryKind::ALL
+            .into_iter()
+            .filter(|kind| !restored.contains(kind))
+            .flat_map(|kind| {
+                libraries
+                    .get(kind)
+                    .items
+                    .iter()
+                    .map(|item| item.english().key)
+            })
+            .collect();
+        for kind in restored {
+            libraries
+                .get_mut(kind)
+                .items
+                .retain(|item| !fresh.contains(&item.english().key));
         }
         let mut index = Index::new();
         for kind in LibraryKind::ALL {

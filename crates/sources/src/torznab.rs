@@ -1,9 +1,12 @@
 use std::borrow::Cow;
+use std::sync::Arc;
+
+use tokio::task::JoinSet;
 
 use crate::Error;
 use crate::date::rfc2822;
 use crate::http::{Call, Http, Route};
-use crate::model::{Found, Identity, InfoHash, NzbLink, Query, Wanted};
+use crate::model::{Found, Identity, InfoHash, NzbLink, Query, Sink, Wanted, deliver, without_key};
 use crate::xml::{self, Attributes, Tag, Tags};
 
 const MAX_FEED_BYTES: u64 = 8 * 1024 * 1024;
@@ -18,6 +21,14 @@ const HTTP_OK: u16 = 200;
 pub enum Feed {
     Torznab,
     Newznab,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub feed: Feed,
+    pub route: Route,
+    pub url: String,
+    pub origin: &'static str,
 }
 
 type Parameters = Vec<(&'static str, String)>;
@@ -175,11 +186,13 @@ fn item(text: &str, feed: Feed, route: Route, origin: &'static str, now: i64) ->
             )
         }
         Feed::Newznab => {
-            let url = enclosure_url
-                .map(Cow::into_owned)
-                .or_else(|| field(fields.link))?;
+            let url = without_key(
+                &enclosure_url
+                    .map(Cow::into_owned)
+                    .or_else(|| field(fields.link))?,
+            );
             (
-                Identity::nzb(&title),
+                Identity::nzb(&url),
                 Some(NzbLink { route, url }),
                 None,
                 None,
@@ -235,48 +248,63 @@ pub fn parse(
 
 async fn fetch<H: Http>(
     http: &H,
-    route: Route,
-    url: &str,
+    endpoint: &Endpoint,
     parameters: Parameters,
-    feed: Feed,
-    origin: &'static str,
     now: i64,
 ) -> Result<Vec<Found>, Error> {
-    let mut call = Call::get(route, url.to_owned(), MAX_FEED_BYTES);
+    let mut call = Call::get(endpoint.route, endpoint.url.clone(), MAX_FEED_BYTES);
     call.query = parameters;
     let reply = http.send(call).await?;
     if reply.status != HTTP_OK {
         return Err(Error::Status(reply.status));
     }
-    let text =
-        std::str::from_utf8(&reply.body).map_err(|_| Error::Malformed("the feed is not UTF-8"))?;
-    parse(text, feed, route, origin, now)
+    let Endpoint {
+        feed,
+        route,
+        origin,
+        ..
+    } = *endpoint;
+    tokio::task::spawn_blocking(move || {
+        let text = std::str::from_utf8(&reply.body)
+            .map_err(|_| Error::Malformed("the feed is not UTF-8"))?;
+        parse(text, feed, route, origin, now)
+    })
+    .await
+    .map_err(|_| Error::Malformed("the feed parser stopped"))?
 }
 
 pub async fn search<H: Http>(
-    http: &H,
-    route: Route,
-    url: &str,
-    feed: Feed,
-    origin: &'static str,
+    http: &Arc<H>,
+    endpoint: &Endpoint,
     query: &Query,
     now: i64,
-) -> Result<Vec<Found>, Error> {
-    let mut found = Vec::new();
+    sink: &Sink,
+) -> Result<(), Error> {
     let mut last_error = None;
     for requests in [id_requests(query), text_requests(query)] {
+        let mut phase = JoinSet::new();
         for parameters in requests {
-            match fetch(http, route, url, parameters, feed, origin, now).await {
-                Ok(items) => found.extend(items),
-                Err(error) => last_error = Some(error),
+            let http = Arc::clone(http);
+            let endpoint = endpoint.clone();
+            let sink = Arc::clone(sink);
+            phase.spawn(async move {
+                let items = fetch(http.as_ref(), &endpoint, parameters, now).await?;
+                let count = items.len();
+                deliver(&sink, items);
+                Ok::<usize, Error>(count)
+            });
+        }
+        let mut found = false;
+        while let Some(joined) = phase.join_next().await {
+            match joined {
+                Ok(Ok(count)) => found |= count > 0,
+                Ok(Err(error)) => last_error = Some(error),
+                Err(_) => last_error = Some(Error::Malformed("the feed request stopped")),
             }
         }
-        if !found.is_empty() {
-            return Ok(found);
+        if found {
+            return Ok(());
         }
     }
-    match last_error {
-        Some(error) => Err(error),
-        None => Ok(found),
-    }
+    last_error.map_or(Ok(()), Err)
 }

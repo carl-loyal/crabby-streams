@@ -23,6 +23,11 @@ const MONTH_GROUP: i64 = 5;
 const MONTH_ROUNDING: i64 = 2;
 const LEAP_EVERY: i64 = 4;
 const CENTURY: i64 = 100;
+const MONTH_LETTERS: usize = 3;
+const YEARS: std::ops::RangeInclusive<i64> = 1900..=9999;
+const HOURS: std::ops::RangeInclusive<i64> = 0..=23;
+const MINUTES: std::ops::RangeInclusive<i64> = 0..=59;
+const SECONDS: std::ops::RangeInclusive<i64> = 0..=60;
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= LAST_MONTH_BEFORE_MARCH {
@@ -69,9 +74,11 @@ pub fn rfc2822(text: &str) -> Option<i64> {
         return None;
     };
     let day: u32 = day.parse().ok().filter(|day| (1..=MAX_DAY).contains(day))?;
-    let month = MONTHS
-        .iter()
-        .position(|name| month.len() >= 3 && month[..3].eq_ignore_ascii_case(name))?;
+    let month = MONTHS.iter().position(|name| {
+        month
+            .get(..MONTH_LETTERS)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
+    })?;
     let mut year: i64 = year.parse().ok()?;
     if year < TWO_DIGIT_YEAR_LIMIT {
         year += if year < TWO_DIGIT_YEAR_PIVOT {
@@ -80,12 +87,24 @@ pub fn rfc2822(text: &str) -> Option<i64> {
             TWENTIETH_CENTURY
         };
     }
+    if !YEARS.contains(&year) {
+        return None;
+    }
     let mut clock = time.split(':');
-    let hours: i64 = clock.next()?.parse().ok()?;
-    let minutes: i64 = clock.next()?.parse().ok()?;
+    let hours: i64 = clock
+        .next()?
+        .parse()
+        .ok()
+        .filter(|hours| HOURS.contains(hours))?;
+    let minutes: i64 = clock
+        .next()?
+        .parse()
+        .ok()
+        .filter(|minutes| MINUTES.contains(minutes))?;
     let seconds: i64 = clock
         .next()
-        .map_or(Some(0), |seconds| seconds.parse().ok())?;
+        .map_or(Some(0), |seconds| seconds.parse().ok())
+        .filter(|seconds| SECONDS.contains(seconds))?;
     let offset = rest.first().map_or(Some(0), |text| zone(text))?;
     let month = i64::try_from(month).ok()? + 1;
     let days = days_from_civil(year, month, i64::from(day));

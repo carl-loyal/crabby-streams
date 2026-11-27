@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,11 @@ const MAX_ATTEMPTS: usize = 3;
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 const TOO_MANY_REQUESTS: u16 = 429;
+const NOT_FOUND: u16 = 404;
+const SUCCESS: Range<u16> = 200..300;
+const LONGEST_BLOCK: Duration = Duration::from_secs(3600);
+const PAGE_SIZE: usize = 1000;
+const MAX_PAGES: usize = 20;
 const NOT_CACHED_CODE: &str = "DOWNLOAD_NOT_CACHED";
 const DUPLICATE_CODE: &str = "DUPLICATE_ITEM";
 const DO_NOT_SEED: &str = "3";
@@ -102,7 +108,7 @@ fn download(value: &Value) -> Option<Download> {
 
 fn envelope(status: u16, body: &[u8]) -> Result<Value, Error> {
     let Ok(mut value) = serde_json::from_slice::<Value>(body) else {
-        return Err(if (200..300).contains(&status) {
+        return Err(if SUCCESS.contains(&status) {
             Error::Malformed("the TorBox answer is not JSON")
         } else {
             Error::Status(status)
@@ -153,7 +159,13 @@ impl<H: Http> TorBox<H> {
             let reply = self.http.send(call.clone()).await?;
             if reply.status == TOO_MANY_REQUESTS {
                 let wait = reply.retry_after.unwrap_or(DEFAULT_RETRY_AFTER);
-                extra.unwrap_or(&self.general).block_for(wait);
+                match extra {
+                    Some(extra) => {
+                        extra.block_for(wait.min(LONGEST_BLOCK));
+                        self.general.block_for(wait.min(MAX_RETRY_WAIT));
+                    }
+                    None => self.general.block_for(wait.min(LONGEST_BLOCK)),
+                }
                 if wait > MAX_RETRY_WAIT {
                     return Err(Error::RateLimited);
                 }
@@ -221,17 +233,24 @@ impl<H: Http> TorBox<H> {
     }
 
     pub async fn downloads(&self, kind: DownloadKind) -> Result<Vec<Download>, Error> {
-        let call = Call::get(
-            Route::TorBox,
-            Self::url(&format!("{}/mylist", segment(kind))),
-            MAX_REPLY_BYTES,
-        )
-        .query("bypass_cache", "true");
-        let data = self.call(call, None).await?;
-        Ok(data
-            .as_array()
-            .map(|items| items.iter().filter_map(download).collect())
-            .unwrap_or_default())
+        let mut found = Vec::new();
+        for page in 0..MAX_PAGES {
+            let call = Call::get(
+                Route::TorBox,
+                Self::url(&format!("{}/mylist", segment(kind))),
+                MAX_REPLY_BYTES,
+            )
+            .query("bypass_cache", "true")
+            .query("offset", (page * PAGE_SIZE).to_string())
+            .query("limit", PAGE_SIZE.to_string());
+            let data = self.call(call, None).await?;
+            let items = data.as_array().map(Vec::as_slice).unwrap_or_default();
+            found.extend(items.iter().filter_map(download));
+            if items.len() < PAGE_SIZE {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     pub async fn download(&self, kind: DownloadKind, id: i64) -> Result<Option<Download>, Error> {
@@ -245,18 +264,15 @@ impl<H: Http> TorBox<H> {
         match self.call(call, None).await {
             Ok(Value::Null) => Ok(None),
             Ok(data) => Ok(download(&data)),
-            Err(Error::Status(404)) => Ok(None),
+            Err(Error::Status(NOT_FOUND)) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
     fn created(data: &Value, field: &str) -> Result<i64, Error> {
-        integer(data, field).ok_or_else(|| {
-            if integer(data, "queued_id").is_some() {
-                Error::Api("QUEUED".to_owned())
-            } else {
-                Error::Malformed("the created download has no ID")
-            }
+        integer(data, field).ok_or_else(|| match integer(data, "queued_id") {
+            Some(queued) if queued > 0 => Error::Queued(queued),
+            _ => Error::Malformed("the created download has no ID"),
         })
     }
 

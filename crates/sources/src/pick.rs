@@ -6,7 +6,18 @@ use crate::torbox::RemoteFile;
 const VIDEO_EXTENSIONS: [&str; 11] = [
     "mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mov", "webm", "wmv", "mpg", "mpeg",
 ];
-const EXTRA_WORDS: [&str; 4] = ["sample", "trailer", "featurette", "extras"];
+const EXTRA_WORDS: [&str; 3] = ["sample", "trailer", "featurette"];
+const EXTRA_DIRECTORIES: [&str; 9] = [
+    "sample",
+    "samples",
+    "extras",
+    "featurettes",
+    "trailers",
+    "behind the scenes",
+    "deleted scenes",
+    "interviews",
+    "shorts",
+];
 
 fn base_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
@@ -23,23 +34,48 @@ fn is_video(file: &RemoteFile) -> bool {
 }
 
 fn is_extra(file: &RemoteFile) -> bool {
-    let lower = file.name.to_ascii_lowercase();
-    EXTRA_WORDS.iter().any(|word| {
-        lower
-            .split(|letter: char| !letter.is_ascii_alphanumeric())
-            .any(|part| part == *word)
-    })
+    let mut parts = file.name.rsplit(['/', '\\']);
+    let name = parts.next().unwrap_or_default();
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let last_word = stem
+        .rsplit(|letter: char| !letter.is_alphanumeric())
+        .find(|word| !word.is_empty())
+        .unwrap_or_default();
+    EXTRA_WORDS
+        .iter()
+        .any(|word| last_word.eq_ignore_ascii_case(word))
+        || parts.any(|directory| {
+            EXTRA_DIRECTORIES
+                .iter()
+                .any(|known| directory.trim().eq_ignore_ascii_case(known))
+        })
 }
 
-fn matches_episode(file: &RemoteFile, season: u16, episode: u16, absolute: Option<u16>) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    Matches,
+    Unknown,
+    Contradicts,
+}
+
+fn fit(file: &RemoteFile, season: u16, episode: u16, absolute: Option<u16>) -> Fit {
     let Some(parsed) = parse_episode_title(base_name(&file.name)) else {
-        return false;
+        return Fit::Unknown;
     };
     let season_matches = parsed.seasons.contains(&i32::from(season))
         && parsed.episodes.contains(&i32::from(episode));
     let absolute_matches =
         absolute.is_some_and(|absolute| parsed.absolute_episodes.contains(&i32::from(absolute)));
-    season_matches || absolute_matches
+    if season_matches || absolute_matches {
+        return Fit::Matches;
+    }
+    let numbered = !parsed.episodes.is_empty() || !parsed.absolute_episodes.is_empty();
+    let other_season = !parsed.seasons.is_empty() && !parsed.seasons.contains(&i32::from(season));
+    if numbered || other_season {
+        Fit::Contradicts
+    } else {
+        Fit::Unknown
+    }
 }
 
 pub fn pick<'a>(
@@ -65,11 +101,14 @@ pub fn pick<'a>(
             episode,
             absolute,
         } => {
-            let single = (videos.len() == 1).then(|| videos[0]);
+            let single = match videos.as_slice() {
+                [only] if fit(only, season, episode, absolute) != Fit::Contradicts => Some(*only),
+                _ => None,
+            };
             videos
                 .iter()
                 .copied()
-                .filter(|file| matches_episode(file, season, episode, absolute))
+                .filter(|file| fit(file, season, episode, absolute) == Fit::Matches)
                 .max_by_key(|file| file.size)
                 .or(single)
         }

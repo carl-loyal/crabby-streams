@@ -7,9 +7,9 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::Error;
 use crate::http::{Http, Route};
-use crate::model::{Found, Identity, InfoHash, Query};
+use crate::model::{Found, Identity, InfoHash, Query, Sink, deliver, take, title_key};
 use crate::stremio;
-use crate::torznab::{self, Feed};
+use crate::torznab::{self, Endpoint, Feed};
 
 const NZB_SIZE_TOLERANCE_PERCENT: u64 = 2;
 const PERCENT: u64 = 100;
@@ -19,12 +19,7 @@ const NEWZNAB_PATH: &str = "/newznab/api";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    Feed {
-        feed: Feed,
-        route: Route,
-        url: String,
-        origin: &'static str,
-    },
+    Feed(Endpoint),
     Addon {
         url: &'static str,
         origin: &'static str,
@@ -34,7 +29,7 @@ pub enum Source {
 impl Source {
     pub fn origin(&self) -> &'static str {
         match self {
-            Self::Feed { origin, .. } | Self::Addon { origin, .. } => origin,
+            Self::Feed(Endpoint { origin, .. }) | Self::Addon { origin, .. } => origin,
         }
     }
 }
@@ -50,22 +45,22 @@ pub fn configured() -> Vec<Source> {
                 .map(|indexer| (Feed::Newznab, indexer)),
         );
     for (position, (feed, indexer)) in feeds.enumerate() {
-        list.push(Source::Feed {
+        list.push(Source::Feed(Endpoint {
             feed,
             route: Route::Indexer(position),
             url: indexer.url.to_owned(),
             origin: indexer.name,
-        });
+        }));
     }
     if sources::INCLUDE_TORBOX_SEARCH {
         let base = torbox::SEARCH_URL.trim_end_matches('/');
         for (feed, path) in [(Feed::Torznab, TORZNAB_PATH), (Feed::Newznab, NEWZNAB_PATH)] {
-            list.push(Source::Feed {
+            list.push(Source::Feed(Endpoint {
                 feed,
                 route: Route::TorBoxSearch,
                 url: format!("{base}{path}"),
                 origin: TORBOX_ORIGIN,
-            });
+            }));
         }
     }
     for addon in sources::STREMIO {
@@ -84,19 +79,19 @@ pub struct Report {
 }
 
 async fn run<H: Http>(
-    http: &H,
+    http: &Arc<H>,
     source: &Source,
     query: &Query,
     now: i64,
-) -> Result<Vec<Found>, Error> {
+    sink: &Sink,
+) -> Result<(), Error> {
     match source {
-        Source::Feed {
-            feed,
-            route,
-            url,
-            origin,
-        } => torznab::search(http, *route, url, *feed, origin, query, now).await,
-        Source::Addon { url, origin } => stremio::search(http, url, origin, query).await,
+        Source::Feed(endpoint) => torznab::search(http, endpoint, query, now, sink).await,
+        Source::Addon { url, origin } => {
+            let items = stremio::search(http.as_ref(), url, origin, query).await?;
+            deliver(sink, items);
+            Ok(())
+        }
     }
 }
 
@@ -105,22 +100,24 @@ pub async fn search<H: Http>(http: &Arc<H>, list: Vec<Source>, query: &Query, no
     let deadline = start + sources::DEADLINE;
     let until = deadline.min(start + sources::SOURCE_TIMEOUT);
     let mut tasks = JoinSet::new();
+    let mut sinks = Vec::with_capacity(list.len());
     for source in list {
+        let sink = Sink::default();
+        sinks.push(Arc::clone(&sink));
         let http = Arc::clone(http);
         let query = query.clone();
         tasks.spawn(async move {
             let origin = source.origin();
-            let result = timeout_at(until, run(http.as_ref(), &source, &query, now))
+            let result = timeout_at(until, run(&http, &source, &query, now, &sink))
                 .await
                 .unwrap_or(Err(Error::Timeout));
             (origin, result)
         });
     }
     let mut report = Report::default();
-    let mut found = Vec::new();
     loop {
         match timeout_at(deadline, tasks.join_next()).await {
-            Ok(Some(Ok((_, Ok(items))))) => found.extend(items),
+            Ok(Some(Ok((_, Ok(()))))) => {}
             Ok(Some(Ok((origin, Err(error))))) => report.failed.push((origin, error)),
             Ok(Some(Err(_))) => report.failed.push(("task", Error::Timeout)),
             Ok(None) => break,
@@ -131,13 +128,15 @@ pub async fn search<H: Http>(http: &Arc<H>, list: Vec<Source>, query: &Query, no
             }
         }
     }
-    report.found = dedupe(found);
+    report.found = dedupe(sinks.iter().flat_map(take).collect());
     report
 }
 
 fn close_sizes(left: u64, right: u64) -> bool {
-    let larger = left.max(right);
-    larger == 0 || left.abs_diff(right) * PERCENT <= larger * NZB_SIZE_TOLERANCE_PERCENT
+    let larger = u128::from(left.max(right));
+    larger == 0
+        || u128::from(left.abs_diff(right)) * u128::from(PERCENT)
+            <= larger * u128::from(NZB_SIZE_TOLERANCE_PERCENT)
 }
 
 fn merge(kept: &mut Found, other: Found) {
@@ -169,15 +168,22 @@ fn merge(kept: &mut Found, other: Found) {
 pub fn dedupe(found: Vec<Found>) -> Vec<Found> {
     let mut kept: Vec<Found> = Vec::with_capacity(found.len());
     let mut torrents: HashMap<InfoHash, usize> = HashMap::new();
-    let mut nzbs: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut nzbs: HashMap<String, usize> = HashMap::new();
+    let mut titles: HashMap<String, Vec<usize>> = HashMap::new();
     for item in found {
+        let title = match item.identity {
+            Identity::Nzb(_) => title_key(&item.title),
+            Identity::Torrent(_) => None,
+        };
         let existing = match &item.identity {
             Identity::Torrent(hash) => torrents.get(hash).copied(),
-            Identity::Nzb(key) => nzbs.get(key).and_then(|positions| {
-                positions
-                    .iter()
-                    .copied()
-                    .find(|position| close_sizes(kept[*position].size, item.size))
+            Identity::Nzb(key) => nzbs.get(key).copied().or_else(|| {
+                titles.get(title.as_ref()?).and_then(|positions| {
+                    positions
+                        .iter()
+                        .copied()
+                        .find(|position| close_sizes(kept[*position].size, item.size))
+                })
             }),
         };
         if let Some(position) = existing {
@@ -189,7 +195,12 @@ pub fn dedupe(found: Vec<Found>) -> Vec<Found> {
             Identity::Torrent(hash) => {
                 torrents.insert(*hash, position);
             }
-            Identity::Nzb(key) => nzbs.entry(key.clone()).or_default().push(position),
+            Identity::Nzb(key) => {
+                nzbs.insert(key.clone(), position);
+                if let Some(title) = title {
+                    titles.entry(title).or_default().push(position);
+                }
+            }
         }
         kept.push(item);
     }

@@ -205,25 +205,55 @@ async fn refresh_libraries<S: Source>(meta: &Meta<S>, store: &Store) -> bool {
     complete
 }
 
+struct Backoff {
+    current: Duration,
+    limit: Duration,
+}
+
+impl Backoff {
+    fn new(limit: Duration) -> Self {
+        Self {
+            current: METADATA_RETRY.min(limit),
+            limit,
+        }
+    }
+
+    fn next(&mut self) -> Duration {
+        let wait = self.current;
+        self.current = self.current.saturating_mul(2).min(self.limit);
+        wait
+    }
+
+    fn reset(&mut self) {
+        self.current = METADATA_RETRY.min(self.limit);
+    }
+}
+
 async fn metadata_loop<S: Source>(meta: Arc<Meta<S>>, store: Arc<Store>) {
     let mut mapping = tokio::time::interval(anime::MAPPING_REFRESH);
     mapping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut libraries = tokio::time::interval(library::REFRESH);
     libraries.set_missed_tick_behavior(MissedTickBehavior::Delay);
     mapping.tick().await;
+    let mut mapping_retry = Backoff::new(anime::MAPPING_REFRESH);
+    let mut library_retry = Backoff::new(library::REFRESH);
     if !refresh_mapping(&meta).await {
-        mapping.reset_after(METADATA_RETRY);
+        mapping.reset_after(mapping_retry.next());
     }
     loop {
         tokio::select! {
             _ = libraries.tick() => {
-                if !refresh_libraries(&meta, &store).await {
-                    libraries.reset_after(METADATA_RETRY);
+                if refresh_libraries(&meta, &store).await {
+                    library_retry.reset();
+                } else {
+                    libraries.reset_after(library_retry.next());
                 }
             }
             _ = mapping.tick() => {
-                if !refresh_mapping(&meta).await {
-                    mapping.reset_after(METADATA_RETRY);
+                if refresh_mapping(&meta).await {
+                    mapping_retry.reset();
+                } else {
+                    mapping.reset_after(mapping_retry.next());
                 }
             }
         }

@@ -130,15 +130,36 @@ impl<H: Http> Resolver<H> {
             .map(|download| download.id))
     }
 
+    async fn adopt(&self, hex: &str, id: i64, now: i64) -> Result<i64, Error> {
+        if let Some(placeholder) = self.store.download_by_hash(DownloadKind::Torrent, hex)?
+            && placeholder.remote_id < 0
+        {
+            self.store
+                .remove_download(DownloadKind::Torrent, placeholder.remote_id)
+                .await?;
+            self.store
+                .add_download(DownloadKind::Torrent, id, hex, now)
+                .await?;
+        }
+        Ok(id)
+    }
+
     async fn torrent(&self, hash: InfoHash, cached: bool, now: i64) -> Result<i64, Error> {
         let hex = hash.hex();
         if let Some(id) = self.owned(&hex).await? {
-            return Ok(id);
+            return self.adopt(&hex, id, now).await;
         }
         let id = match self.torbox.create_torrent(hash, cached).await {
             Ok(id) => id,
             Err(error) if TorBox::<H>::is_duplicate(&error) => {
-                return self.owned(&hex).await?.ok_or(error);
+                let id = self.owned(&hex).await?.ok_or(error)?;
+                return self.adopt(&hex, id, now).await;
+            }
+            Err(Error::Queued(queued)) => {
+                self.store
+                    .add_download(DownloadKind::Torrent, -queued, &hex, now)
+                    .await?;
+                return Err(Error::Queued(queued));
             }
             Err(error) => return Err(error),
         };
@@ -153,13 +174,14 @@ impl<H: Http> Resolver<H> {
             .store
             .download_by_hash(DownloadKind::Usenet, identity)?
         {
-            if self
+            match self
                 .torbox
                 .download(DownloadKind::Usenet, added.remote_id)
-                .await?
-                .is_some()
+                .await
             {
-                return Ok(added.remote_id);
+                Ok(Some(_)) => return Ok(added.remote_id),
+                Ok(None) | Err(Error::Api(_)) => {}
+                Err(error) => return Err(error),
             }
             self.store
                 .remove_download(DownloadKind::Usenet, added.remote_id)
@@ -195,22 +217,46 @@ impl<H: Http> Resolver<H> {
         }
     }
 
+    async fn delete_checked(&self, kind: DownloadKind, id: i64) -> Result<(), Error> {
+        let Err(error) = self.torbox.delete(kind, id).await else {
+            return Ok(());
+        };
+        match self.torbox.download(kind, id).await {
+            Ok(None) => Ok(()),
+            _ => Err(error),
+        }
+    }
+
     pub async fn remove_idle(&self, now: i64) -> Result<usize, Error> {
         let idle = i64::try_from(torbox::IDLE_REMOVAL.as_secs()).unwrap_or(i64::MAX);
+        let cutoff = now.saturating_sub(idle);
         let mut removed = 0;
         let mut last_error = None;
-        for download in self.store.idle_downloads(now.saturating_sub(idle))? {
-            match self.torbox.delete(download.kind, download.remote_id).await {
-                Ok(()) | Err(Error::Status(_) | Error::Api(_) | Error::NotCached) => {}
-                Err(error) => {
+        for download in self.store.idle_downloads(cutoff)? {
+            let (kind, remote_id) = (download.kind, download.remote_id);
+            let current = self.store.added_download(kind, remote_id)?;
+            if current.is_none_or(|row| row.used_at >= cutoff) {
+                continue;
+            }
+            let target = if remote_id < 0 {
+                match self.owned(&download.hash).await {
+                    Ok(found) => found,
+                    Err(error) => {
+                        last_error = Some(error);
+                        continue;
+                    }
+                }
+            } else {
+                Some(remote_id)
+            };
+            if let Some(id) = target {
+                if let Err(error) = self.delete_checked(kind, id).await {
                     last_error = Some(error);
                     continue;
                 }
+                self.links.forget(kind, id);
             }
-            self.links.forget(download.kind, download.remote_id);
-            self.store
-                .remove_download(download.kind, download.remote_id)
-                .await?;
+            self.store.remove_download(kind, remote_id).await?;
             removed += 1;
         }
         match last_error {

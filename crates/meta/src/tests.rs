@@ -551,6 +551,46 @@ async fn a_failed_group_keeps_its_previous_library() {
 }
 
 #[tokio::test]
+async fn a_restored_library_does_not_repeat_moved_items() {
+    let failing = Arc::new(AtomicBool::new(false));
+    let switch = Arc::clone(&failing);
+    let anime_path = "discover/tv?with_keywords=210024&sort_by=popularity.desc";
+    let meta = Meta::new(Mock::new(move |path, query| {
+        let moved = switch.load(Ordering::SeqCst);
+        if moved && path == "tv/popular" {
+            return None;
+        }
+        if moved && path == anime_path {
+            let german = german(query);
+            let items = vec![
+                listed(500, Kind::Show, &[16], "ja", german),
+                listed(600, Kind::Show, &[16], "ja", german),
+            ];
+            return Some(json!({"page": 1, "results": items, "total_pages": 1}));
+        }
+        lists(path, query)
+    }));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    assert_eq!(meta.libraries().shows.items.len(), 1);
+    failing.store(true, Ordering::SeqCst);
+    meta.refresh_libraries(NOW + 1)
+        .await
+        .expect("the libraries");
+    let libraries = meta.libraries();
+    let holders: Vec<LibraryKind> = LibraryKind::ALL
+        .into_iter()
+        .filter(|kind| {
+            libraries
+                .get(*kind)
+                .items
+                .iter()
+                .any(|item| item.english().key == ItemKey::Show(500))
+        })
+        .collect();
+    assert_eq!(holders, vec![LibraryKind::Anime]);
+}
+
+#[tokio::test]
 async fn a_list_that_adds_nothing_stops_early() {
     let anime_path = "discover/tv?with_keywords=210024&sort_by=popularity.desc";
     let mock = Mock::new(move |path, query| {
