@@ -13,6 +13,22 @@ const SERIES_PREFERRED_LIMIT: f64 = 995.0;
 const ANIME_SCORE_SET_PREFIX: &str = "anime";
 const MOVIE_SIZE_KIND: &str = "movie";
 const ANIME_SIZE_KIND: &str = "anime";
+const GERMAN_SCORE_SET_PREFIX: &str = "german";
+const ANIME_SCORE_SET_PART: &str = "anime";
+const DUAL_AUDIO: &str = "Anime Dual Audio";
+const DUBS_ONLY: &str = "Dubs Only";
+const GERMAN_SUBBED: &str = "German Subbed";
+const GERMAN_AUDIO_ONLY: &str = "German";
+const DUAL_AUDIO_TIER_ABOVE_SCORE: i32 = 101;
+const NO_PENALTY_SCORE: i32 = 0;
+const GERMAN_SUBBED_PREFERRED_SCORE: i32 = 12_000;
+const GERMAN_AUDIO_ONLY_PENALTY: i32 = -10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AnimeAudio {
+    Sub,
+    Dub,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SizeLimits {
@@ -21,12 +37,14 @@ pub struct SizeLimits {
     pub maximum: Option<f64>,
 }
 
+#[derive(Clone)]
 struct Rank {
     quality: &'static str,
     rank: usize,
     allowed: bool,
 }
 
+#[derive(Clone)]
 pub struct Profile {
     data: &'static data::Profile,
     flavor: Flavor,
@@ -115,6 +133,43 @@ impl Profile {
             ranks,
             sizes: size_table(flavor, profile),
         }
+    }
+
+    pub fn anime(&self) -> bool {
+        self.data
+            .score_set
+            .as_deref()
+            .is_some_and(|set| set.contains(ANIME_SCORE_SET_PART))
+    }
+
+    fn german(&self) -> bool {
+        self.data
+            .score_set
+            .as_deref()
+            .is_some_and(|set| set.starts_with(GERMAN_SCORE_SET_PREFIX))
+    }
+
+    pub fn for_anime_audio(&self, audio: AnimeAudio) -> Self {
+        let overrides: &[(&str, i32)] = match (self.anime(), self.german(), audio) {
+            (false, _, _) | (true, false, AnimeAudio::Sub) | (true, true, AnimeAudio::Dub) => &[],
+            (true, false, AnimeAudio::Dub) => &[
+                (DUAL_AUDIO, DUAL_AUDIO_TIER_ABOVE_SCORE),
+                (DUBS_ONLY, NO_PENALTY_SCORE),
+            ],
+            (true, true, AnimeAudio::Sub) => &[
+                (GERMAN_SUBBED, GERMAN_SUBBED_PREFERRED_SCORE),
+                (GERMAN_AUDIO_ONLY, GERMAN_AUDIO_ONLY_PENALTY),
+            ],
+        };
+        let mut adjusted = self.clone();
+        for (format, score) in &mut adjusted.formats {
+            if let Some((_, replacement)) =
+                overrides.iter().find(|(name, _)| *name == format.name())
+            {
+                *score = *replacement;
+            }
+        }
+        adjusted
     }
 
     pub fn slug(&self) -> &'static str {

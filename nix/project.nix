@@ -218,6 +218,14 @@ in
       ];
     };
 
+    settings-refuse-unknown-profile = refusedSettings "unknown-profile" {
+      trash.profiles.movie.en-1080p = "missing-profile";
+    };
+
+    settings-refuse-anime-profile-for-series = refusedSettings "anime-profile-for-series" {
+      trash.profiles.series.en-1080p = "anime-remux-1080p";
+    };
+
     trash-refuse-unknown-condition =
       refusedTrash "unknown-condition"
         "sed -i 's/ResolutionSpecification/YearSpecification/' $out/radarr/cf/x265-hd.json"

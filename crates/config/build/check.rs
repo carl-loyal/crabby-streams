@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::net::SocketAddr;
+use std::path::Path;
 
 use url::{Host, Url};
 
@@ -8,6 +9,11 @@ use crate::schema::{Addon, Indexer, ProfileSet, Settings};
 use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
 const MAX_CODE_LIFETIME_SECONDS: u64 = 600;
+const MOVIE_GUIDE: &str = "radarr";
+const SERIES_GUIDE: &str = "sonarr";
+const PROFILE_DIRECTORY: &str = "quality-profiles";
+const SCORE_SET_FIELD: &str = "trash_score_set";
+const ANIME_SCORE_SET_PART: &str = "anime";
 const MAX_ATTEMPTS_PER_MINUTE: u64 = 1000;
 const MAX_NNTP_CONNECTIONS: u64 = 100;
 const MAX_TORBOX_REQUESTS_PER_MINUTE: u64 = 300;
@@ -213,14 +219,14 @@ impl Problems {
     }
 }
 
-pub fn check(settings: &Settings) -> Vec<String> {
+pub fn check(settings: &Settings, guides: Option<&Path>) -> Vec<String> {
     let mut problems = Problems::default();
     check_server(&mut problems, settings);
     check_oidc(&mut problems, settings);
     check_metadata(&mut problems, settings);
     check_torbox(&mut problems, settings);
     check_sources(&mut problems, settings);
-    check_trash(&mut problems, settings);
+    check_trash(&mut problems, settings, guides);
     check_media(&mut problems, settings);
     problems.0
 }
@@ -595,19 +601,80 @@ fn check_addon(problems: &mut Problems, addon: &Addon) {
     );
 }
 
-fn check_trash(problems: &mut Problems, settings: &Settings) {
+fn check_trash(problems: &mut Problems, settings: &Settings, guides: Option<&Path>) {
     let trash = &settings.trash;
     problems.one_of(
         "trash.preferred-protocol",
         &trash.preferred_protocol,
         Protocol::CODES,
     );
-    for (key, set) in [
-        ("trash.profiles.movie", &trash.profiles.movie),
-        ("trash.profiles.series", &trash.profiles.series),
-        ("trash.profiles.anime", &trash.profiles.anime),
+    for (key, set, flavors, anime) in [
+        (
+            "trash.profiles.movie",
+            &trash.profiles.movie,
+            &[MOVIE_GUIDE][..],
+            false,
+        ),
+        (
+            "trash.profiles.series",
+            &trash.profiles.series,
+            &[SERIES_GUIDE][..],
+            false,
+        ),
+        (
+            "trash.profiles.anime",
+            &trash.profiles.anime,
+            &[MOVIE_GUIDE, SERIES_GUIDE][..],
+            true,
+        ),
     ] {
         check_profile_set(problems, key, set);
+        match guides {
+            Some(guides) => check_profile_files(problems, key, set, guides, flavors, anime),
+            None => problems.add(key, "CRABBY_TRASH_GUIDES must give the TRaSH Guides data"),
+        }
+    }
+}
+
+fn anime_profile(path: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let profile: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(
+        profile
+            .get(SCORE_SET_FIELD)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|set| set.contains(ANIME_SCORE_SET_PART)),
+    )
+}
+
+fn check_profile_files(
+    problems: &mut Problems,
+    key: &str,
+    set: &ProfileSet,
+    guides: &Path,
+    flavors: &[&str],
+    anime: bool,
+) {
+    for profile in [&set.en_1080p, &set.en_2160p, &set.de_1080p, &set.de_2160p] {
+        for flavor in flavors {
+            let path = guides
+                .join(flavor)
+                .join(PROFILE_DIRECTORY)
+                .join(format!("{profile}.json"));
+            match anime_profile(&path) {
+                None => problems.add(
+                    key,
+                    format!("{profile:?} is not a {flavor} profile of the TRaSH Guides"),
+                ),
+                Some(found) if found != anime && anime => {
+                    problems.add(key, format!("{profile:?} must be an anime profile"));
+                }
+                Some(found) if found != anime => {
+                    problems.add(key, format!("{profile:?} must not be an anime profile"));
+                }
+                Some(_) => {}
+            }
+        }
     }
 }
 

@@ -482,3 +482,66 @@ fn series_ranking_prefers_packs_then_episode_counts() {
     let later = episode("Show.S01E05.1080p.WEB-DL.DDP5.1.H.264-GRP", 1, false);
     assert_eq!(first(vec![later, single]), title(&single));
 }
+
+fn audio_score(flavor: Flavor, slug: &str, audio: crate::AnimeAudio, name: &str) -> Option<i32> {
+    profile(flavor, slug)
+        .expect("a profile")
+        .for_anime_audio(audio)
+        .formats()
+        .iter()
+        .find(|(format, _)| format.name() == name)
+        .map(|(_, score)| *score)
+}
+
+#[test]
+fn anime_audio_changes_only_the_listed_scores() {
+    use crate::AnimeAudio::{Dub, Sub};
+    for flavor in [Flavor::Movie, Flavor::Series] {
+        let english = "anime-remux-1080p";
+        let german = "german-anime-hd-bluray-web";
+        assert_eq!(
+            audio_score(flavor, english, Sub, "Dubs Only"),
+            Some(-10_000)
+        );
+        assert_eq!(
+            audio_score(flavor, english, Sub, "Anime Dual Audio"),
+            Some(0)
+        );
+        assert_eq!(audio_score(flavor, english, Dub, "Dubs Only"), Some(0));
+        assert_eq!(
+            audio_score(flavor, english, Dub, "Anime Dual Audio"),
+            Some(101)
+        );
+        assert_eq!(
+            audio_score(flavor, german, Dub, "German Subbed"),
+            Some(9_000)
+        );
+        assert_eq!(audio_score(flavor, german, Dub, "German"), Some(10_000));
+        assert_eq!(audio_score(flavor, german, Dub, "German DL"), Some(11_000));
+        assert_eq!(
+            audio_score(flavor, german, Sub, "German Subbed"),
+            Some(12_000)
+        );
+        assert_eq!(audio_score(flavor, german, Sub, "German"), Some(-10_000));
+        assert_eq!(audio_score(flavor, german, Sub, "German DL"), Some(11_000));
+        let regular = profile(flavor, "german-hd-bluray-web").expect("a profile");
+        assert!(!regular.anime());
+        let changed = regular.for_anime_audio(Sub);
+        assert!(
+            regular
+                .formats()
+                .iter()
+                .zip(changed.formats())
+                .all(|(left, right)| left.1 == right.1)
+        );
+        let base = profile(flavor, english).expect("a profile");
+        let dub = base.for_anime_audio(Dub);
+        let differences = base
+            .formats()
+            .iter()
+            .zip(dub.formats())
+            .filter(|(left, right)| left.1 != right.1)
+            .count();
+        assert_eq!(differences, 2);
+    }
+}

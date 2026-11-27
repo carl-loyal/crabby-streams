@@ -8,11 +8,14 @@ use std::path::PathBuf;
 use std::{env, fs, process};
 
 const SETTINGS_VARIABLE: &str = "CRABBY_SETTINGS";
+const GUIDES_VARIABLE: &str = "CRABBY_TRASH_GUIDES";
 const DEFAULT_SETTINGS: &str = "../../settings.toml";
 const GENERATED_FILE: &str = "settings.rs";
 
 fn main() {
     println!("cargo::rerun-if-env-changed={SETTINGS_VARIABLE}");
+    println!("cargo::rerun-if-env-changed={GUIDES_VARIABLE}");
+    let guides = env::var_os(GUIDES_VARIABLE).map(PathBuf::from);
     let path = env::var_os(SETTINGS_VARIABLE)
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_directory().join(DEFAULT_SETTINGS));
@@ -23,7 +26,7 @@ fn main() {
     let settings: schema::Settings = toml::from_str(&text)
         .unwrap_or_else(|error| fail(&[format!("{}: {error}", path.display())]));
 
-    let problems = check::check(&settings);
+    let problems = check::check(&settings, guides.as_deref());
     if !problems.is_empty() {
         fail(&problems);
     }
