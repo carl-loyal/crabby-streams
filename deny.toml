@@ -20,6 +20,9 @@ ignore = true
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+skip = [
+  { crate = "syn@3", reason = "wasm-only dependency of rusqlite through thiserror" },
+]
 allow-wildcard-paths = true
 deny = [
   { crate = "async-tungstenite" },

@@ -39,6 +39,12 @@ change the lock file, find these crates and select one version with
 
 ``nix flake check`` stops if a crate has two versions.
 
+One exception is in the ``skip`` list of ``deny.toml``. ``Cargo.lock`` has
+``syn`` 2 and ``syn`` 3. ``rusqlite`` uses ``sqlite-wasm-rs`` for the
+WebAssembly target only. Through ``thiserror``, that crate needs ``syn`` 3.
+The other crates need ``syn`` 2. The build for Linux does not compile
+``syn`` 3.
+
 Build settings
 ==============
 
