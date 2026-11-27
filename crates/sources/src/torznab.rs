@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::borrow::Cow;
 
+use crate::Error;
 use crate::date::rfc2822;
 use crate::http::{Call, Http, Route};
 use crate::model::{Found, Identity, InfoHash, NzbLink, Query, Wanted};
-use crate::{Error, xml};
+use crate::xml::{self, Attributes, Tag, Tags};
 
 const MAX_FEED_BYTES: u64 = 8 * 1024 * 1024;
 const RESULT_LIMIT: &str = "100";
@@ -95,27 +96,62 @@ pub fn text_requests(query: &Query) -> Vec<Parameters> {
     }
 }
 
-fn number<T: std::str::FromStr>(text: Option<&String>) -> Option<T> {
+fn number<T: std::str::FromStr>(text: Option<&str>) -> Option<T> {
     text.and_then(|text| text.trim().parse().ok())
 }
 
+#[derive(Default)]
+struct Fields<'a> {
+    title: Option<Tag<'a>>,
+    size: Option<Tag<'a>>,
+    published: Option<Tag<'a>>,
+    link: Option<Tag<'a>>,
+    enclosure: Option<Tag<'a>>,
+    attributes: Attributes<'a>,
+}
+
+impl<'a> Fields<'a> {
+    fn of(text: &'a str) -> Self {
+        let mut fields = Self::default();
+        for tag in Tags::new(text) {
+            if fields.attributes.add(tag) {
+                continue;
+            }
+            let slot = [
+                ("title", &mut fields.title),
+                ("size", &mut fields.size),
+                ("pubDate", &mut fields.published),
+                ("link", &mut fields.link),
+                ("enclosure", &mut fields.enclosure),
+            ]
+            .into_iter()
+            .find(|(name, _)| tag.name.eq_ignore_ascii_case(name));
+            if let Some((_, slot)) = slot {
+                slot.get_or_insert(tag);
+            }
+        }
+        fields
+    }
+}
+
 fn item(text: &str, feed: Feed, route: Route, origin: &'static str, now: i64) -> Option<Found> {
-    let title = xml::element(text, "title")?;
-    let attributes: HashMap<String, String> = xml::attributes(text).into_iter().collect();
-    let enclosure = xml::tags(text, "enclosure").first().copied();
+    let fields = Fields::of(text);
+    let field = |tag: Option<Tag<'_>>| tag.and_then(|tag| xml::value(text, tag));
+    let title = field(fields.title)?;
+    let attributes = &fields.attributes;
+    let enclosure = fields.enclosure.map(|tag| tag.body);
     let enclosure_url = enclosure.and_then(|tag| xml::attribute(tag, "url"));
-    let link = xml::element(text, "link");
     let size = number(attributes.get("size"))
-        .or_else(|| number(xml::element(text, "size").as_ref()))
+        .or_else(|| number(field(fields.size).as_deref()))
         .or_else(|| {
             number(
                 enclosure
                     .and_then(|tag| xml::attribute(tag, "length"))
-                    .as_ref(),
+                    .as_deref(),
             )
         })
         .unwrap_or(0);
-    let age_hours = xml::element(text, "pubDate")
+    let age_hours = field(fields.published)
         .as_deref()
         .and_then(rfc2822)
         .map(|published| ((now - published).max(0) as f64) / SECONDS_PER_HOUR);
@@ -123,13 +159,13 @@ fn item(text: &str, feed: Feed, route: Route, origin: &'static str, now: i64) ->
         Feed::Torznab => {
             let hash = attributes
                 .get("infohash")
-                .and_then(|hash| InfoHash::parse(hash))
+                .and_then(InfoHash::parse)
+                .or_else(|| attributes.get("magneturl").and_then(InfoHash::from_magnet))
                 .or_else(|| {
-                    attributes
-                        .get("magneturl")
-                        .and_then(|magnet| InfoHash::from_magnet(magnet))
+                    field(fields.link)
+                        .as_deref()
+                        .and_then(InfoHash::from_magnet)
                 })
-                .or_else(|| link.as_deref().and_then(InfoHash::from_magnet))
                 .or_else(|| enclosure_url.as_deref().and_then(InfoHash::from_magnet))?;
             (
                 Identity::Torrent(hash),
@@ -139,7 +175,9 @@ fn item(text: &str, feed: Feed, route: Route, origin: &'static str, now: i64) ->
             )
         }
         Feed::Newznab => {
-            let url = enclosure_url.or(link)?;
+            let url = enclosure_url
+                .map(Cow::into_owned)
+                .or_else(|| field(fields.link))?;
             (
                 Identity::nzb(&title),
                 Some(NzbLink { route, url }),
@@ -170,17 +208,29 @@ pub fn parse(
     origin: &'static str,
     now: i64,
 ) -> Result<Vec<Found>, Error> {
-    if let Some(tag) = xml::tags(text, "error").first() {
-        let code = xml::attribute(tag, "code").unwrap_or_default();
-        return Err(Error::Api(format!("indexer error {code}")));
+    let mut tags = Tags::new(text);
+    let mut channel = false;
+    let mut found = Vec::new();
+    let mut items = 0;
+    while let Some(tag) = tags.next() {
+        if tag.name.eq_ignore_ascii_case("error") {
+            let code = xml::attribute(tag.body, "code").unwrap_or_default();
+            return Err(Error::Api(format!("indexer error {code}")));
+        }
+        if tag.name.eq_ignore_ascii_case("channel") {
+            channel = true;
+        } else if tag.name.eq_ignore_ascii_case("item") {
+            let Some(block) = tags.inner(tag) else {
+                break;
+            };
+            items += 1;
+            found.extend(item(block, feed, route, origin, now));
+        }
     }
-    if xml::blocks(text, "channel").is_empty() && xml::blocks(text, "item").is_empty() {
+    if !channel && items == 0 {
         return Err(Error::Malformed("the feed has no channel"));
     }
-    Ok(xml::blocks(text, "item")
-        .into_iter()
-        .filter_map(|block| item(block, feed, route, origin, now))
-        .collect())
+    Ok(found)
 }
 
 async fn fetch<H: Http>(

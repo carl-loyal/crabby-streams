@@ -1,18 +1,27 @@
+use std::borrow::Cow;
+
 const CDATA_START: &str = "<![CDATA[";
 const CDATA_END: &str = "]]>";
 const ATTRIBUTE_TAGS: [&str; 2] = ["torznab:attr", "newznab:attr"];
+const LONGEST_ENTITY: usize = 10;
 
-fn tag_start(text: &str, name: &str, from: usize) -> Option<usize> {
+fn starts_with_ignore_case(text: &[u8], prefix: &[u8]) -> bool {
+    text.len() >= prefix.len() && text[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+fn ends_name(next: Option<&u8>) -> bool {
+    next.is_some_and(|next| matches!(next, b'>' | b'/') || next.is_ascii_whitespace())
+}
+
+fn closing(text: &str, name: &str, from: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let name = name.as_bytes();
     let mut search = from;
     while let Some(found) = text[search..].find('<') {
         let start = search + found;
-        let rest = &text[start + 1..];
-        if rest.len() >= name.len()
-            && rest.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
-            && rest[name.len()..]
-                .chars()
-                .next()
-                .is_some_and(|next| next == '>' || next == '/' || next.is_ascii_whitespace())
+        if let Some(rest) = bytes[start + 1..].strip_prefix(b"/")
+            && starts_with_ignore_case(rest, name)
+            && rest.get(name.len()) == Some(&b'>')
         {
             return Some(start);
         }
@@ -21,59 +30,85 @@ fn tag_start(text: &str, name: &str, from: usize) -> Option<usize> {
     None
 }
 
-fn closing(text: &str, name: &str, from: usize) -> Option<usize> {
-    let lower = text[from..].to_ascii_lowercase();
-    let marker = format!("</{}>", name.to_ascii_lowercase());
-    lower.find(&marker).map(|found| from + found)
+#[derive(Clone, Copy, Debug)]
+pub struct Tag<'a> {
+    pub name: &'a str,
+    pub body: &'a str,
+    end: usize,
+    empty: bool,
 }
 
-pub fn blocks<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
-    let mut found = Vec::new();
-    let mut search = 0;
-    while let Some(start) = tag_start(text, name, search) {
-        let Some(open_end) = text[start..].find('>').map(|end| start + end + 1) else {
-            break;
-        };
-        let Some(end) = closing(text, name, open_end) else {
-            break;
-        };
-        found.push(&text[open_end..end]);
-        search = end;
+pub struct Tags<'a> {
+    text: &'a str,
+    position: usize,
+}
+
+impl<'a> Tags<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Self { text, position: 0 }
     }
-    found
-}
 
-pub fn tags<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
-    let mut found = Vec::new();
-    let mut search = 0;
-    while let Some(start) = tag_start(text, name, search) {
-        let body = start + 1 + name.len();
-        let Some(end) = text[body..].find('>').map(|end| body + end) else {
-            break;
-        };
-        found.push(text[body..end].trim_end_matches('/'));
-        search = end;
+    pub fn inner(&mut self, tag: Tag<'a>) -> Option<&'a str> {
+        if tag.empty {
+            return None;
+        }
+        let end = closing(self.text, tag.name, tag.end)?;
+        self.position = end;
+        Some(&self.text[tag.end..end])
     }
-    found
 }
 
-pub fn element(text: &str, name: &str) -> Option<String> {
-    let start = tag_start(text, name, 0)?;
-    let open_end = start + text[start..].find('>')?;
-    if text[..open_end].ends_with('/') {
+impl<'a> Iterator for Tags<'a> {
+    type Item = Tag<'a>;
+
+    fn next(&mut self) -> Option<Tag<'a>> {
+        loop {
+            let start = self.position + self.text.get(self.position..)?.find('<')?;
+            if let Some(content) = self.text[start..].strip_prefix(CDATA_START) {
+                self.position = content.find(CDATA_END).map_or(self.text.len(), |end| {
+                    start + CDATA_START.len() + end + CDATA_END.len()
+                });
+                continue;
+            }
+            let rest = &self.text[start + 1..];
+            let Some(close) = rest.find('>') else {
+                self.position = self.text.len();
+                return None;
+            };
+            self.position = start + 1 + close + 1;
+            let name_length = rest
+                .bytes()
+                .position(|byte| ends_name(Some(&byte)))
+                .unwrap_or(close);
+            if name_length == 0 || rest.starts_with(['!', '?']) {
+                continue;
+            }
+            let inside = &rest[..close];
+            return Some(Tag {
+                name: &rest[..name_length],
+                body: inside[name_length..].trim_end_matches('/'),
+                end: self.position,
+                empty: inside.ends_with('/'),
+            });
+        }
+    }
+}
+
+pub fn value(text: &str, tag: Tag<'_>) -> Option<String> {
+    if tag.empty {
         return None;
     }
-    let end = closing(text, name, open_end + 1)?;
-    let inner = text[open_end + 1..end].trim();
+    let end = closing(text, tag.name, tag.end)?;
+    let inner = text[tag.end..end].trim();
     let value = match inner.strip_prefix(CDATA_START) {
-        Some(rest) => rest.split(CDATA_END).next().unwrap_or_default().to_owned(),
+        Some(rest) => Cow::Borrowed(rest.split(CDATA_END).next().unwrap_or_default()),
         None => decode(inner),
     };
-    let value = value.trim().to_owned();
-    (!value.is_empty()).then_some(value)
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
-pub fn attribute(tag: &str, name: &str) -> Option<String> {
+pub fn attribute<'a>(tag: &'a str, name: &str) -> Option<Cow<'a, str>> {
     let bytes = tag.as_bytes();
     let mut search = 0;
     while let Some(found) = tag[search..].find(name) {
@@ -96,17 +131,37 @@ pub fn attribute(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-pub fn attributes(item: &str) -> Vec<(String, String)> {
-    ATTRIBUTE_TAGS
-        .iter()
-        .flat_map(|name| tags(item, name))
-        .filter_map(|tag| {
-            Some((
-                attribute(tag, "name")?.to_ascii_lowercase(),
-                attribute(tag, "value")?,
-            ))
-        })
-        .collect()
+type Pairs<'a> = Vec<(Cow<'a, str>, Cow<'a, str>)>;
+
+#[derive(Default)]
+pub struct Attributes<'a> {
+    groups: [Pairs<'a>; ATTRIBUTE_TAGS.len()],
+}
+
+impl<'a> Attributes<'a> {
+    pub fn add(&mut self, tag: Tag<'a>) -> bool {
+        let Some(group) = ATTRIBUTE_TAGS
+            .iter()
+            .position(|name| tag.name.eq_ignore_ascii_case(name))
+        else {
+            return false;
+        };
+        if let (Some(name), Some(value)) =
+            (attribute(tag.body, "name"), attribute(tag.body, "value"))
+        {
+            self.groups[group].push((name, value));
+        }
+        true
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.groups
+            .iter()
+            .rev()
+            .flat_map(|pairs| pairs.iter().rev())
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_ref())
+    }
 }
 
 fn entity(name: &str) -> Option<char> {
@@ -127,16 +182,19 @@ fn entity(name: &str) -> Option<char> {
     }
 }
 
-pub fn decode(text: &str) -> String {
-    const LONGEST_ENTITY: usize = 10;
+pub fn decode(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
     let mut decoded = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('&') {
         decoded.push_str(&rest[..start]);
         let after = &rest[start + 1..];
         let replaced = after
-            .find(';')
-            .filter(|end| *end <= LONGEST_ENTITY)
+            .bytes()
+            .take(LONGEST_ENTITY + 1)
+            .position(|byte| byte == b';')
             .and_then(|end| Some((entity(&after[..end])?, end)));
         match replaced {
             Some((letter, end)) => {
@@ -150,5 +208,5 @@ pub fn decode(text: &str) -> String {
         }
     }
     decoded.push_str(rest);
-    decoded
+    Cow::Owned(decoded)
 }
