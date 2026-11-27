@@ -2,9 +2,16 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard};
 
+struct Entry<V> {
+    value: V,
+    stored: i64,
+    sequence: u64,
+}
+
 struct Inner<K, V> {
-    entries: HashMap<K, (V, i64)>,
-    order: VecDeque<(K, i64)>,
+    entries: HashMap<K, Entry<V>>,
+    order: VecDeque<(K, u64)>,
+    next: u64,
 }
 
 pub struct Cache<K, V> {
@@ -13,12 +20,19 @@ pub struct Cache<K, V> {
     lifetime: i64,
 }
 
+fn current<K: Eq + Hash, V>(entries: &HashMap<K, Entry<V>>, key: &K, sequence: u64) -> bool {
+    entries
+        .get(key)
+        .is_some_and(|entry| entry.sequence == sequence)
+}
+
 impl<K: Clone + Eq + Hash, V: Clone> Cache<K, V> {
     pub fn new(capacity: usize, lifetime: i64) -> Self {
         Self {
             inner: Mutex::new(Inner {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
+                next: 0,
             }),
             capacity,
             lifetime,
@@ -31,33 +45,55 @@ impl<K: Clone + Eq + Hash, V: Clone> Cache<K, V> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn get(&self, key: &K, now: i64) -> Option<V> {
-        let inner = self.inner();
-        let (value, stored) = inner.entries.get(key)?;
-        (now - stored < self.lifetime).then(|| value.clone())
-    }
-
-    pub fn insert(&self, key: K, value: V, now: i64) {
-        let mut inner = self.inner();
-        inner.entries.insert(key.clone(), (value, now));
-        inner.order.push_back((key, now));
-        let Inner { entries, order } = &mut *inner;
-        let current = |entries: &HashMap<K, (V, i64)>, key: &K, stored: i64| {
-            entries
-                .get(key)
-                .is_some_and(|(_, inserted)| *inserted == stored)
-        };
+    fn compact(&self, inner: &mut Inner<K, V>) {
+        let Inner { entries, order, .. } = inner;
         while entries.len() > self.capacity {
-            let Some((oldest, stored)) = order.pop_front() else {
+            let Some((oldest, sequence)) = order.pop_front() else {
                 break;
             };
-            if current(entries, &oldest, stored) {
+            if current(entries, &oldest, sequence) {
                 entries.remove(&oldest);
             }
         }
         if order.len() > self.capacity.saturating_mul(2) {
-            order.retain(|(key, stored)| current(entries, key, *stored));
+            order.retain(|(key, sequence)| current(entries, key, *sequence));
         }
+    }
+
+    pub fn get(&self, key: &K, now: i64) -> Option<V> {
+        let mut inner = self.inner();
+        let Inner {
+            entries,
+            order,
+            next,
+        } = &mut *inner;
+        let entry = entries.get_mut(key)?;
+        if now - entry.stored >= self.lifetime {
+            entries.remove(key);
+            return None;
+        }
+        *next += 1;
+        entry.sequence = *next;
+        let value = entry.value.clone();
+        order.push_back((key.clone(), *next));
+        self.compact(&mut inner);
+        Some(value)
+    }
+
+    pub fn insert(&self, key: K, value: V, now: i64) {
+        let mut inner = self.inner();
+        inner.next += 1;
+        let sequence = inner.next;
+        inner.entries.insert(
+            key.clone(),
+            Entry {
+                value,
+                stored: now,
+                sequence,
+            },
+        );
+        inner.order.push_back((key, sequence));
+        self.compact(&mut inner);
     }
 
     #[cfg(test)]

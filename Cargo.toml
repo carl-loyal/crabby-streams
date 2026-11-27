@@ -23,6 +23,7 @@ crabby-meta = { path = "crates/meta" }
 crabby-parse = { path = "crates/parse" }
 crabby-regex = { path = "crates/regex" }
 crabby-store = { path = "crates/store" }
+futures-core = "0.3.34"
 httpdate = "1.0.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"

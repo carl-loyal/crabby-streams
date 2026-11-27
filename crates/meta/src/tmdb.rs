@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use crate::model::{
 
 const SECOND: Duration = Duration::from_secs(1);
 const MAX_MAPPING_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CAST: usize = 30;
 const MAX_KNOWN_FOR: usize = 40;
 const PLACEHOLDER_PREFIXES: [&str; 2] = ["Episode ", "Folge "];
@@ -86,7 +88,13 @@ impl Source for Live {
             return Ok(None);
         }
         let response = response.success().map_err(transport)?;
-        response.json().await.map(Some).map_err(transport)
+        let body = response
+            .bytes_limited(MAX_RESPONSE_BYTES)
+            .await
+            .map_err(transport)?;
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|_| Error::Malformed("the response is not JSON"))
     }
 
     async fn mapping(&self) -> Result<Bytes, Error> {
@@ -99,17 +107,10 @@ impl Source for Live {
             .map_err(transport)?
             .success()
             .map_err(transport)?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_MAPPING_BYTES)
-        {
-            return Err(Error::Malformed("the mapping is too large"));
-        }
-        let bytes = response.bytes().await.map_err(transport)?;
-        if bytes.len() as u64 > MAX_MAPPING_BYTES {
-            return Err(Error::Malformed("the mapping is too large"));
-        }
-        Ok(bytes)
+        response
+            .bytes_limited(MAX_MAPPING_BYTES)
+            .await
+            .map_err(transport)
     }
 }
 
@@ -184,7 +185,7 @@ fn placeholder(text: &str) -> bool {
 
 fn localized(primary: String, fallback: Option<String>) -> String {
     match fallback {
-        Some(fallback) if placeholder(&primary) && !fallback.is_empty() => fallback,
+        Some(fallback) if placeholder(&primary) && !placeholder(&fallback) => fallback,
         _ => primary,
     }
 }
@@ -213,6 +214,13 @@ fn genre_ids(value: &Value) -> Vec<u32> {
     let listed = items(value, "genre_ids").filter_map(|id| u32::try_from(id.as_u64()?).ok());
     let named = items(value, "genres").filter_map(|genre| number(genre, "id"));
     listed.chain(named).collect()
+}
+
+pub fn title(value: &Value, kind: Kind) -> String {
+    match kind {
+        Kind::Movie => text(value, "title"),
+        Kind::Show => text(value, "name"),
+    }
 }
 
 pub fn summary(value: &Value, hint: Option<Kind>, fallback: Option<&Value>) -> Option<Summary> {
@@ -372,7 +380,8 @@ pub fn details(
         .chain(items(value, "production_companies"))
         .filter_map(|company| optional(company, "name"))
         .collect();
-    studios.dedup();
+    let mut seen_studios = HashSet::new();
+    studios.retain(|studio| seen_studios.insert(studio.clone()));
     let related = |name: &str| -> Vec<Summary> {
         nested(value, name, "results")
             .filter_map(|item| summary(item, Some(kind), None))
@@ -467,12 +476,8 @@ pub fn person(value: &Value, fallback: Option<&Value>) -> Option<Person> {
         .filter_map(|credit| summary(credit, None, None))
         .collect();
     known_for.sort_by(|left, right| right.popularity.total_cmp(&left.popularity));
-    let mut seen = Vec::new();
-    known_for.retain(|item| {
-        let fresh = !seen.contains(&item.key);
-        seen.push(item.key);
-        fresh
-    });
+    let mut seen = HashSet::new();
+    known_for.retain(|item| seen.insert(item.key));
     known_for.truncate(MAX_KNOWN_FOR);
     Some(Person {
         id: number(value, "id")?,

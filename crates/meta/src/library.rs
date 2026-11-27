@@ -154,22 +154,30 @@ fn matches(summary: &Summary, query: &Query, search: Option<&str>) -> bool {
             .is_some_and(|year| query.years.contains(&year))
 }
 
-pub fn run(items: Vec<Summary>, query: &Query) -> Page {
+pub fn run(items: Vec<&Summary>, query: &Query) -> Page {
     let search = query
         .search
         .as_deref()
         .map(str::trim)
         .filter(|search| !search.is_empty())
         .map(str::to_lowercase);
-    let mut found: Vec<(usize, Summary)> = items
+    let mut found: Vec<(usize, &Summary)> = items
         .into_iter()
         .filter(|summary| matches(summary, query, search.as_deref()))
         .enumerate()
         .collect();
-    let compare = |left: &(usize, Summary), right: &(usize, Summary)| -> Ordering {
+    let names: Vec<String> = if query.sort == Sort::Name {
+        found
+            .iter()
+            .map(|(_, summary)| sort_name(&summary.title))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let compare = |left: &(usize, &Summary), right: &(usize, &Summary)| -> Ordering {
         let ordering = match query.sort {
             Sort::Listed => left.0.cmp(&right.0),
-            Sort::Name => sort_name(&left.1.title).cmp(&sort_name(&right.1.title)),
+            Sort::Name => names[left.0].cmp(&names[right.0]),
             Sort::Date => left.1.date.cmp(&right.1.date),
             Sort::Rating => left
                 .1
@@ -192,7 +200,7 @@ pub fn run(items: Vec<Summary>, query: &Query) -> Page {
         .into_iter()
         .skip(query.start)
         .take(query.limit.unwrap_or(usize::MAX))
-        .map(|(_, summary)| summary)
+        .map(|(_, summary)| summary.clone())
         .collect();
     Page { items, total }
 }

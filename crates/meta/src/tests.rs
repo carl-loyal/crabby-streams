@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crabby_config::Language;
@@ -21,6 +22,7 @@ struct Mock {
     handler: Handler,
     mapping: Vec<u8>,
     requests: Mutex<Vec<String>>,
+    broken: Vec<&'static str>,
 }
 
 impl Mock {
@@ -31,6 +33,19 @@ impl Mock {
             handler: Box::new(handler),
             mapping: Vec::new(),
             requests: Mutex::new(Vec::new()),
+            broken: Vec::new(),
+        })
+    }
+
+    fn with_broken(
+        handler: impl Fn(&str, &HashMap<String, String>) -> Option<Value> + Send + Sync + 'static,
+        broken: Vec<&'static str>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            handler: Box::new(handler),
+            mapping: Vec::new(),
+            requests: Mutex::new(Vec::new()),
+            broken,
         })
     }
 
@@ -57,6 +72,9 @@ impl Source for Mock {
             .lock()
             .expect("the requests")
             .push(format!("{path} {language}"));
+        if self.broken.contains(&path) {
+            return Err(Error::Transport("the test source is broken".to_owned()));
+        }
         Ok((self.handler)(path, &query))
     }
 
@@ -184,12 +202,41 @@ fn the_mapping_gives_ids_and_episodes() {
     assert!(Mapping::parse(b"{}").is_err());
 }
 
+const UNCLEAR_MAPPING: &str = r#"[
+  {"type": "TV", "anidb_id": 20, "themoviedb_id": {"tv": 400}, "season": {"tvdb": 2}},
+  {"type": "TV", "anidb_id": 21, "themoviedb_id": {"tv": 400}, "season": {"tmdb": 1}},
+  {"type": "MOVIE", "anidb_id": 22, "themoviedb_id": {"tv": 410}},
+  {"type": "TV", "anidb_id": 23, "themoviedb_id": {"tv": 420}, "season": {"tmdb": 1}},
+  {"type": "TV", "anidb_id": 24, "themoviedb_id": {"tv": 420}, "season": {"tmdb": 1}},
+  {"type": "OVA", "anidb_id": 25, "themoviedb_id": {"tv": 430},
+   "season": {"tmdb": 0}, "episode_offset": {"tvdb": 4}},
+  {"type": "TV", "anidb_id": 26, "themoviedb_id": {"tv": 430}}
+]"#;
+
+#[test]
+fn unclear_mapping_entries_give_no_episode() {
+    let mapping = Mapping::parse(UNCLEAR_MAPPING.as_bytes()).expect("a mapping");
+    assert_eq!(
+        mapping.episode(400, 1, 3).map(|found| found.ids.anidb),
+        Some(Some(21))
+    );
+    assert!(mapping.episode(400, 2, 3).is_none());
+    assert!(mapping.episode(410, 1, 1).is_none());
+    assert!(mapping.episode(420, 1, 1).is_none());
+    assert!(mapping.episode(430, 0, 1).is_none());
+    let absolute = mapping.episode(430, 3, 9).expect("an episode");
+    assert_eq!(absolute.ids.anidb, Some(26));
+    assert_eq!(absolute.numbering, Numbering::Absolute);
+    assert_eq!(mapping.show(430).and_then(|ids| ids.anidb), Some(26));
+}
+
 #[tokio::test]
 async fn a_mapping_refresh_replaces_the_mapping() {
     let mock = Arc::new(Mock {
         handler: Box::new(|_, _| None),
         mapping: MAPPING.as_bytes().to_vec(),
         requests: Mutex::new(Vec::new()),
+        broken: Vec::new(),
     });
     let meta = Meta::new(Arc::clone(&mock));
     assert_eq!(meta.refresh_mapping().await, Ok(4));
@@ -202,6 +249,7 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         handler: Box::new(|_, _| None),
         mapping: b"[]".to_vec(),
         requests: Mutex::new(Vec::new()),
+        broken: Vec::new(),
     }));
     assert!(empty.refresh_mapping().await.is_err());
 }
@@ -288,12 +336,9 @@ async fn german_details_fall_back_to_english() {
     assert!(!details.summary.anime);
     let roles: Vec<Role> = details.credits.iter().map(|credit| credit.role).collect();
     assert_eq!(roles, vec![Role::Actor, Role::Director]);
-    let anime: Vec<(u32, bool)> = details
-        .recommendations
-        .iter()
-        .map(|item| (item.id(), item.anime))
-        .collect();
-    assert_eq!(anime, vec![(604, false), (700, false), (701, true)]);
+    let recommended: Vec<u32> = details.recommendations.iter().map(Summary::id).collect();
+    assert_eq!(recommended, vec![604, 700, 701]);
+    assert_eq!(mock.count("movie/700/keywords"), 0);
     let similar = meta
         .similar(ItemKey::Movie(603), Language::De, false, NOW)
         .await
@@ -481,6 +526,126 @@ async fn a_failed_refresh_keeps_the_libraries() {
 }
 
 #[tokio::test]
+async fn a_failed_group_keeps_its_previous_library() {
+    let failing = Arc::new(AtomicBool::new(false));
+    let switch = Arc::clone(&failing);
+    let meta = Meta::new(Mock::new(move |path, query| {
+        if path == "tv/popular" && switch.load(Ordering::SeqCst) {
+            return None;
+        }
+        lists(path, query)
+    }));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    assert_eq!(meta.libraries().shows.items.len(), 1);
+    failing.store(true, Ordering::SeqCst);
+    let counts = meta
+        .refresh_libraries(NOW + 1)
+        .await
+        .expect("the libraries");
+    assert!(counts.failed_pages > 0);
+    assert_eq!(counts.shows, 1);
+    let libraries = meta.libraries();
+    assert_eq!(libraries.shows.refreshed, Some(NOW));
+    assert_eq!(libraries.movies.refreshed, Some(NOW + 1));
+    assert!(meta.indexed(ItemKey::Show(500)).is_some());
+}
+
+#[tokio::test]
+async fn a_list_that_adds_nothing_stops_early() {
+    let anime_path = "discover/tv?with_keywords=210024&sort_by=popularity.desc";
+    let mock = Mock::new(move |path, query| {
+        if path != anime_path {
+            return lists(path, query);
+        }
+        let page = page(query);
+        let items: Vec<Value> = (0..PAGE_SIZE)
+            .map(|offset| {
+                listed(
+                    40_000 + page * PAGE_SIZE + offset,
+                    Kind::Show,
+                    &[18],
+                    "en",
+                    false,
+                )
+            })
+            .collect();
+        Some(json!({"page": page, "results": items, "total_pages": POPULAR_PAGES}))
+    });
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    assert_eq!(mock.count(&format!("{anime_path} en")), MAX_IDLE_PAGES);
+}
+
+#[tokio::test]
+async fn keyword_errors_hide_titles_for_a_short_time() {
+    let mock = Mock::with_broken(
+        |path, _| match path {
+            "search/multi" => Some(json!({"results": [
+                {"media_type": "movie", "id": 1, "title": "Unknown", "genre_ids": [16], "original_language": "en"},
+                {"media_type": "movie", "id": 2, "title": "Cartoon", "genre_ids": [16], "original_language": "en"}
+            ]})),
+            _ => None,
+        },
+        vec!["movie/1/keywords"],
+    );
+    let meta = Meta::new(Arc::clone(&mock));
+    let titles = |hits: Vec<SearchHit>| -> Vec<u32> {
+        hits.iter()
+            .filter_map(|hit| match hit {
+                SearchHit::Title(summary) => Some(summary.id()),
+                SearchHit::Person { .. } => None,
+            })
+            .collect()
+    };
+    let first = meta
+        .search("x", Language::En, false, NOW)
+        .await
+        .expect("hits");
+    assert_eq!(titles(first), vec![2]);
+    let again = meta
+        .search("x", Language::En, false, NOW + 60)
+        .await
+        .expect("hits");
+    assert_eq!(titles(again), vec![2]);
+    assert_eq!(mock.count("movie/1/keywords"), 1);
+    assert_eq!(mock.count("movie/2/keywords"), 1);
+    meta.search("x", Language::En, false, NOW + ERROR_LIFETIME_SECONDS)
+        .await
+        .expect("hits");
+    assert_eq!(mock.count("movie/1/keywords"), 2);
+    let visible = meta
+        .search("x", Language::En, true, NOW)
+        .await
+        .expect("hits");
+    assert_eq!(titles(visible), vec![1, 2]);
+}
+
+#[tokio::test]
+async fn german_titles_in_another_script_use_english() {
+    let meta = Meta::new(Mock::new(|path, query| {
+        (path == "movie/129").then(|| {
+            let title = if german(query) {
+                "Sen to Chihiro"
+            } else {
+                "Spirited Away"
+            };
+            json!({
+                "id": 129,
+                "title": title,
+                "original_title": "Sen to Chihiro",
+                "original_language": "ja",
+                "genres": [{"id": 16, "name": "Animation"}]
+            })
+        })
+    }));
+    let details = meta
+        .details(ItemKey::Movie(129), Language::De, NOW)
+        .await
+        .expect("the details");
+    assert_eq!(details.summary.title, "Spirited Away");
+}
+
+#[tokio::test]
 async fn a_user_library_adds_favourites_and_played_items() {
     let meta = Meta::new(Mock::new(|path, query| match path {
         "movie/popular" => lists(path, query),
@@ -528,7 +693,7 @@ fn item(id: u32, title: &str, date: &str, genres: &[u32], rating: f32) -> Summar
 
 #[test]
 fn queries_filter_sort_and_page() {
-    let items = vec![
+    let items = [
         item(1, "The Zebra", "2001-01-01", &[18], 5.0),
         item(2, "Apple", "1999-01-01", &[28], 9.0),
         item(3, "Der Mango", "2010-01-01", &[18, 28], 7.0),
@@ -536,7 +701,7 @@ fn queries_filter_sort_and_page() {
     ];
     let ids = |page: &Page| -> Vec<u32> { page.items.iter().map(Summary::id).collect() };
     let names = library::run(
-        items.clone(),
+        items.iter().collect(),
         &Query {
             sort: Sort::Name,
             ..Query::default()
@@ -544,7 +709,7 @@ fn queries_filter_sort_and_page() {
     );
     assert_eq!(ids(&names), vec![2, 4, 3, 1]);
     let rated = library::run(
-        items.clone(),
+        items.iter().collect(),
         &Query {
             sort: Sort::Rating,
             descending: true,
@@ -556,7 +721,7 @@ fn queries_filter_sort_and_page() {
     assert_eq!(rated.total, 4);
     assert_eq!(ids(&rated), vec![3, 4]);
     let filtered = library::run(
-        items.clone(),
+        items.iter().collect(),
         &Query {
             genres: vec![28],
             years: vec![2010],
@@ -565,7 +730,7 @@ fn queries_filter_sort_and_page() {
     );
     assert_eq!(ids(&filtered), vec![3]);
     let searched = library::run(
-        items.clone(),
+        items.iter().collect(),
         &Query {
             search: Some(" ZEB ".into()),
             ..Query::default()
@@ -573,14 +738,14 @@ fn queries_filter_sort_and_page() {
     );
     assert_eq!(ids(&searched), vec![1]);
     let first = library::run(
-        items.clone(),
+        items.iter().collect(),
         &Query {
             sort: Sort::Random(7),
             ..Query::default()
         },
     );
     let second = library::run(
-        items,
+        items.iter().collect(),
         &Query {
             sort: Sort::Random(7),
             ..Query::default()
@@ -687,6 +852,16 @@ async fn next_up_gives_the_next_aired_episode() {
         )
         .await;
     assert_eq!((skipped[0].season, skipped[0].number), (1, 3));
+    let rewatched = meta
+        .next_up(
+            &[played(1, 3, 50), played(1, 1, 100)],
+            Language::En,
+            true,
+            10,
+            NOW,
+        )
+        .await;
+    assert_eq!((rewatched[0].season, rewatched[0].number), (2, 1));
     let future = meta
         .next_up(
             &[played(1, 3, 100), played(2, 1, 200)],
@@ -724,11 +899,21 @@ fn the_cache_is_bounded_and_expires() {
     assert_eq!(cache.get(&1, 5), Some(11));
     assert_eq!(cache.get(&2, 5), None);
     assert_eq!(cache.get(&3, 5), Some(3));
-    assert_eq!(cache.get(&3, 12), None);
     for round in 0..100 {
         cache.insert(1, round, 3);
     }
     assert_eq!(cache.get(&3, 5), Some(3));
+    assert_eq!(cache.get(&3, 12), None);
+    assert_eq!(cache.len(), 1);
+
+    let recent: Cache<u32, u32> = Cache::new(2, 100);
+    recent.insert(1, 1, 0);
+    recent.insert(2, 2, 0);
+    assert_eq!(recent.get(&1, 1), Some(1));
+    recent.insert(3, 3, 2);
+    assert_eq!(recent.get(&2, 3), None);
+    assert_eq!(recent.get(&1, 3), Some(1));
+    assert_eq!(recent.get(&3, 3), Some(3));
 }
 
 #[test]

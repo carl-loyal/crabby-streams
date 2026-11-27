@@ -50,10 +50,16 @@ pub struct AnimeEpisode<'a> {
     pub numbering: Numbering,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SeasonKey {
+    Absent,
+    Tmdb(u16),
+}
+
 #[derive(Debug)]
 struct SeasonEntry {
-    season: Option<u16>,
-    offset: u16,
+    season: SeasonKey,
+    offset: Option<u16>,
     series: bool,
     ids: AnimeIds,
 }
@@ -107,9 +113,22 @@ struct Entry {
 }
 
 const SERIES_TYPES: [&str; 2] = ["TV", "ONA"];
+const SPECIALS: u16 = 0;
 
-fn tmdb_season(field: Option<Field<SeasonNumbers>>) -> Option<u16> {
-    Field::known(Field::known(field)?.tmdb)
+fn season_key(field: Option<Field<SeasonNumbers>>) -> Option<SeasonKey> {
+    match field {
+        None => Some(SeasonKey::Absent),
+        Some(Field::Known(numbers)) => Field::known(numbers.tmdb).map(SeasonKey::Tmdb),
+        Some(Field::Unknown(_)) => None,
+    }
+}
+
+fn episode_offset(field: Option<Field<SeasonNumbers>>) -> Option<u16> {
+    match field {
+        None => Some(0),
+        Some(Field::Known(numbers)) => Field::known(numbers.tmdb),
+        Some(Field::Unknown(_)) => None,
+    }
 }
 
 impl Mapping {
@@ -134,9 +153,12 @@ impl Mapping {
                 imdb: Field::known(entry.imdb_id).and_then(|ids| ids.into_iter().next()),
             };
             if let Some(show) = Field::known(tmdb.tv) {
+                let Some(season) = season_key(entry.season) else {
+                    continue;
+                };
                 mapping.shows.entry(show).or_default().push(SeasonEntry {
-                    season: tmdb_season(entry.season),
-                    offset: tmdb_season(entry.episode_offset).unwrap_or(0),
+                    season,
+                    offset: episode_offset(entry.episode_offset),
                     series,
                     ids,
                 });
@@ -166,31 +188,55 @@ impl Mapping {
 
     pub fn show(&self, id: u32) -> Option<&AnimeIds> {
         let entries = self.shows.get(&id)?;
+        let first_season = SeasonKey::Tmdb(1);
         entries
             .iter()
-            .find(|entry| entry.series && entry.season == Some(1) && entry.offset == 0)
-            .or_else(|| entries.iter().find(|entry| entry.season.is_none()))
-            .or_else(|| entries.iter().find(|entry| entry.season != Some(0)))
-            .or_else(|| entries.first())
+            .find(|entry| entry.series && entry.season == first_season && entry.offset == Some(0))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|entry| entry.series && entry.season == SeasonKey::Absent)
+            })
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|entry| entry.season != SeasonKey::Tmdb(SPECIALS))
+            })
             .map(|entry| &entry.ids)
     }
 
     pub fn episode(&self, show: u32, season: u16, episode: u16) -> Option<AnimeEpisode<'_>> {
         let entries = self.shows.get(&show)?;
-        let exact = entries
+        let offset = |entry: &SeasonEntry| match entry.offset {
+            Some(offset) => Some(offset),
+            None if season == SPECIALS => None,
+            None => Some(0),
+        };
+        let mut matches: Vec<(u16, &SeasonEntry)> = entries
             .iter()
-            .filter(|entry| entry.season == Some(season) && entry.offset < episode)
-            .max_by_key(|entry| (entry.offset, entry.series));
-        if let Some(entry) = exact {
+            .filter(|entry| entry.season == SeasonKey::Tmdb(season))
+            .filter_map(|entry| Some((offset(entry)?, entry)))
+            .filter(|(offset, _)| *offset < episode)
+            .collect();
+        matches.sort_by_key(|(offset, entry)| (*offset, entry.series));
+        if let Some(&(best, entry)) = matches.last() {
+            let tied = matches.len() > 1
+                && matches[matches.len() - 2].0 == best
+                && matches[matches.len() - 2].1.series == entry.series;
+            if tied {
+                return None;
+            }
             return Some(AnimeEpisode {
                 ids: &entry.ids,
-                numbering: Numbering::Relative(episode - entry.offset),
+                numbering: Numbering::Relative(episode - best),
             });
+        }
+        if season == SPECIALS {
+            return None;
         }
         entries
             .iter()
-            .find(|entry| entry.season.is_none())
-            .filter(|_| season > 0)
+            .find(|entry| entry.series && entry.season == SeasonKey::Absent)
             .map(|entry| AnimeEpisode {
                 ids: &entry.ids,
                 numbering: Numbering::Absolute,

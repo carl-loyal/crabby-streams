@@ -26,6 +26,7 @@ const USAGE_ERROR: u8 = 2;
 const STATE_VARIABLE: &str = "STATE_DIRECTORY";
 const DATABASE_FILE: &str = "state.sqlite";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
+const METADATA_RETRY: Duration = Duration::from_secs(600);
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
 
@@ -167,26 +168,39 @@ async fn refresh_loop<T: Transport>(auth: Arc<Auth<T>>, stop: watch::Receiver<bo
     }
 }
 
-async fn refresh_mapping<S: Source>(meta: &Meta<S>) {
+async fn refresh_mapping<S: Source>(meta: &Meta<S>) -> bool {
     match meta.refresh_mapping().await {
-        Ok(count) => eprintln!("{NAME}: the anime mapping has {count} entries"),
-        Err(error) => eprintln!("{NAME}: the anime mapping refresh failed: {error}"),
+        Ok(count) => {
+            eprintln!("{NAME}: the anime mapping has {count} entries");
+            true
+        }
+        Err(error) => {
+            eprintln!("{NAME}: the anime mapping refresh failed: {error}");
+            false
+        }
     }
 }
 
-async fn refresh_libraries<S: Source>(meta: &Meta<S>, store: &Store) {
+async fn refresh_libraries<S: Source>(meta: &Meta<S>, store: &Store) -> bool {
     let now = web::now();
-    match meta.refresh_libraries(now).await {
-        Ok(counts) => eprintln!(
-            "{NAME}: the libraries have {} movies, {} shows and {} anime titles \
-             ({} pages failed)",
-            counts.movies, counts.shows, counts.anime, counts.failed_pages
-        ),
-        Err(error) => eprintln!("{NAME}: the library refresh failed: {error}"),
-    }
+    let complete = match meta.refresh_libraries(now).await {
+        Ok(counts) => {
+            eprintln!(
+                "{NAME}: the libraries have {} movies, {} shows and {} anime titles \
+                 ({} pages failed)",
+                counts.movies, counts.shows, counts.anime, counts.failed_pages
+            );
+            counts.failed_pages == 0
+        }
+        Err(error) => {
+            eprintln!("{NAME}: the library refresh failed: {error}");
+            false
+        }
+    };
     if let Err(error) = store.prune_failures(now).await {
         eprintln!("{NAME}: the failure marks cannot be pruned: {error}");
     }
+    complete
 }
 
 async fn metadata_loop<S: Source>(meta: Arc<Meta<S>>, store: Arc<Store>) {
@@ -195,11 +209,21 @@ async fn metadata_loop<S: Source>(meta: Arc<Meta<S>>, store: Arc<Store>) {
     let mut libraries = tokio::time::interval(library::REFRESH);
     libraries.set_missed_tick_behavior(MissedTickBehavior::Delay);
     mapping.tick().await;
-    refresh_mapping(&meta).await;
+    if !refresh_mapping(&meta).await {
+        mapping.reset_after(METADATA_RETRY);
+    }
     loop {
         tokio::select! {
-            _ = libraries.tick() => refresh_libraries(&meta, &store).await,
-            _ = mapping.tick() => refresh_mapping(&meta).await,
+            _ = libraries.tick() => {
+                if !refresh_libraries(&meta, &store).await {
+                    libraries.reset_after(METADATA_RETRY);
+                }
+            }
+            _ = mapping.tick() => {
+                if !refresh_mapping(&meta).await {
+                    mapping.reset_after(METADATA_RETRY);
+                }
+            }
         }
     }
 }

@@ -4,6 +4,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use crabby_config::credentials::{IndexerKey, Secret};
 use crabby_config::{oidc, timeouts, tmdb, torbox};
+use futures_core::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
@@ -44,6 +45,7 @@ pub enum Error {
     Transport(wreq::Error),
     Status(StatusCode),
     RateLimited(Duration),
+    TooLarge(u64),
 }
 
 impl From<wreq::Error> for Error {
@@ -73,6 +75,9 @@ impl fmt::Display for Error {
             Self::Encode(reason) => write!(formatter, "cannot encode the request body: {reason}"),
             Self::Build(reason) => write!(formatter, "cannot make the HTTP client: {reason}"),
             Self::Transport(error) => write!(formatter, "the request failed: {error}"),
+            Self::TooLarge(limit) => {
+                write!(formatter, "the response is larger than {limit} bytes")
+            }
             Self::Status(status) => write!(formatter, "the server answered with {status}"),
             Self::RateLimited(wait) => write!(
                 formatter,
@@ -347,6 +352,24 @@ impl Response {
 
     pub async fn json<T: DeserializeOwned>(self) -> Result<T, Error> {
         Ok(self.0.json().await?)
+    }
+
+    pub async fn bytes_limited(self, limit: u64) -> Result<Bytes, Error> {
+        if self.content_length().is_some_and(|length| length > limit) {
+            return Err(Error::TooLarge(limit));
+        }
+        let mut stream = std::pin::pin!(self.0.bytes_stream());
+        let mut body = Vec::new();
+        while let Some(chunk) =
+            std::future::poll_fn(|context| stream.as_mut().poll_next(context)).await
+        {
+            let chunk = chunk?;
+            if (body.len() + chunk.len()) as u64 > limit {
+                return Err(Error::TooLarge(limit));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Bytes::from(body))
     }
 }
 

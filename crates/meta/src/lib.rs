@@ -1,5 +1,6 @@
 mod anime;
 mod cache;
+mod join;
 mod key;
 mod library;
 mod model;
@@ -28,13 +29,17 @@ pub use tmdb::{Live, Source};
 use cache::Cache;
 use tmdb::{image_languages, language_code};
 
-const DETAILS_CAPACITY: usize = 4096;
+const DETAILS_CAPACITY: usize = 2048;
 const SEASONS_CAPACITY: usize = 2048;
 const PEOPLE_CAPACITY: usize = 1024;
 const GENRES_CAPACITY: usize = 16;
 const FLAGS_CAPACITY: usize = 65_536;
+const ERRORS_CAPACITY: usize = 4096;
+const ERROR_LIFETIME_SECONDS: i64 = 300;
 const TMDB_PAGE_LIMIT: u32 = 500;
-const MAX_NEXT_UP_STEPS: usize = 64;
+const PAGE_ATTEMPTS: usize = 2;
+const MAX_IDLE_PAGES: usize = 3;
+const MAX_NEXT_UP_SEASONS: usize = 4;
 const MOVIE_APPENDS: &str =
     "credits,keywords,external_ids,recommendations,similar,release_dates,videos,images";
 const SHOW_APPENDS: &str =
@@ -83,12 +88,30 @@ pub struct Meta<S> {
     source: S,
     mapping: RwLock<Arc<Mapping>>,
     libraries: RwLock<Arc<Libraries>>,
-    index: RwLock<Arc<HashMap<ItemKey, Arc<Localized>>>>,
+    index: RwLock<Arc<Index>>,
     details: Cache<(ItemKey, Language), Arc<Details>>,
     seasons: Cache<(u32, u16, Language), Arc<Season>>,
     people: Cache<(u32, Language), Arc<Person>>,
     genres: Cache<(Kind, Language), Arc<[Genre]>>,
     anime_flags: Cache<ItemKey, bool>,
+    anime_errors: Cache<ItemKey, ()>,
+}
+
+type Index = HashMap<ItemKey, Arc<Localized>>;
+
+struct Progress {
+    last_played: i64,
+    latest: (u16, u16),
+}
+
+fn readable_title(summary: &mut Summary, english: &str, language: Language) {
+    if summary.title == summary.original_title
+        && summary.original_language != language.code()
+        && !english.is_empty()
+        && english != summary.title
+    {
+        english.clone_into(&mut summary.title);
+    }
 }
 
 fn read<T>(lock: &RwLock<Arc<T>>) -> Arc<T> {
@@ -122,6 +145,7 @@ impl<S: Source> Meta<S> {
             people: Cache::new(PEOPLE_CAPACITY, lifetime),
             genres: Cache::new(GENRES_CAPACITY, lifetime),
             anime_flags: Cache::new(FLAGS_CAPACITY, lifetime),
+            anime_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
         }
     }
 
@@ -161,33 +185,58 @@ impl<S: Source> Meta<S> {
         Ok((primary?, fallback.ok().flatten()))
     }
 
-    async fn is_anime(&self, item: &Summary, now: i64) -> bool {
+    async fn is_anime(&self, item: &Summary, now: i64) -> Result<bool, Error> {
         match verdict(&item.genres, &item.original_language, None) {
-            Verdict::Anime => true,
-            Verdict::NotAnime => false,
+            Verdict::Anime => Ok(true),
+            Verdict::NotAnime => Ok(false),
             Verdict::NeedKeywords => {
                 if let Some(flag) = self.anime_flags.get(&item.key, now) {
-                    return flag;
+                    return Ok(flag);
+                }
+                if self.anime_errors.get(&item.key, now).is_some() {
+                    return Err(Error::Transport("the keywords failed recently".to_owned()));
                 }
                 let path = format!("{}/{}/keywords", item.kind().path(), item.id());
-                match self.get(&path, &[]).await {
-                    Ok(value) => {
-                        let keywords = tmdb::keywords(&value);
-                        let flag = verdict(&item.genres, &item.original_language, Some(&keywords))
-                            == Verdict::Anime;
-                        self.anime_flags.insert(item.key, flag, now);
-                        flag
+                let keywords = match self.source.tmdb(&path, &[]).await {
+                    Ok(Some(value)) => tmdb::keywords(&value),
+                    Ok(None) => Vec::new(),
+                    Err(error) => {
+                        self.anime_errors.insert(item.key, (), now);
+                        return Err(error);
                     }
-                    Err(_) => true,
-                }
+                };
+                let flag = verdict(&item.genres, &item.original_language, Some(&keywords))
+                    == Verdict::Anime;
+                self.anime_flags.insert(item.key, flag, now);
+                Ok(flag)
             }
         }
     }
 
-    async fn classify(&self, items: &mut [Summary], now: i64) {
-        for item in items {
-            item.anime = self.is_anime(item, now).await;
+    async fn classify(
+        &self,
+        items: &mut [Summary],
+        now: i64,
+        when_unknown: impl Fn(&Summary) -> bool,
+    ) {
+        let flags = join::all(items.iter().map(|item| self.is_anime(item, now)).collect()).await;
+        for (item, flag) in items.iter_mut().zip(flags) {
+            item.anime = flag.unwrap_or_else(|_| when_unknown(item));
         }
+    }
+
+    pub async fn visible(
+        &self,
+        mut items: Vec<Summary>,
+        anime_visible: bool,
+        now: i64,
+    ) -> Vec<Summary> {
+        if anime_visible {
+            return items;
+        }
+        self.classify(&mut items, now, |_| true).await;
+        items.retain(|item| !item.anime);
+        items
     }
 
     pub async fn details(
@@ -208,14 +257,15 @@ impl<S: Source> Meta<S> {
         let (value, fallback) = self.localized(&path, appends, language).await?;
         let mut details = tmdb::details(&value, kind, fallback.as_ref(), language)
             .ok_or(Error::Malformed("the details have no ID"))?;
+        if let Some(fallback) = &fallback {
+            readable_title(&mut details.summary, &tmdb::title(fallback, kind), language);
+        }
         let mapping = self.mapping();
         details.anime_ids = match kind {
             Kind::Movie => mapping.movie(id).cloned(),
             Kind::Show => mapping.show(id).cloned(),
         };
         self.anime_flags.insert(key, details.summary.anime, now);
-        self.classify(&mut details.recommendations, now).await;
-        self.classify(&mut details.similar, now).await;
         let details = Arc::new(details);
         self.details
             .insert((key, language), Arc::clone(&details), now);
@@ -271,9 +321,8 @@ impl<S: Source> Meta<S> {
         }
         let path = format!("person/{id}");
         let (value, fallback) = self.localized(&path, PERSON_APPENDS, language).await?;
-        let mut person = tmdb::person(&value, fallback.as_ref())
+        let person = tmdb::person(&value, fallback.as_ref())
             .ok_or(Error::Malformed("the person has no ID"))?;
-        self.classify(&mut person.known_for, now).await;
         let person = Arc::new(person);
         self.people.insert((id, language), Arc::clone(&person), now);
         Ok(person)
@@ -373,13 +422,28 @@ impl<S: Source> Meta<S> {
                 }
                 continue;
             }
-            let Some(mut summary) = tmdb::summary(item, None, None) else {
-                continue;
-            };
-            summary.anime = self.is_anime(&summary, now).await;
-            if anime_visible || !summary.anime {
+            if let Some(summary) = tmdb::summary(item, None, None) {
                 hits.push(SearchHit::Title(summary));
             }
+        }
+        if !anime_visible {
+            let titles: Vec<Summary> = hits
+                .iter()
+                .filter_map(|hit| match hit {
+                    SearchHit::Title(summary) => Some(summary.clone()),
+                    SearchHit::Person { .. } => None,
+                })
+                .collect();
+            let shown: HashSet<ItemKey> = self
+                .visible(titles, false, now)
+                .await
+                .iter()
+                .map(|summary| summary.key)
+                .collect();
+            hits.retain(|hit| match hit {
+                SearchHit::Title(summary) => shown.contains(&summary.key),
+                SearchHit::Person { .. } => true,
+            });
         }
         Ok(hits)
     }
@@ -393,14 +457,14 @@ impl<S: Source> Meta<S> {
     ) -> Result<Vec<Summary>, Error> {
         let details = self.details(key, language, now).await?;
         let mut seen = HashSet::new();
-        Ok(details
+        let items: Vec<Summary> = details
             .recommendations
             .iter()
             .chain(&details.similar)
-            .filter(|item| anime_visible || !item.anime)
             .filter(|item| seen.insert(item.key))
             .cloned()
-            .collect())
+            .collect();
+        Ok(self.visible(items, anime_visible, now).await)
     }
 
     pub fn indexed(&self, key: ItemKey) -> Option<Arc<Localized>> {
@@ -425,7 +489,7 @@ impl<S: Source> Meta<S> {
             .get(kind)
             .items
             .iter()
-            .map(|item| item.get(language).clone())
+            .map(|item| item.get(language))
             .collect();
         library::run(items, query)
     }
@@ -439,13 +503,9 @@ impl<S: Source> Meta<S> {
         now: i64,
     ) -> Page {
         let libraries = self.libraries();
-        let mut items: Vec<Summary> = libraries
-            .get(kind)
-            .items
-            .iter()
-            .map(|item| item.get(language).clone())
-            .collect();
-        let mut present: HashSet<ItemKey> = items.iter().map(|item| item.key).collect();
+        let listed = &libraries.get(kind).items;
+        let mut present: HashSet<ItemKey> = listed.iter().map(|item| item.english().key).collect();
+        let mut added = Vec::new();
         for key in extra {
             if present.contains(key) || title_parts(*key).is_err() {
                 continue;
@@ -455,9 +515,14 @@ impl<S: Source> Meta<S> {
             };
             if library::library_for(&summary) == kind {
                 present.insert(*key);
-                items.push(summary);
+                added.push(summary);
             }
         }
+        let items = listed
+            .iter()
+            .map(|item| item.get(language))
+            .chain(&added)
+            .collect();
         library::run(items, query)
     }
 
@@ -479,6 +544,7 @@ impl<S: Source> Meta<S> {
         &self,
         path: &str,
         page: u32,
+        previous: &Index,
         now: i64,
     ) -> Result<(Vec<Localized>, u32), Error> {
         let kind = library::list_kind(path);
@@ -502,9 +568,15 @@ impl<S: Source> Meta<S> {
                 others.push((language, tmdb::list_page(&value, Some(kind)).items));
             }
         }
-        let mut items = Vec::with_capacity(english.items.len());
-        for mut summary in english.items {
-            summary.anime = self.is_anime(&summary, now).await;
+        let mut summaries = english.items;
+        self.classify(&mut summaries, now, |item| {
+            previous
+                .get(&item.key)
+                .is_none_or(|known| known.english().anime)
+        })
+        .await;
+        let mut items = Vec::with_capacity(summaries.len());
+        for summary in summaries {
             let localized: Vec<(Language, Summary)> = others
                 .iter()
                 .filter_map(|(language, page)| {
@@ -516,6 +588,7 @@ impl<S: Source> Meta<S> {
                     if other.title.is_empty() {
                         other.title.clone_from(&summary.title);
                     }
+                    readable_title(&mut other, &summary.title, *language);
                     Some((*language, other))
                 })
                 .collect();
@@ -524,44 +597,82 @@ impl<S: Source> Meta<S> {
         Ok((items, english.total_pages))
     }
 
+    async fn list_page_retried(
+        &self,
+        path: &str,
+        page: u32,
+        previous: &Index,
+        now: i64,
+    ) -> Result<(Vec<Localized>, u32), Error> {
+        let mut result = self.list_page(path, page, previous, now).await;
+        for _ in 1..PAGE_ATTEMPTS {
+            if result.is_ok() {
+                break;
+            }
+            result = self.list_page(path, page, previous, now).await;
+        }
+        result
+    }
+
     pub async fn refresh_libraries(&self, now: i64) -> Result<LibraryCounts, Error> {
-        let groups: [&[&str]; 3] = [MOVIES, SHOWS, ANIME];
+        let groups: [(LibraryKind, &[&str]); 3] = [
+            (LibraryKind::Movies, MOVIES),
+            (LibraryKind::Shows, SHOWS),
+            (LibraryKind::Anime, ANIME),
+        ];
+        let previous = self.libraries();
+        let previous_index = read(&self.index);
         let mut libraries = Libraries::default();
-        let mut index: HashMap<ItemKey, Arc<Localized>> = HashMap::new();
+        let mut seen: HashSet<ItemKey> = HashSet::new();
+        let mut failed: HashSet<LibraryKind> = HashSet::new();
         let mut counts = LibraryCounts::default();
         let mut last_error = None;
-        for paths in groups {
-            let mut found = 0usize;
+        for (target, paths) in groups {
             let mut exhausted = vec![false; paths.len()];
+            let mut idle = vec![0usize; paths.len()];
             let mut page = 1u32;
-            while found < ITEM_CAP && exhausted.contains(&false) && page <= TMDB_PAGE_LIMIT {
+            let full = |libraries: &Libraries, kind: LibraryKind| {
+                libraries.get(kind).items.len() >= ITEM_CAP
+            };
+            while !full(&libraries, target) && exhausted.contains(&false) && page <= TMDB_PAGE_LIMIT
+            {
                 for (position, path) in paths.iter().enumerate() {
-                    if exhausted[position] || found >= ITEM_CAP {
+                    if exhausted[position] || full(&libraries, target) {
                         continue;
                     }
-                    match self.list_page(path, page, now).await {
+                    match self
+                        .list_page_retried(path, page, &previous_index, now)
+                        .await
+                    {
                         Ok((items, total_pages)) => {
                             if page >= total_pages || items.is_empty() {
                                 exhausted[position] = true;
                             }
+                            let mut added_to_target = 0usize;
                             for item in items {
                                 let key = item.english().key;
-                                if index.contains_key(&key) {
+                                let kind = library::library_for(item.english());
+                                if seen.contains(&key) || full(&libraries, kind) {
                                     continue;
                                 }
-                                let target =
-                                    libraries.get_mut(library::library_for(item.english()));
-                                if target.items.len() >= ITEM_CAP {
-                                    continue;
+                                seen.insert(key);
+                                libraries.get_mut(kind).items.push(Arc::new(item));
+                                if kind == target {
+                                    added_to_target += 1;
                                 }
-                                let item = Arc::new(item);
-                                target.items.push(Arc::clone(&item));
-                                index.insert(key, item);
-                                found += 1;
+                            }
+                            if added_to_target == 0 {
+                                idle[position] += 1;
+                                if idle[position] >= MAX_IDLE_PAGES {
+                                    exhausted[position] = true;
+                                }
+                            } else {
+                                idle[position] = 0;
                             }
                         }
                         Err(error) => {
                             exhausted[position] = true;
+                            failed.insert(target);
                             counts.failed_pages += 1;
                             last_error = Some(error);
                         }
@@ -570,13 +681,24 @@ impl<S: Source> Meta<S> {
                 page += 1;
             }
         }
-        if index.is_empty()
-            && let Some(error) = last_error
-        {
-            return Err(error);
+        if seen.is_empty() {
+            return Err(last_error.unwrap_or(Error::Malformed("the lists are empty")));
         }
         for kind in LibraryKind::ALL {
-            libraries.get_mut(kind).refreshed = Some(now);
+            let old = previous.get(kind);
+            let library = libraries.get_mut(kind);
+            if failed.contains(&kind) && old.items.len() > library.items.len() {
+                library.items.clone_from(&old.items);
+                library.refreshed = old.refreshed;
+            } else {
+                library.refreshed = Some(now);
+            }
+        }
+        let mut index = Index::new();
+        for kind in LibraryKind::ALL {
+            for item in &libraries.get(kind).items {
+                index.insert(item.english().key, Arc::clone(item));
+            }
         }
         counts.movies = libraries.movies.items.len();
         counts.shows = libraries.shows.items.len();
@@ -607,9 +729,9 @@ impl<S: Source> Meta<S> {
             .filter(|number| *number > 0 && *number >= season)
             .collect();
         seasons.sort_unstable();
+        seasons.dedup();
         let mut after = episode;
-        let mut steps = 0;
-        for number in seasons {
+        for number in seasons.into_iter().take(MAX_NEXT_UP_SEASONS) {
             let Ok(data) = self.season(id, number, language, now).await else {
                 return None;
             };
@@ -619,14 +741,10 @@ impl<S: Source> Meta<S> {
                 .filter(|candidate| number > season || candidate.number > after)
                 .collect();
             episodes.sort_by_key(|candidate| candidate.number);
-            for candidate in episodes {
-                steps += 1;
-                if steps > MAX_NEXT_UP_STEPS {
-                    return None;
-                }
-                if played.contains(&candidate.key()) {
-                    continue;
-                }
+            if let Some(candidate) = episodes
+                .into_iter()
+                .find(|candidate| !played.contains(&candidate.key()))
+            {
                 let aired = candidate.date.as_deref().is_some_and(|date| date <= today);
                 return aired.then(|| candidate.clone());
             }
@@ -648,7 +766,7 @@ impl<S: Source> Meta<S> {
             .filter(|(_, state)| state.played)
             .map(|(key, _)| *key)
             .collect();
-        let mut latest: HashMap<u32, (i64, u16, u16)> = HashMap::new();
+        let mut shows: HashMap<u32, Progress> = HashMap::new();
         for (key, state) in watched {
             let ItemKey::Episode {
                 show,
@@ -662,13 +780,15 @@ impl<S: Source> Meta<S> {
                 continue;
             }
             let time = state.last_played.unwrap_or(0);
-            let entry = latest.entry(show).or_insert((time, season, episode));
-            if (time, season, episode) > *entry {
-                *entry = (time, season, episode);
-            }
+            let progress = shows.entry(show).or_insert(Progress {
+                last_played: time,
+                latest: (season, episode),
+            });
+            progress.last_played = progress.last_played.max(time);
+            progress.latest = progress.latest.max((season, episode));
         }
-        let mut shows: Vec<(u32, (i64, u16, u16))> = latest.into_iter().collect();
-        shows.sort_by_key(|(_, latest)| std::cmp::Reverse(*latest));
+        let mut shows: Vec<(u32, Progress)> = shows.into_iter().collect();
+        shows.sort_by_key(|(show, progress)| (std::cmp::Reverse(progress.last_played), *show));
         let today = date(now);
         let context = NextUpContext {
             played: &played,
@@ -677,7 +797,8 @@ impl<S: Source> Meta<S> {
             now,
         };
         let mut found = Vec::new();
-        for (show, (_, season, episode)) in shows {
+        for (show, Progress { latest, .. }) in shows {
+            let (season, episode) = latest;
             if found.len() >= limit {
                 break;
             }
@@ -722,12 +843,9 @@ impl<S: Source> Meta<S> {
             if details.summary.anime && !anime_visible {
                 continue;
             }
-            let items: Vec<Summary> = details
-                .recommendations
-                .iter()
-                .filter(|item| anime_visible || !item.anime)
-                .cloned()
-                .collect();
+            let items = self
+                .visible(details.recommendations.clone(), anime_visible, now)
+                .await;
             if !items.is_empty() {
                 found.push((details.summary.clone(), items));
             }
