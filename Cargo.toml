@@ -19,6 +19,7 @@ bytes = "1.12.2"
 crabby-auth = { path = "crates/auth" }
 crabby-config = { path = "crates/config" }
 crabby-egress = { path = "crates/egress" }
+crabby-meta = { path = "crates/meta" }
 crabby-parse = { path = "crates/parse" }
 crabby-regex = { path = "crates/regex" }
 crabby-store = { path = "crates/store" }

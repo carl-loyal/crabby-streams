@@ -69,6 +69,20 @@ this redirect URL:
 The claims of the user set the language, the quality, the categories and the
 anime audio. The build settings give the names of the claims.
 
+Libraries
+=========
+
+The server has three libraries: Movies, Shows and Anime. It fills each
+library from the TMDB lists of the build settings and refreshes the lists at
+an interval. A user sees the Anime library only if the categories claim of
+the user has ``anime``.
+
+A title is anime if it has the TMDB genre Animation and one of these is
+true:
+
+- The original language is Japanese.
+- The title has the TMDB keyword anime.
+
 Log in
 ======
 

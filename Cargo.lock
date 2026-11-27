@@ -282,6 +282,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabby-meta"
+version = "0.1.0"
+dependencies = [
+ "crabby-config",
+ "crabby-egress",
+ "crabby-store",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "crabby-parse"
 version = "0.1.0"
 dependencies = [
@@ -312,6 +324,7 @@ dependencies = [
  "btls",
  "crabby-auth",
  "crabby-config",
+ "crabby-meta",
  "crabby-store",
  "serde_json",
  "tokio",

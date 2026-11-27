@@ -1,0 +1,160 @@
+use crate::anime::AnimeIds;
+use crate::key::{ItemKey, Kind};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Images {
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub logo: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Summary {
+    pub key: ItemKey,
+    pub title: String,
+    pub original_title: String,
+    pub overview: String,
+    pub date: Option<String>,
+    pub images: Images,
+    pub genres: Vec<u32>,
+    pub rating: Option<f32>,
+    pub votes: u32,
+    pub popularity: f32,
+    pub original_language: String,
+    pub anime: bool,
+}
+
+impl Summary {
+    pub fn kind(&self) -> Kind {
+        self.key.kind().unwrap_or(Kind::Movie)
+    }
+
+    pub fn year(&self) -> Option<u16> {
+        self.date.as_deref()?.get(..4)?.parse().ok()
+    }
+
+    pub fn id(&self) -> u32 {
+        match self.key {
+            ItemKey::Movie(id) | ItemKey::Show(id) => id,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Genre {
+    pub id: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Actor,
+    Director,
+    Writer,
+    Producer,
+    Composer,
+    Creator,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Credit {
+    pub person: u32,
+    pub name: String,
+    pub role: Role,
+    pub character: String,
+    pub profile: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalIds {
+    pub imdb: Option<String>,
+    pub tvdb: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeasonSummary {
+    pub number: u16,
+    pub name: String,
+    pub overview: String,
+    pub poster: Option<String>,
+    pub date: Option<String>,
+    pub episode_count: u16,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Details {
+    pub summary: Summary,
+    pub tagline: String,
+    pub runtime_minutes: Option<u32>,
+    pub genres: Vec<Genre>,
+    pub keywords: Vec<u32>,
+    pub status: String,
+    pub end_date: Option<String>,
+    pub official_rating: Option<String>,
+    pub studios: Vec<String>,
+    pub credits: Vec<Credit>,
+    pub external: ExternalIds,
+    pub trailers: Vec<String>,
+    pub recommendations: Vec<Summary>,
+    pub similar: Vec<Summary>,
+    pub seasons: Vec<SeasonSummary>,
+    pub anime_ids: Option<AnimeIds>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Episode {
+    pub show: u32,
+    pub season: u16,
+    pub number: u16,
+    pub name: String,
+    pub overview: String,
+    pub still: Option<String>,
+    pub date: Option<String>,
+    pub runtime_minutes: Option<u32>,
+    pub rating: Option<f32>,
+}
+
+impl Episode {
+    pub fn key(&self) -> ItemKey {
+        ItemKey::Episode {
+            show: self.show,
+            season: self.season,
+            episode: self.number,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Season {
+    pub show: u32,
+    pub number: u16,
+    pub name: String,
+    pub overview: String,
+    pub poster: Option<String>,
+    pub date: Option<String>,
+    pub episodes: Vec<Episode>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    pub id: u32,
+    pub name: String,
+    pub biography: String,
+    pub birthday: Option<String>,
+    pub deathday: Option<String>,
+    pub birthplace: Option<String>,
+    pub profile: Option<String>,
+    pub imdb: Option<String>,
+    pub known_for: Vec<Summary>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SearchHit {
+    Title(Summary),
+    Person {
+        id: u32,
+        name: String,
+        profile: Option<String>,
+    },
+}

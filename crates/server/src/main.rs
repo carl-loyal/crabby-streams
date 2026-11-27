@@ -11,7 +11,8 @@ use std::sync::Arc;
 use axum::Router;
 use axum::routing::{get, post};
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
-use crabby_config::{credentials, oidc};
+use crabby_config::{anime, credentials, library, oidc};
+use crabby_meta::{Live, Meta, Source};
 use crabby_store::Store;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -154,14 +155,53 @@ async fn refresh_loop<T: Transport>(auth: Arc<Auth<T>>) {
     }
 }
 
+async fn refresh_mapping<S: Source>(meta: &Meta<S>) {
+    match meta.refresh_mapping().await {
+        Ok(count) => eprintln!("{NAME}: the anime mapping has {count} entries"),
+        Err(error) => eprintln!("{NAME}: the anime mapping refresh failed: {error}"),
+    }
+}
+
+async fn refresh_libraries<S: Source>(meta: &Meta<S>, store: &Store) {
+    let now = web::now();
+    match meta.refresh_libraries(now).await {
+        Ok(counts) => eprintln!(
+            "{NAME}: the libraries have {} movies, {} shows and {} anime titles \
+             ({} pages failed)",
+            counts.movies, counts.shows, counts.anime, counts.failed_pages
+        ),
+        Err(error) => eprintln!("{NAME}: the library refresh failed: {error}"),
+    }
+    if let Err(error) = store.prune_failures(now).await {
+        eprintln!("{NAME}: the failure marks cannot be pruned: {error}");
+    }
+}
+
+async fn metadata_loop<S: Source>(meta: Arc<Meta<S>>, store: Arc<Store>) {
+    let mut mapping = tokio::time::interval(anime::MAPPING_REFRESH);
+    mapping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut libraries = tokio::time::interval(library::REFRESH);
+    libraries.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    mapping.tick().await;
+    refresh_mapping(&meta).await;
+    loop {
+        tokio::select! {
+            _ = libraries.tick() => refresh_libraries(&meta, &store).await,
+            _ = mapping.tick() => refresh_mapping(&meta).await,
+        }
+    }
+}
+
 async fn serve() -> Result<(), Box<dyn Error>> {
     let credentials = credentials::load()?;
     let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
     let egress = Egress::new(credentials.oidc_client_secret)?;
     let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
+    let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let refresher = tokio::spawn(refresh_loop(Arc::clone(&auth)));
+    let maintainer = tokio::spawn(metadata_loop(Arc::clone(&meta), Arc::clone(&store)));
     let served = axum::serve(listener, router(Arc::clone(&auth)))
         .with_graceful_shutdown(async move {
             tokio::select! {
@@ -171,7 +211,10 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         })
         .await;
     refresher.abort();
+    maintainer.abort();
     let _ = refresher.await;
+    let _ = maintainer.await;
+    drop(meta);
     drop(auth);
     tokio::task::spawn_blocking(move || drop(store)).await?;
     Ok(served?)
