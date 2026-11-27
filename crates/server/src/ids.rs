@@ -1,0 +1,35 @@
+use std::sync::OnceLock;
+
+use crabby_store::User;
+
+const ID_BYTES: usize = 16;
+const SERVER_DOMAIN: &str = "crabby-streams server";
+const USER_DOMAIN: &str = "crabby-streams user";
+const SESSION_DOMAIN: &str = "crabby-streams session";
+
+fn id(domain: &str, parts: &[&str]) -> String {
+    let mut input = String::from(domain);
+    for part in parts {
+        input.push('\0');
+        input.push_str(part);
+    }
+    let digest = btls::sha::sha256(input.as_bytes());
+    let mut text = String::with_capacity(ID_BYTES * 2);
+    for byte in &digest[..ID_BYTES] {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+pub fn server() -> &'static str {
+    static SERVER: OnceLock<String> = OnceLock::new();
+    SERVER.get_or_init(|| id(SERVER_DOMAIN, &[crabby_config::PUBLIC_URL]))
+}
+
+pub fn user(user: &User) -> String {
+    id(USER_DOMAIN, &[server(), &user.subject])
+}
+
+pub fn session(user: &User, device_id: &str) -> String {
+    id(SESSION_DOMAIN, &[server(), &user.subject, device_id])
+}

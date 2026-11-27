@@ -1,21 +1,34 @@
-use std::io;
+mod ids;
+mod jellyfin;
+mod link;
+mod web;
+
+use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
+use crabby_auth::{Auth, Egress, Refreshed, Transport};
+use crabby_config::{credentials, oidc};
+use crabby_store::Store;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::MissedTickBehavior;
 
 const NAME: &str = env!("CARGO_PKG_NAME");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE_ERROR: u8 = 2;
+const STATE_VARIABLE: &str = "STATE_DIRECTORY";
+const DATABASE_FILE: &str = "state.sqlite";
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
 
 crabby-streams is a media server with a Jellyfin API.
 
 The build settings set all values. Systemd gives the secrets in the
-credentials directory.
+credentials directory and keeps the database in the state directory.
 
 Options:
   --help     Show this help text.
@@ -45,6 +58,7 @@ fn run() -> ExitCode {
     let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
+        .map_err(Box::<dyn Error>::from)
         .and_then(|runtime| runtime.block_on(serve()));
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -55,20 +69,117 @@ fn run() -> ExitCode {
     }
 }
 
-async fn serve() -> io::Result<()> {
+#[derive(Debug)]
+struct NoStateDirectory;
+
+impl std::fmt::Display for NoStateDirectory {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "the variable {STATE_VARIABLE} is not set")
+    }
+}
+
+impl Error for NoStateDirectory {}
+
+fn database_path() -> Result<PathBuf, NoStateDirectory> {
+    let directories = std::env::var_os(STATE_VARIABLE).ok_or(NoStateDirectory)?;
+    let first = std::env::split_paths(&directories)
+        .next()
+        .filter(|path| path.is_absolute())
+        .ok_or(NoStateDirectory)?;
+    Ok(first.join(DATABASE_FILE))
+}
+
+fn router<T: Transport + 'static>(auth: Arc<Auth<T>>) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/QuickConnect/Enabled", get(jellyfin::enabled))
+        .route(
+            "/QuickConnect/Initiate",
+            get(jellyfin::initiate::<T>).post(jellyfin::initiate::<T>),
+        )
+        .route("/QuickConnect/Connect", get(jellyfin::connect::<T>))
+        .route("/QuickConnect/Authorize", post(jellyfin::authorize::<T>))
+        .route(
+            "/Users/AuthenticateWithQuickConnect",
+            post(jellyfin::authenticate_with_quick_connect::<T>),
+        )
+        .route(
+            "/Users/AuthenticateByName",
+            post(jellyfin::authenticate_by_name),
+        )
+        .route("/Users/Public", get(jellyfin::public_users))
+        .route("/Sessions/Logout", post(jellyfin::logout::<T>))
+        .route("/link", get(link::home::<T>))
+        .route("/link/style.css", get(link::style))
+        .route("/link/login", get(link::login::<T>))
+        .route("/link/callback", get(link::callback::<T>))
+        .route("/link/authorize", post(link::authorize::<T>))
+        .route("/link/revoke", post(link::revoke::<T>))
+        .route("/link/logout", post(link::logout::<T>))
+        .with_state(auth)
+}
+
+async fn refresh_all<T: Transport>(auth: &Auth<T>) {
+    let users = match auth.store().users() {
+        Ok(users) => users,
+        Err(error) => {
+            eprintln!("{NAME}: the users cannot be read: {error}");
+            return;
+        }
+    };
+    for user in users {
+        match auth.refresh(user.id, web::now()).await {
+            Ok(Refreshed::Updated { warnings }) => {
+                for warning in warnings {
+                    eprintln!("{NAME}: user {}: {warning}", user.id.0);
+                }
+            }
+            Ok(Refreshed::Revoked) => eprintln!(
+                "{NAME}: the identity provider revoked user {}. The server revoked all \
+                 devices of the user.",
+                user.id.0
+            ),
+            Ok(Refreshed::NoToken) => {}
+            Err(error) => eprintln!("{NAME}: the refresh of user {} failed: {error}", user.id.0),
+        }
+    }
+}
+
+async fn refresh_loop<T: Transport>(auth: Arc<Auth<T>>) {
+    let mut ticker = tokio::time::interval(oidc::REFRESH_INTERVAL);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        refresh_all(&auth).await;
+    }
+}
+
+async fn serve() -> Result<(), Box<dyn Error>> {
+    let credentials = credentials::load()?;
+    let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
+    let egress = Egress::new(credentials.oidc_client_secret)?;
+    let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let application = Router::new().route("/health", get(health));
-    axum::serve(listener, application)
+    let refresher = tokio::spawn(refresh_loop(Arc::clone(&auth)));
+    let served = axum::serve(listener, router(Arc::clone(&auth)))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = tokio::signal::ctrl_c() => {}
             }
         })
-        .await
+        .await;
+    refresher.abort();
+    let _ = refresher.await;
+    drop(auth);
+    tokio::task::spawn_blocking(move || drop(store)).await?;
+    Ok(served?)
 }
 
 async fn health() -> &'static str {
     "Healthy"
 }
+
+#[cfg(test)]
+mod tests;

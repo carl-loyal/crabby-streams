@@ -1,0 +1,18 @@
+[package]
+name = "crabby-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+crabby-config.workspace = true
+crabby-egress.workspace = true
+crabby-store.workspace = true
+btls = { version = "0.5.6", default-features = false }
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,832 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use btls::bn::{BigNum, BigNumContext};
+use btls::ec::{EcGroup, EcKey};
+use btls::ecdsa::EcdsaSig;
+use btls::nid::Nid;
+use btls::pkey::Private;
+use crabby_config::credentials::Secret;
+use crabby_config::{AnimeAudio, Language, Quality, oidc};
+use crabby_store::Store;
+use serde_json::{Map, Value, json};
+use url::Url;
+
+use crate::jwt::{self, TokenError};
+use crate::*;
+
+const NOW: i64 = 1_800_000_000;
+const STORAGE_SECRET: &str = "0123456789abcdef0123456789abcdef-auth-test";
+const TOKEN_LIFETIME: i64 = 300;
+const AUTHORIZATION_URL: &str = "https://idm.example.org/ui/oauth2";
+const TOKEN_URL: &str = "https://idm.example.org/oauth2/token";
+const SUBJECT: &str = "00000000-0000-4000-8000-000000000001";
+const COORDINATE_BYTES: usize = 32;
+
+static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn userinfo_url() -> String {
+    format!("{}/userinfo", oidc::ISSUER)
+}
+
+fn keys_url() -> String {
+    format!("{}/public_key.jwk", oidc::ISSUER)
+}
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn new() -> Self {
+        let number = DIRECTORY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("crabby-auth-{}-{number}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("a test directory");
+        Self(path)
+    }
+
+    fn store(&self) -> Arc<Store> {
+        Arc::new(
+            Store::open(
+                &self.0.join("state.sqlite"),
+                &Secret::from(STORAGE_SECRET.to_owned()),
+            )
+            .expect("open the store"),
+        )
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct SigningKey {
+    id: String,
+    key: EcKey<Private>,
+}
+
+impl SigningKey {
+    fn new(id: &str) -> Self {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("the curve");
+        Self {
+            id: id.to_owned(),
+            key: EcKey::generate(&group).expect("a key"),
+        }
+    }
+
+    fn public(&self) -> Value {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("the curve");
+        let mut x = BigNum::new().expect("a number");
+        let mut y = BigNum::new().expect("a number");
+        let mut context = BigNumContext::new().expect("a context");
+        self.key
+            .public_key()
+            .affine_coordinates_gfp(&group, &mut x, &mut y, &mut context)
+            .expect("the coordinates");
+        let encode = |number: &BigNum| {
+            base64url::encode(&number.to_vec_padded(COORDINATE_BYTES).expect("the bytes"))
+        };
+        json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": self.id,
+            "x": encode(&x),
+            "y": encode(&y),
+        })
+    }
+
+    fn sign_raw(&self, header: &Value, payload: &Value) -> String {
+        let signed = format!(
+            "{}.{}",
+            base64url::encode(header.to_string().as_bytes()),
+            base64url::encode(payload.to_string().as_bytes())
+        );
+        let digest = btls::sha::sha256(signed.as_bytes());
+        let signature = EcdsaSig::sign(&digest, &self.key).expect("a signature");
+        let mut bytes = signature.r().to_vec_padded(COORDINATE_BYTES).expect("r");
+        bytes.extend(signature.s().to_vec_padded(COORDINATE_BYTES).expect("s"));
+        format!("{signed}.{}", base64url::encode(&bytes))
+    }
+
+    fn sign(&self, payload: &Value) -> String {
+        self.sign_raw(&json!({"alg": "ES256", "kid": self.id}), payload)
+    }
+}
+
+struct Grant {
+    challenge: String,
+    nonce: String,
+    redirect_uri: String,
+}
+
+struct ProviderState {
+    keys: Vec<SigningKey>,
+    published: usize,
+    claims: Map<String, Value>,
+    grants: HashMap<String, Grant>,
+    refresh_token: Option<String>,
+    access_token: Option<String>,
+    revoked: bool,
+    nonce_override: Option<String>,
+    issuer_override: Option<String>,
+    key_fetches: u32,
+    serial: u32,
+    token_lifetime: i64,
+}
+
+struct Provider {
+    state: Mutex<ProviderState>,
+}
+
+impl Provider {
+    fn new() -> Arc<Self> {
+        let mut claims = Map::new();
+        claims.insert("preferred_username".into(), json!("alice"));
+        Arc::new(Self {
+            state: Mutex::new(ProviderState {
+                keys: vec![SigningKey::new("first")],
+                published: 1,
+                claims,
+                grants: HashMap::new(),
+                refresh_token: None,
+                access_token: None,
+                revoked: false,
+                nonce_override: None,
+                issuer_override: None,
+                key_fetches: 0,
+                serial: 0,
+                token_lifetime: TOKEN_LIFETIME,
+            }),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, ProviderState> {
+        self.state.lock().expect("the provider state")
+    }
+
+    fn approve(&self, authorization: &str) -> String {
+        let url = Url::parse(authorization).expect("an authorization URL");
+        let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(query["response_type"], "code");
+        assert_eq!(query["client_id"], oidc::CLIENT_ID);
+        assert_eq!(query["code_challenge_method"], "S256");
+        assert_eq!(query["scope"], oidc::SCOPES.join(" "));
+        let mut state = self.state();
+        state.serial += 1;
+        let code = format!("code-{}", state.serial);
+        state.grants.insert(
+            code.clone(),
+            Grant {
+                challenge: query["code_challenge"].clone(),
+                nonce: query["nonce"].clone(),
+                redirect_uri: query["redirect_uri"].clone(),
+            },
+        );
+        code
+    }
+
+    fn set_claim(&self, name: &str, value: Value) {
+        self.state().claims.insert(name.to_owned(), value);
+    }
+
+    fn issue(state: &mut ProviderState, nonce: Option<String>) -> Value {
+        state.serial += 1;
+        let refresh = format!("refresh-{}", state.serial);
+        let access = format!("access-{}", state.serial);
+        state.refresh_token = Some(refresh.clone());
+        state.access_token = Some(access.clone());
+        let mut payload = json!({
+            "iss": state.issuer_override.clone().unwrap_or_else(|| oidc::ISSUER.to_owned()),
+            "aud": oidc::CLIENT_ID,
+            "sub": SUBJECT,
+            "iat": NOW,
+            "exp": NOW + state.token_lifetime,
+        });
+        if let Some(nonce) = state.nonce_override.clone().or(nonce) {
+            payload["nonce"] = json!(nonce);
+        }
+        let key = state.keys.last().expect("a signing key");
+        json!({
+            "token_type": "Bearer",
+            "access_token": access,
+            "refresh_token": refresh,
+            "id_token": key.sign(&payload),
+        })
+    }
+
+    fn token(&self, form: &HashMap<String, String>) -> Reply {
+        let mut state = self.state();
+        let invalid = Reply {
+            status: 400,
+            body: json!({"error": "invalid_grant"}),
+        };
+        match form["grant_type"].as_str() {
+            "authorization_code" => {
+                let Some(grant) = state.grants.remove(&form["code"]) else {
+                    return invalid;
+                };
+                let challenge =
+                    base64url::encode(&btls::sha::sha256(form["code_verifier"].as_bytes()));
+                if challenge != grant.challenge || form["redirect_uri"] != grant.redirect_uri {
+                    return invalid;
+                }
+                Reply {
+                    status: 200,
+                    body: Self::issue(&mut state, Some(grant.nonce)),
+                }
+            }
+            "refresh_token" => {
+                if state.revoked || state.refresh_token.as_ref() != Some(&form["refresh_token"]) {
+                    return invalid;
+                }
+                Reply {
+                    status: 200,
+                    body: Self::issue(&mut state, None),
+                }
+            }
+            _ => invalid,
+        }
+    }
+}
+
+impl Transport for Provider {
+    async fn get(&self, url: &str, bearer: Option<&Secret>) -> Result<Reply, Error> {
+        let mut state = self.state();
+        if url == format!("{}/.well-known/openid-configuration", oidc::ISSUER) {
+            return Ok(Reply {
+                status: 200,
+                body: json!({
+                    "issuer": oidc::ISSUER,
+                    "authorization_endpoint": AUTHORIZATION_URL,
+                    "token_endpoint": TOKEN_URL,
+                    "userinfo_endpoint": userinfo_url(),
+                    "jwks_uri": keys_url(),
+                }),
+            });
+        }
+        if url == keys_url() {
+            state.key_fetches += 1;
+            let keys: Vec<Value> = state.keys[..state.published]
+                .iter()
+                .map(SigningKey::public)
+                .collect();
+            return Ok(Reply {
+                status: 200,
+                body: json!({"keys": keys}),
+            });
+        }
+        if url == userinfo_url() {
+            if bearer.map(Secret::expose) != state.access_token.as_deref() {
+                return Ok(Reply {
+                    status: 401,
+                    body: json!({"error": "invalid_token"}),
+                });
+            }
+            let mut body = state.claims.clone();
+            body.insert("sub".into(), json!(SUBJECT));
+            return Ok(Reply {
+                status: 200,
+                body: Value::Object(body),
+            });
+        }
+        Ok(Reply {
+            status: 404,
+            body: Value::Null,
+        })
+    }
+
+    async fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<Reply, Error> {
+        assert_eq!(url, TOKEN_URL);
+        let form = form
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        Ok(self.token(&form))
+    }
+}
+
+fn client(device_id: &str) -> Client {
+    Client {
+        app_name: "Jellyfin Web".into(),
+        app_version: "10.11.0".into(),
+        device_id: device_id.into(),
+        device_name: "Firefox".into(),
+    }
+}
+
+async fn linked(auth: &Auth<Arc<Provider>>, provider: &Provider) -> Linked {
+    let start = auth.begin_login(NOW).await.expect("a login");
+    let code = provider.approve(&start.url);
+    auth.finish_login(&start.state, &code, NOW)
+        .await
+        .expect("a finished login")
+}
+
+#[test]
+fn base64url_round_trips_and_rejects_bad_input() {
+    for length in 0..40 {
+        let bytes: Vec<u8> = (0..length).map(|index| (index * 37 + 11) as u8).collect();
+        assert_eq!(base64url::decode(&base64url::encode(&bytes)), Some(bytes));
+    }
+    assert_eq!(base64url::encode(b"\xfb\xff"), "-_8");
+    assert_eq!(base64url::decode("ab=="), None);
+    assert_eq!(base64url::decode("a+b/"), None);
+    assert_eq!(base64url::decode("a"), None);
+    assert_eq!(base64url::decode("AB"), None);
+    assert_eq!(base64url::decode("AA"), Some(vec![0]));
+}
+
+#[test]
+fn codes_have_six_digits() {
+    for _ in 0..200 {
+        let code = random::digits().expect("a code");
+        assert_eq!(code.len(), 6);
+        assert!(code.bytes().all(|byte| byte.is_ascii_digit()));
+    }
+}
+
+#[test]
+fn the_authorization_header_gives_the_client_and_the_token() {
+    let header = r#"MediaBrowser Client="Jellyfin Web", Device="Firefox%20on%20Linux", DeviceId="abc,123", Version="10.11.0", Token="secret-token""#;
+    let parsed = Authorization::parse(header).expect("a header");
+    assert_eq!(parsed.client.app_name, "Jellyfin Web");
+    assert_eq!(parsed.client.device_name, "Firefox on Linux");
+    assert_eq!(parsed.client.device_id, "abc,123");
+    assert_eq!(parsed.client.app_version, "10.11.0");
+    assert_eq!(parsed.token.as_deref(), Some("secret-token"));
+    assert!(!format!("{parsed:?}").contains("secret-token"));
+    let plain = Authorization::parse("Emby client=Kodi, deviceid=x1, token=").expect("a header");
+    assert_eq!(plain.client.app_name, "Kodi");
+    assert_eq!(plain.client.device_id, "x1");
+    assert_eq!(plain.token, None);
+    assert!(Authorization::parse("Bearer abc").is_none());
+    assert!(Authorization::parse("MediaBrowser").is_none());
+}
+
+fn claims(pairs: &[(&str, Value)]) -> Map<String, Value> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect()
+}
+
+#[test]
+fn claims_accept_arrays_commas_and_spaces() {
+    let names = oidc::claims::LANGUAGE;
+    for value in [json!(["de"]), json!("de"), json!(" de ")] {
+        let (found, warnings) = preferences(&claims(&[(names, value)]));
+        assert_eq!(found.language, Language::De);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+    let (found, _) = preferences(&claims(&[(
+        oidc::claims::CATEGORIES,
+        json!("anime, other"),
+    )]));
+    assert!(found.categories.contains(&Category::Anime));
+    let (found, warnings) = preferences(&claims(&[
+        (oidc::claims::QUALITY, json!("1080p 2160p")),
+        (oidc::claims::ANIME_AUDIO, json!(["dub", "sub"])),
+        (oidc::claims::LANGUAGE, json!("en,de")),
+    ]));
+    assert_eq!(found.quality, oidc::precedence::QUALITY[0]);
+    assert_eq!(found.anime_audio, oidc::precedence::ANIME_AUDIO[0]);
+    assert_eq!(found.language, oidc::precedence::LANGUAGE[0]);
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| matches!(warning, Warning::Conflict { .. }))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn bad_claims_give_warnings_and_defaults() {
+    let (found, warnings) = preferences(&claims(&[
+        (oidc::claims::LANGUAGE, json!(42)),
+        (oidc::claims::QUALITY, json!(["720p", 7])),
+        (oidc::claims::CATEGORIES, json!("cartoons")),
+    ]));
+    assert_eq!(found, Preferences::default());
+    assert!(warnings.contains(&Warning::Malformed {
+        claim: oidc::claims::LANGUAGE
+    }));
+    assert!(warnings.contains(&Warning::Malformed {
+        claim: oidc::claims::QUALITY
+    }));
+    assert!(warnings.contains(&Warning::Unknown {
+        claim: oidc::claims::QUALITY,
+        value: "720p".into()
+    }));
+    assert!(warnings.contains(&Warning::Unknown {
+        claim: oidc::claims::CATEGORIES,
+        value: "cartoons".into()
+    }));
+}
+
+#[test]
+fn preferences_round_trip_through_json() {
+    let preferences = Preferences {
+        language: Language::De,
+        quality: Quality::P2160,
+        categories: [Category::Anime].into(),
+        anime_audio: AnimeAudio::Dub,
+    };
+    assert_eq!(Preferences::from_json(&preferences.to_json()), preferences);
+    assert_eq!(Preferences::from_json("not json"), Preferences::default());
+}
+
+fn token_keys(key: &SigningKey) -> Vec<jwt::Key> {
+    jwt::keys(&json!({"keys": [key.public()]}))
+}
+
+#[test]
+fn only_valid_es256_tokens_pass() {
+    let key = SigningKey::new("one");
+    let keys = token_keys(&key);
+    let payload = json!({"sub": "x"});
+    let token = key.sign(&payload);
+    assert_eq!(
+        jwt::verify(&token, &keys).expect("a valid token")["sub"],
+        "x"
+    );
+    let parts: Vec<&str> = token.split('.').collect();
+    let forged = format!(
+        "{}.{}.{}",
+        parts[0],
+        base64url::encode(br#"{"sub":"y"}"#),
+        parts[2]
+    );
+    assert_eq!(jwt::verify(&forged, &keys), Err(TokenError::Signature));
+    for header in [
+        json!({"alg": "none"}),
+        json!({"alg": "HS256", "kid": "one"}),
+        json!({"alg": "RS256", "kid": "one"}),
+    ] {
+        let token = key.sign_raw(&header, &payload);
+        assert_eq!(jwt::verify(&token, &keys), Err(TokenError::Algorithm));
+    }
+    let unsigned = format!("{}.{}.", parts[0], parts[1]);
+    assert_eq!(jwt::verify(&unsigned, &keys), Err(TokenError::Malformed));
+    let critical = key.sign_raw(&json!({"alg": "ES256", "crit": ["x"]}), &payload);
+    assert_eq!(jwt::verify(&critical, &keys), Err(TokenError::Malformed));
+    let other = SigningKey::new("two");
+    assert_eq!(
+        jwt::verify(&other.sign(&payload), &keys),
+        Err(TokenError::UnknownKey)
+    );
+    let wrong = other.sign_raw(&json!({"alg": "ES256", "kid": "one"}), &payload);
+    assert_eq!(jwt::verify(&wrong, &keys), Err(TokenError::Signature));
+    assert_eq!(
+        jwt::verify(&format!("{token}.extra"), &keys),
+        Err(TokenError::Malformed)
+    );
+}
+
+#[test]
+fn the_key_set_skips_unusable_keys() {
+    let key = SigningKey::new("one");
+    let mut wrong_curve = key.public();
+    wrong_curve["crv"] = json!("P-384");
+    let mut encryption = key.public();
+    encryption["use"] = json!("enc");
+    let mut short = key.public();
+    short["x"] = json!("AAAA");
+    let rsa = json!({"kty": "RSA", "kid": "r", "n": "AQAB", "e": "AQAB"});
+    let document = json!({"keys": [wrong_curve, encryption, short, rsa, key.public()]});
+    assert_eq!(jwt::keys(&document).len(), 1);
+}
+
+#[tokio::test]
+async fn a_login_makes_the_user_with_preferences() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    provider.set_claim(oidc::claims::LANGUAGE, json!("de"));
+    provider.set_claim(oidc::claims::CATEGORIES, json!(["anime"]));
+    let auth = Auth::new(directory.store(), provider.clone());
+    let linked = linked(&auth, &provider).await;
+    assert_eq!(linked.user.subject, SUBJECT);
+    assert_eq!(linked.user.name, "alice");
+    let preferences = Preferences::from_json(&linked.user.preferences);
+    assert_eq!(preferences.language, Language::De);
+    assert!(preferences.anime());
+    assert!(
+        auth.store()
+            .refresh_token(linked.user.id)
+            .expect("a read")
+            .is_some()
+    );
+    let session = auth
+        .sessions()
+        .get(&linked.session, NOW)
+        .expect("a helper session");
+    assert_eq!(session.user, linked.user.id);
+    assert!(!format!("{linked:?}").contains(&linked.session));
+}
+
+#[tokio::test]
+async fn the_display_name_falls_back_to_name() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    provider.state().claims = claims(&[("name", json!("Alice Example"))]);
+    let auth = Auth::new(directory.store(), provider.clone());
+    assert_eq!(linked(&auth, &provider).await.user.name, "Alice Example");
+}
+
+#[tokio::test]
+async fn a_login_state_works_one_time() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let start = auth.begin_login(NOW).await.expect("a login");
+    let code = provider.approve(&start.url);
+    assert!(matches!(
+        auth.finish_login("other-state", &code, NOW).await,
+        Err(Error::UnknownLogin)
+    ));
+    auth.finish_login(&start.state, &code, NOW)
+        .await
+        .expect("a login");
+    assert!(matches!(
+        auth.finish_login(&start.state, &code, NOW).await,
+        Err(Error::UnknownLogin)
+    ));
+}
+
+#[tokio::test]
+async fn a_late_login_expires() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let start = auth.begin_login(NOW).await.expect("a login");
+    let code = provider.approve(&start.url);
+    let late = NOW + oidc::LOGIN_TIMEOUT.as_secs() as i64 + 1;
+    assert!(matches!(
+        auth.finish_login(&start.state, &code, late).await,
+        Err(Error::Expired | Error::UnknownLogin)
+    ));
+}
+
+#[tokio::test]
+async fn a_wrong_nonce_or_issuer_or_expiry_fails() {
+    for change in 0..3 {
+        let directory = TestDirectory::new();
+        let provider = Provider::new();
+        {
+            let mut state = provider.state();
+            match change {
+                0 => state.nonce_override = Some("other".into()),
+                1 => state.issuer_override = Some("https://evil.example.org".into()),
+                _ => state.token_lifetime = -3600,
+            }
+        }
+        let auth = Auth::new(directory.store(), provider.clone());
+        let start = auth.begin_login(NOW).await.expect("a login");
+        let code = provider.approve(&start.url);
+        assert!(
+            matches!(
+                auth.finish_login(&start.state, &code, NOW).await,
+                Err(Error::Token(_))
+            ),
+            "{change}"
+        );
+        assert!(auth.store().users().expect("a read").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_new_signing_key_is_fetched_once() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    linked(&auth, &provider).await;
+    assert_eq!(provider.state().key_fetches, 1);
+    {
+        let mut state = provider.state();
+        state.keys.push(SigningKey::new("second"));
+        state.published = 2;
+    }
+    let start = auth.begin_login(NOW + 120).await.expect("a login");
+    let code = provider.approve(&start.url);
+    auth.finish_login(&start.state, &code, NOW + 120)
+        .await
+        .expect("a login with the new key");
+    assert_eq!(provider.state().key_fetches, 2);
+    {
+        let mut state = provider.state();
+        state.keys.push(SigningKey::new("third"));
+    }
+    let start = auth.begin_login(NOW + 130).await.expect("a login");
+    let code = provider.approve(&start.url);
+    assert!(matches!(
+        auth.finish_login(&start.state, &code, NOW + 130).await,
+        Err(Error::Token(_))
+    ));
+    assert_eq!(provider.state().key_fetches, 2);
+}
+
+#[tokio::test]
+async fn quick_connect_gives_a_device_token_one_time() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let user = linked(&auth, &provider).await.user;
+    let status = auth.initiate(client("device-1"), NOW).expect("a request");
+    assert!(!status.authorized);
+    assert!(!format!("{status:?}").contains(&status.secret));
+    assert!(!format!("{status:?}").contains(&status.code));
+    assert!(matches!(
+        auth.authenticate(&status.secret, NOW).await,
+        Err(Error::NotAuthorized)
+    ));
+    auth.authorize(user.id, &status.code, NOW + 1)
+        .expect("authorized");
+    assert!(
+        auth.quick_connect()
+            .status(&status.secret, NOW + 2)
+            .expect("a status")
+            .authorized
+    );
+    let authenticated = auth
+        .authenticate(&status.secret, NOW + 3)
+        .await
+        .expect("a token");
+    assert_eq!(authenticated.user.id, user.id);
+    let token = authenticated.token.expose().to_owned();
+    assert_eq!(token.len(), 64);
+    let (found, device) = auth
+        .device(&token, NOW + 4)
+        .expect("a read")
+        .expect("a device");
+    assert_eq!(found.id, user.id);
+    assert_eq!(device.device_id, "device-1");
+    assert!(matches!(
+        auth.authenticate(&status.secret, NOW + 5).await,
+        Err(Error::UnknownCode)
+    ));
+    assert!(matches!(
+        auth.authorize(user.id, &status.code, NOW + 6),
+        Err(Error::UnknownCode)
+    ));
+    assert!(auth.logout(&token).await.expect("a logout"));
+    assert!(auth.device(&token, NOW + 7).expect("a read").is_none());
+}
+
+#[tokio::test]
+async fn a_code_expires() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let user = linked(&auth, &provider).await.user;
+    let status = auth.initiate(client("device-1"), NOW).expect("a request");
+    let late = NOW + crabby_config::quick_connect::CODE_LIFETIME.as_secs() as i64;
+    assert!(matches!(
+        auth.authorize(user.id, &status.code, late),
+        Err(Error::UnknownCode)
+    ));
+    assert!(auth.quick_connect().status(&status.secret, late).is_none());
+}
+
+#[tokio::test]
+async fn code_attempts_are_limited() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let user = linked(&auth, &provider).await.user;
+    let status = auth.initiate(client("device-1"), NOW).expect("a request");
+    let wrong = if status.code == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    let limit = crabby_config::quick_connect::ATTEMPTS_PER_MINUTE;
+    for _ in 0..limit {
+        assert!(matches!(
+            auth.authorize(user.id, wrong, NOW),
+            Err(Error::UnknownCode)
+        ));
+    }
+    assert!(matches!(
+        auth.authorize(user.id, &status.code, NOW),
+        Err(Error::TooManyAttempts)
+    ));
+    auth.authorize(user.id, &status.code, NOW + 60)
+        .expect("authorized after a minute");
+}
+
+#[tokio::test]
+async fn a_request_needs_a_device_id() {
+    let directory = TestDirectory::new();
+    let auth = Auth::new(directory.store(), Provider::new());
+    assert!(auth.initiate(client(""), NOW).is_err());
+}
+
+#[tokio::test]
+async fn a_refresh_applies_new_claims_and_rotates_the_token() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let user = linked(&auth, &provider).await.user;
+    let before = auth
+        .store()
+        .refresh_token(user.id)
+        .expect("a read")
+        .expect("a token")
+        .expose()
+        .to_owned();
+    provider.set_claim(oidc::claims::QUALITY, json!("2160p"));
+    provider.set_claim("preferred_username", json!("alice2"));
+    assert_eq!(
+        auth.refresh(user.id, NOW + 10).await.expect("a refresh"),
+        Refreshed::Updated {
+            warnings: Vec::new()
+        }
+    );
+    let after = auth.store().user(user.id).expect("a read").expect("a user");
+    assert_eq!(after.name, "alice2");
+    assert_eq!(
+        Preferences::from_json(&after.preferences).quality,
+        Quality::P2160
+    );
+    let rotated = auth
+        .store()
+        .refresh_token(user.id)
+        .expect("a read")
+        .expect("a token");
+    assert_ne!(rotated.expose(), before);
+}
+
+#[tokio::test]
+async fn a_revoked_user_loses_all_devices() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let linked = linked(&auth, &provider).await;
+    let user = linked.user;
+    let mut tokens = Vec::new();
+    for device in ["device-1", "device-2"] {
+        let status = auth.initiate(client(device), NOW).expect("a request");
+        auth.authorize(user.id, &status.code, NOW)
+            .expect("authorized");
+        tokens.push(
+            auth.authenticate(&status.secret, NOW)
+                .await
+                .expect("a token")
+                .token,
+        );
+    }
+    assert_eq!(auth.store().devices(user.id).expect("a read").len(), 2);
+    provider.state().revoked = true;
+    assert_eq!(
+        auth.refresh(user.id, NOW + 10).await.expect("a refresh"),
+        Refreshed::Revoked
+    );
+    assert!(auth.store().devices(user.id).expect("a read").is_empty());
+    for token in &tokens {
+        assert!(
+            auth.device(token.expose(), NOW + 11)
+                .expect("a read")
+                .is_none()
+        );
+    }
+    assert!(
+        auth.store()
+            .refresh_token(user.id)
+            .expect("a read")
+            .is_none()
+    );
+    assert!(auth.sessions().get(&linked.session, NOW + 11).is_none());
+    assert_eq!(
+        auth.refresh(user.id, NOW + 20).await.expect("a refresh"),
+        Refreshed::NoToken
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_provider_keeps_the_devices() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    let auth = Auth::new(directory.store(), provider.clone());
+    let user = linked(&auth, &provider).await.user;
+    let status = auth.initiate(client("device-1"), NOW).expect("a request");
+    auth.authorize(user.id, &status.code, NOW)
+        .expect("authorized");
+    auth.authenticate(&status.secret, NOW)
+        .await
+        .expect("a token");
+    provider.state().issuer_override = Some("https://evil.example.org".into());
+    assert!(auth.refresh(user.id, NOW + 10).await.is_err());
+    assert_eq!(auth.store().devices(user.id).expect("a read").len(), 1);
+    assert!(
+        auth.store()
+            .refresh_token(user.id)
+            .expect("a read")
+            .is_some()
+    );
+}

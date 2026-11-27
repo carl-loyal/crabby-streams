@@ -54,6 +54,7 @@ let
     fileset = lib.fileset.unions [
       cargoSources
       (root + "/settings.toml")
+      (root + "/crates/server/helper")
       (root + "/crates/parse/tests/data")
       (root + "/crates/trash/tests/data")
     ];

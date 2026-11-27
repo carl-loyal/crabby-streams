@@ -7,6 +7,7 @@ use crabby_config::{Indexer, torbox};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+use wreq::Method;
 use wreq::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
@@ -337,4 +338,63 @@ async fn a_transport_error_does_not_show_the_url() {
     let shown = format!("{error} {error:?}");
     assert!(!shown.contains(SECRET), "{shown}");
     assert!(!shown.contains("/api"), "{shown}");
+}
+
+#[tokio::test]
+async fn a_public_request_has_no_credential() {
+    let (listener, address) = listen("127.0.0.1:0").await;
+    let client = plain_http_client(address, Placement::Basic("client"));
+    let head = answer_once(listener, ok_response());
+    client
+        .public(Method::GET, &format!("http://{address}/keys"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect("an answer");
+    let head = head.await.expect("the request head");
+    assert!(!head.contains("authorization"), "{head}");
+}
+
+#[tokio::test]
+async fn a_bearer_request_sends_only_the_given_token() {
+    const TOKEN: &str = "access-token-value";
+    let (listener, address) = listen("127.0.0.1:0").await;
+    let client = plain_http_client(address, Placement::Basic("client"));
+    let head = answer_once(listener, ok_response());
+    let token = Secret::from(TOKEN.to_owned());
+    client
+        .with_bearer(Method::GET, &format!("http://{address}/userinfo"), &token)
+        .expect("allowed")
+        .send()
+        .await
+        .expect("an answer");
+    let head = head.await.expect("the request head");
+    assert!(
+        head.contains(&format!("authorization: bearer {TOKEN}")),
+        "{head}"
+    );
+    assert!(!head.contains(&SECRET.to_lowercase()), "{head}");
+}
+
+#[test]
+fn public_and_bearer_requests_keep_the_host_check() {
+    let client = Credentialed::oidc(Secret::from(SECRET.to_owned())).expect("make the client");
+    let token = Secret::from("token".to_owned());
+    assert!(matches!(
+        client.public(Method::GET, "https://other.example.org/keys"),
+        Err(Error::ForbiddenHost(_))
+    ));
+    assert!(matches!(
+        client.with_bearer(Method::GET, "https://other.example.org/userinfo", &token),
+        Err(Error::ForbiddenHost(_))
+    ));
+    assert!(
+        client
+            .with_bearer(
+                Method::GET,
+                "https://idm.example.org/oauth2/openid/crabby-streams/userinfo",
+                &token
+            )
+            .is_ok()
+    );
 }

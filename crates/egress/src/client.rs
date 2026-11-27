@@ -477,7 +477,7 @@ impl Credentialed {
         )
     }
 
-    pub fn request(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
+    fn checked(&self, url: &str) -> Result<Url, Error> {
         let url = parse(url)?;
         if !self
             .origins
@@ -491,9 +491,33 @@ impl Credentialed {
                 url.host_str().unwrap_or_default().to_owned(),
             ));
         }
+        Ok(url)
+    }
+
+    pub fn request(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
+        let url = self.checked(url)?;
         let credential = Credential {
             secret: &self.secret,
             placement: self.placement,
+        };
+        Ok(Request::new(&self.client, method, url, Some(credential)))
+    }
+
+    pub fn public(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
+        let url = self.checked(url)?;
+        Ok(Request::new(&self.client, method, url, None))
+    }
+
+    pub fn with_bearer<'a>(
+        &'a self,
+        method: Method,
+        url: &str,
+        token: &'a Secret,
+    ) -> Result<Request<'a>, Error> {
+        let url = self.checked(url)?;
+        let credential = Credential {
+            secret: token,
+            placement: Placement::Bearer,
         };
         Ok(Request::new(&self.client, method, url, Some(credential)))
     }

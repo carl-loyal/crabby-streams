@@ -50,6 +50,37 @@ the key, the users must log in again:
 
    openssl rand -base64 48 > storage-key
 
+State
+=====
+
+The server keeps the database in the systemd state directory. Systemd gives
+this directory in the ``STATE_DIRECTORY`` variable.
+
+Identity provider
+=================
+
+Make an OAuth2 client in Kanidm with the client ID of the build settings. Set
+this redirect URL:
+
+.. code-block:: text
+
+   <public-url>/link/callback
+
+The claims of the user set the language, the quality, the categories and the
+anime audio. The build settings give the names of the claims.
+
+Log in
+======
+
+Jellyfin clients log in only with Quick Connect:
+
+1. In the client, select Quick Connect. The client shows a code.
+2. Open ``<public-url>/link`` in a browser and log in with Kanidm.
+3. Type the code and select Authorize.
+
+On the same page, you can see and revoke the devices that can log in. If
+Kanidm revokes a user, the server revokes all devices of the user.
+
 Start
 =====
 
