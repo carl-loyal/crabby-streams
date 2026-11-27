@@ -1,0 +1,626 @@
+{"api": "quality", "method": "should_be_able_to_parse_repack", "title": "Anime Title - 2018 - (BD 1080p HEVC FLAC) [Dual Audio] [Group]", "version": 1}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "title": "Anime Title - 2018v2 - (BD 1080p HEVC FLAC) [Dual Audio] [Group]", "version": 2}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "title": "Anime Title - 2018 v2 - (BD 1080p HEVC FLAC) [Dual Audio] [Group]", "version": 2}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "title": "[SubsPlease] Anime Title - 01 (1080p) [B1F227CF]", "version": 1}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "title": "[SubsPlease] Anime Title - 01v2 (1080p) [B1F227CF]", "version": 2}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "title": "[SubsPlease] Anime Title - 01 v2 (1080p) [B1F227CF]", "version": 2}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "Movie.Title.HDTV.XviD-LOL"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 2, "title": "Movie.Title.Garnets.or.Gold.REAL.REAL.PROPER.HDTV.x264-W4F"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 1, "title": "Movie.Title.REAL.PROPER.720p.HDTV.x264-ORENJI-RP"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 1, "title": "Movie.Title.REAL.PROPER.HDTV.x264-KILLERS"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 1, "title": "Movie.Title.REAL.PROPER.720p.HDTV.x264-KILLERS"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "Movie.Title.New.Black.real.proper.720p.webrip.x264-2hd"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "Movie.Title.Super.Duper.Real.Proper.HDTV.x264-FTP"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "Movie.Title.PROPER.HDTV.x264-RiVER-RP"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 1, "title": "Movie.Title.PROPER.REAL.RERIP.1080p.BluRay.x264-TENEIGHTY"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "[MGS] - Movie.Title - Episode 02v2 - [D8B6C90D]"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "[Hatsuyuki] Movie Title - 07 [v2][848x480][23D8F455].avi"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "[DeadFish] Movie Title - 01v3 [720p][AAC]"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "[DeadFish] Movie Title Sword - 01v4 [720p][AAC]"}
+{"api": "quality", "method": "should_parse_reality_from_title", "real": 0, "title": "The Real Movie.Titlewives of Some Place - S01E01 - Why are we doing this?"}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.HDTV.XviD-LOL", "version": 1}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.Garnets.or.Gold.REAL.REAL.PROPER.HDTV.x264-W4F", "version": 2}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.REAL.PROPER.720p.HDTV.x264-ORENJI-RP", "version": 2}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.REAL.PROPER.HDTV.x264-KILLERS", "version": 2}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.REAL.PROPER.720p.HDTV.x264-KILLERS", "version": 2}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.New.Black.real.proper.720p.webrip.x264-2hd", "version": 2}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.Super.Duper.Real.Proper.HDTV.x264-FTP", "version": 2}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.PROPER.HDTV.x264-RiVER-RP", "version": 2}
+{"api": "quality", "method": "should_parse_version_from_title", "title": "Movie.Title.PROPER.REAL.RERIP.1080p.BluRay.x264-TENEIGHTY", "version": 2}
+{"api": "quality", "method": "should_parse_ultrahd_from_title", "resolution": 2160, "title": "Movie 2016 2160p 4K UltraHD BluRay DTS-HD MA 7 1 x264-Whatevs"}
+{"api": "quality", "method": "should_parse_ultrahd_from_title", "resolution": 2160, "title": "Movie 2016 2160p 4K UltraHD DTS-HD MA 7 1 x264-Whatevs"}
+{"api": "quality", "method": "should_parse_ultrahd_from_title", "resolution": 2160, "title": "Movie 2016 4K 2160p UltraHD BluRay AAC2 0 HEVC x265"}
+{"api": "quality", "method": "should_parse_ultrahd_from_title", "resolution": 2160, "title": "The Movie 2015 2160p UHD BluRay DTS x264-Whatevs"}
+{"api": "quality", "method": "should_parse_ultrahd_from_title", "resolution": 2160, "title": "The Movie 2015 2160p UHD BluRay FLAC 7 1 x264-Whatevs"}
+{"api": "quality", "method": "should_parse_ultrahd_from_title", "resolution": 2160, "title": "The Movie 2015 2160p Ultra HD BluRay DTS-HD MA 7 1 x264-Whatevs"}
+{"api": "quality", "method": "should_parse_ultrahd_from_title", "resolution": 2160, "title": "Into the Movie 2016 2160p Netflix WEBRip DD5 1 x264-Whatevs"}
+{"api": "movie", "languages_contain": ["English"], "method": "should_parse_language_english", "title": "Movie.Title.1994.English.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["English"], "method": "should_parse_language_english", "title": "Movie Title 1994 Eng 1080p XviD-GROUP"}
+{"api": "movie", "languages_contain": ["English"], "method": "should_parse_language_english", "title": "Movie Title 1994 EN 1080p XviD-GROUP"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_unknown", "title": "The Danish Movie 2015"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_unknown", "title": "Movie.Title.2018.2160p.WEBRip.x265.10bit.HDR.DD5.1-GASMASK"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_unknown", "title": "Movie.Title.2010.720p.BluRay.x264.-[YTS.LT]"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_unknown", "title": "Movie.Title.2010.SUBFRENCH.1080p.WEB.x264-GROUP"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_unknown", "title": "Movie.Title.2010.En.1080p.WEB.x264-GROUP"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_unknown", "title": "The.Irishman.2019.1080p.WEB.x264-GROUP"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie.Title.1994.French.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie Title : Other Title 2011 AVC.1080p.Blu-ray HD.VOSTFR.VFF"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie Title - Other Title 2011 Bluray 4k HDR HEVC AC3 VFF"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie Title  2019 AVC.1080p.Blu-ray Remux HD.VOSTFR.VFF"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie Title  : Other Title 2010 x264.720p.Blu-ray Rip HD.VOSTFR.VFF. ONLY"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie Title  2019 HEVC.2160p.Blu-ray 4K.VOSTFR.VFF. JATO"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie.Title.1956.MULTi.VF.Bluray.1080p.REMUX.AC3.x264"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie.Title.2016.ENG-ITA-FRA.AAC.1080p.WebDL.x264"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie Title 2016 (BDrip 1080p ENG-ITA-FRA) Multisub x264"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie.Title.2016.ENG-ITA-FRE.AAC.1080p.WebDL.x264"}
+{"api": "movie", "languages_contain": ["French"], "method": "should_parse_language_french", "title": "Movie Title 2016 (BDrip 1080p ENG-ITA-FRE) Multisub x264"}
+{"api": "movie", "languages_contain": ["French", "English"], "method": "should_parse_language_french_english", "title": "Movie 1990 1080p Eng Fra [mkvonly]"}
+{"api": "movie", "languages_contain": ["French", "English"], "method": "should_parse_language_french_english", "title": "Movie Directory 25 Anniversary 1990 Eng Fre Multi Subs 720p [H264 mp4]"}
+{"api": "movie", "languages_contain": ["French", "English"], "method": "should_parse_language_french_english", "title": "Foreign-Words-Here-Movie-(1990)-[DVDRip]-H264-Fra-Ac3-2-0-Eng-5-1"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie.Title.1994.Spanish.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie Title (2020)[BDRemux AVC 1080p][E-AC3 DD Plus 5.1 Castellano-Inglés Subs]"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie Title (2020) [UHDRemux2160p HDR][DTS-HD MA 5.1 AC3 5.1 Castellano - True-HD 7.1 Atmos Inglés Subs]"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie Title (2016) [UHDRemux 2160p SDR] [Castellano DD 5.1 - Inglés DTS-HD MA 5.1 Subs]"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie Title 2022 [HDTV 720p][Cap.101][AC3 5.1 Castellano][www.pctnew.ORG]"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie Title 2022 [HDTV 720p][Cap.206][AC3 5.1 Español Castellano]"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie Title 2022 [Remux-1080p 8-bit h264 DTS-HD MA 2.0][ES.EN]-HiFi"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie Title 2022 [BDRemux 1080p AVC ES DTS-HD MA 5.1 Subs][HDO].mkv"}
+{"api": "movie", "languages_contain": ["Spanish"], "method": "should_parse_language_spanish", "title": "Movie.Name.2022.BluRay.1080p.H264.DTS[EN+ES].[EN+ES+IT]"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.1994.German.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.2016.GERMAN.DUBBED.WS.WEBRiP.XviD.REPACK-TVP"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie Title 2016 - Kampfhaehne - mkv - by Videomann"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.2016.Ger.Dub.AAC.1080p.WebDL.x264-TKP21"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.2016.Ger.AAC.1080p.WebDL.x264-TKP21"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.2016.Hun/Ger/Ita.AAC.1080p.WebDL.x264-TKP21"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.2016.1080p.10Bit.HEVC.WEBRip.HIN-ENG-GER.DD5.1.H.265"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.2016.HU-IT-DE.AAC.1080p.WebDL.x264"}
+{"api": "movie", "languages_contain": ["German"], "method": "should_parse_language_german", "title": "Movie.Title.2016.SwissGerman.WEB-DL.h264-RlsGrp"}
+{"api": "movie", "languages_contain": ["Italian"], "method": "should_parse_language_italian", "title": "Movie.Title.1994.Italian.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Italian"], "method": "should_parse_language_italian", "title": "Movie.Title.2016.ENG-FRE-ITA.AAC.1080p.WebDL.x264"}
+{"api": "movie", "languages_contain": ["Italian"], "method": "should_parse_language_italian", "title": "Movie Title 2016 (BDrip 1080p ENG-FRE-ITA) Multisub x264"}
+{"api": "movie", "languages_contain": ["Danish"], "method": "should_parse_language_danish", "title": "Movie.Title.1994.Danish.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Dutch"], "method": "should_parse_language_dutch", "title": "Movie.Title.1994.Dutch.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Japanese"], "method": "should_parse_language_japanese", "title": "Movie.Title.1994.Japanese.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Japanese"], "method": "should_parse_language_japanese", "title": "Movie.Title (1988) 2160p HDR 5.1 Eng - Jap x265 10bit"}
+{"api": "movie", "languages_contain": ["Japanese"], "method": "should_parse_language_japanese", "title": "Movie Title (1985) (1080p.AC3 ITA-ENG-JAP)"}
+{"api": "movie", "languages_contain": ["Icelandic"], "method": "should_parse_language_icelandic", "title": "Movie.Title.1994.Icelandic.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Chinese"], "method": "should_parse_language_chinese", "title": "Movie.Title.1994.Chinese.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Russian"], "method": "should_parse_language_russian", "title": "Movie.Title.1994.Russian.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Russian"], "method": "should_parse_language_russian", "title": "Movie.Title.2020.WEB-DLRip.AVC.AC3.EN.RU.ENSub.RUSub-LOL"}
+{"api": "movie", "languages_contain": ["Russian"], "method": "should_parse_language_russian", "title": "Movie Title (2020) WEB-DL (720p) Rus-Eng"}
+{"api": "movie", "languages_contain": ["Romanian"], "method": "should_parse_language_romanian", "title": "Movie.Title.1994.Romanian.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Romanian"], "method": "should_parse_language_romanian", "title": "Movie.Title.1994.1080p.XviD.RoDubbed-LOL"}
+{"api": "movie", "languages_contain": ["Hindi"], "method": "should_parse_language_hindi", "title": "Movie.Title.1994.Hindi.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Thai"], "method": "should_parse_language_thai", "title": "Movie.Title.1994.Thai.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Bulgarian"], "method": "should_parse_language_bulgarian", "title": "Movie.Title.1994.Bulgarian.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Bulgarian"], "method": "should_parse_language_bulgarian", "title": "Movie.Title.1994.BGAUDIO.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Bulgarian"], "method": "should_parse_language_bulgarian", "title": "Movie.Title.1994.BG.AUDIO.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Portuguese (Brazil)"], "method": "should_parse_language_brazilian_portuguese", "title": "Movie.Title.1994.Dublado.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Portuguese (Brazil)"], "method": "should_parse_language_brazilian_portuguese", "title": "Movie.Title.2.2019.1080p.Bluray.Dublado.WWW.TPF.GRATIS"}
+{"api": "movie", "languages_contain": ["Portuguese (Brazil)"], "method": "should_parse_language_brazilian_portuguese", "title": "Movie.Title.2014.1080p.Bluray.Brazilian.WWW.TPF.GRATIS"}
+{"api": "movie", "languages_contain": ["Portuguese (Brazil)"], "method": "should_parse_language_brazilian_portuguese", "title": "Movie.Title.2014.1080p.AMZN.WEB-DL.DDP2.0.H.264.pt-BR.ENG-LCD"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.Polish.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.PL.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.PLDUB.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.DUBPL.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.PL-DUB.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.DUB-PL.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.PLLEK.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.LEKPL.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Polish"], "method": "should_parse_language_polish", "title": "Movie.Title.1994.PL-LEK.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_polish_subbed", "title": "Movie.Title.1994.PL-SUB.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_polish_subbed", "title": "Movie.Title.1994.PLSUB.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Unknown"], "method": "should_parse_language_polish_subbed", "title": "Movie.Title.1994.SUB-PL.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Vietnamese"], "method": "should_parse_language_vietnamese", "title": "Movie.Title.1994.Vietnamese.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Vietnamese"], "method": "should_parse_language_vietnamese", "title": "Movie.Title.1994.VIE.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Swedish"], "method": "should_parse_language_swedish", "title": "Movie.Title.1994.Swedish.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Norwegian"], "method": "should_parse_language_norwegian", "title": "Movie.Title.1994.Norwegian.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Finnish"], "method": "should_parse_language_finnish", "title": "Movie.Title.1994.Finnish.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Turkish"], "method": "should_parse_language_turkish", "title": "Movie.Title.1994.Turkish.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Portuguese"], "method": "should_parse_language_portuguese", "title": "Movie.Title.1994.Portuguese.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Flemish"], "method": "should_parse_language_flemish", "title": "Movie.Title.1994.Flemish.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Greek"], "method": "should_parse_language_greek", "title": "Movie.Title.1994.Greek.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Korean"], "method": "should_parse_language_korean", "title": "Movie.Title.1994.Korean.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Korean"], "method": "should_parse_language_korean", "title": "Movie Title [2006] BDRip 720p [Kor Rus] GROUP"}
+{"api": "movie", "languages_contain": ["Korean"], "method": "should_parse_language_korean", "title": "Movie.Title.2019.KOR.1080p.HDRip.H264.AAC-GROUP"}
+{"api": "movie", "languages_contain": ["Hungarian"], "method": "should_parse_language_hungarian", "title": "Movie.Title.1994.Hungarian.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Hebrew"], "method": "should_parse_language_hebrew", "title": "Movie.Title.1994.Hebrew.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Hebrew"], "method": "should_parse_language_hebrew", "title": "Movie.Title.1994.1080p.BluRay.HebDubbed.Also.English.x264-P2P"}
+{"api": "movie", "languages_contain": ["Lithuanian"], "method": "should_parse_language_lithuanian", "title": "Movie.Title.1994.AC3.LT.EN-CNN"}
+{"api": "movie", "languages_contain": ["Czech"], "method": "should_parse_language_czech", "title": "Movie.Title.1994.CZ.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Arabic"], "method": "should_parse_language_arabic", "title": "Movie.Title.2019.ARABIC.WEBRip.x264-VXT"}
+{"api": "movie", "languages_contain": ["Ukrainian"], "method": "should_parse_language_ukrainian", "title": "Movie.Title [1989, BDRip] MVO + DVO + UKR (MVO) + Sub"}
+{"api": "movie", "languages_contain": ["Ukrainian"], "method": "should_parse_language_ukrainian", "title": "Movie.Title (2006) BDRemux 1080p 2xUkr | Sub Ukr"}
+{"api": "movie", "languages_contain": ["Ukrainian"], "method": "should_parse_language_ukrainian", "title": "Movie.Title [1984, BDRip 720p] MVO + MVO + Dub + AVO + 3xUkr"}
+{"api": "movie", "languages_contain": ["Ukrainian"], "method": "should_parse_language_ukrainian", "title": "Movie.Title.2019.UKRAINIAN.WEBRip.x264-VXT"}
+{"api": "movie", "languages_contain": ["Ukrainian"], "method": "should_parse_language_ukrainian_multi", "title": "Movie.Title [1937, BDRip 1080p] Dub UKR/Eng + Sub rus"}
+{"api": "movie", "languages_contain": ["Ukrainian"], "method": "should_parse_language_ukrainian_multi", "title": "Movie.Title.[2003.BDRemux.1080p].Dub.MVO.(2xUkr/Fra).Sub.(Rus/Fra)"}
+{"api": "movie", "languages_contain": ["Persian"], "method": "should_parse_language_persian", "title": "Movie.Title.2019.PERSIAN.WEBRip.x264-VXT"}
+{"api": "movie", "languages_contain": ["Bengali"], "method": "should_parse_language_bengali", "title": "Movie.Title.2019.BENGALI.WEBRip.x264-VXT"}
+{"api": "movie", "languages_contain": ["Telugu"], "method": "should_parse_language_telugu", "title": "Movie Title (2018) Telugu DVDScr X264 AAC 700 MB"}
+{"api": "movie", "languages_contain": ["Telugu"], "method": "should_parse_language_telugu", "title": "Movie.Title.2022.Tel.WEBRip.x264-VXT"}
+{"api": "movie", "languages_contain": ["Telugu"], "method": "should_parse_language_telugu", "title": "Movie Title (2019) Proper HDRip - 720p - x264 - HQ Line Auds - [Telugu + Tamil + Hindi + English] - 1.1GB"}
+{"api": "movie", "languages_contain": ["Slovak"], "method": "should_parse_language_slovak", "title": "Movie.Title.1994.HDTV.x264.SK-iCZi"}
+{"api": "movie", "languages_contain": ["Slovak"], "method": "should_parse_language_slovak", "title": "Movie.Title.2019.1080p.HDTV.x265.iNTERNAL.SK-iCZi"}
+{"api": "movie", "languages_contain": ["Slovak"], "method": "should_parse_language_slovak", "title": "Movie.Title.2018.SLOVAK.DUAL.2160p.UHD.BluRay.x265-iCZi"}
+{"api": "movie", "languages_contain": ["Slovak"], "method": "should_parse_language_slovak", "title": "Movie.Title.1990.SLOVAK.HDTV.x264-iCZi"}
+{"api": "movie", "languages_contain": ["Latvian"], "method": "should_parse_language_latvian", "title": "Movie.Title.2022.LV.WEBRip.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Latvian"], "method": "should_parse_language_latvian", "title": "Movie.Title.2022.lv.WEBRip.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Latvian"], "method": "should_parse_language_latvian", "title": "Movie.Title.2022.LATVIAN.WEBRip.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Latvian"], "method": "should_parse_language_latvian", "title": "Movie.Title.2022.Latvian.WEBRip.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Latvian"], "method": "should_parse_language_latvian", "title": "Movie.Title.2022.1080p.WEB-DL.DDP5.1.Atmos.H.264.Lat.Eng"}
+{"api": "movie", "languages_contain": ["Latvian"], "method": "should_parse_language_latvian", "title": "Movie.Title.2022.1080p.WEB-DL.LAV.RUS-NPPK"}
+{"api": "languages", "languages_first": "Spanish (Latino)", "method": "should_parse_language_spanish_latino", "title": "Movie.Title.2019.720p_Eng-Spa(Latino)_MovieClubMx"}
+{"api": "languages", "languages_first": "Spanish (Latino)", "method": "should_parse_language_spanish_latino", "title": "Movie.Title.1.WEB-DL.720p.Complete.Latino.YG"}
+{"api": "languages", "languages_first": "Spanish (Latino)", "method": "should_parse_language_spanish_latino", "title": "Movie.Title.1080p.WEB.H264.Latino.YG"}
+{"api": "languages", "languages_first": "Spanish (Latino)", "method": "should_parse_language_spanish_latino", "title": "Movie Title latino"}
+{"api": "languages", "languages_first": "Spanish (Latino)", "method": "should_parse_language_spanish_latino", "title": "Movie Title (Temporada 11 Completa) Audio Dual Ingles/Latino 1920x1080"}
+{"api": "languages", "languages_first": "Spanish (Latino)", "method": "should_parse_language_spanish_latino", "title": "Movie title 7x4 audio latino"}
+{"api": "movie", "languages_contain": ["Catalan"], "method": "should_parse_language_catalan", "title": "Movie.Title.1994.Catalan.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Catalan"], "method": "should_parse_language_catalan", "title": "Movie.Title.2024.Catalán.1080p.XviD-LOL"}
+{"api": "movie", "languages_contain": ["Catalan"], "method": "should_parse_language_catalan", "title": "Movie.Title.(2024).(Catala.Spanish.Subs).WEBRip.1080p.x264-EAC3"}
+{"api": "movie", "languages_contain": ["Catalan"], "method": "should_parse_language_catalan", "title": "Movie.Title.(2024).(Spanish.Catala.English.Subs).BDRip.1080p.x264-EAC3"}
+{"api": "movie", "languages_contain": ["Catalan"], "method": "should_parse_language_catalan", "title": "Movie Title [2024] [BDrip 1080p-x264-AC3 5.1 català-español-english+sub]"}
+{"api": "languages", "languages_contain": ["Malayalam"], "method": "should_parse_language_malayalam", "title": "Movie Title (2024) Malayalam BRRip 1080p x264 DTS 5.1 E-subs-MBRHDRG"}
+{"api": "languages", "languages_contain": ["Malayalam"], "method": "should_parse_language_malayalam", "title": "Movie.Title.2024.Malayalam.1080p.AMZN.WEB-DL.DD+5.1.H.264-Shadow.BonsaiHD"}
+{"api": "languages", "languages_contain": ["Malayalam"], "method": "should_parse_language_malayalam", "title": "Movie.Title.2024.2160p.Malayalam.WEB-DL.H.265.SDR.DDP5.1-NbT"}
+{"api": "languages", "languages_contain": ["Kannada"], "method": "should_parse_language_kannada", "title": "Movie Title (2024) Kannada 1080p HD AVC MP4 x264 .9.8GB TEAMTR"}
+{"api": "languages", "languages_contain": ["Kannada"], "method": "should_parse_language_kannada", "title": "Movie.Title.2024.Kannada.1080p.AMZN.WEB-DL.DD+2.0.x264-Telly"}
+{"api": "languages", "languages_contain": ["Albanian"], "method": "should_parse_language_albanian", "title": "Movie Title (2024) Albanian 1080p HD AVC MP4 x264 .9.8GB TEAMTR"}
+{"api": "languages", "languages_contain": ["Albanian"], "method": "should_parse_language_albanian", "title": "Movie.Title.2024.Albanian.1080p.AMZN.WEB-DL.DD+2.0.x264-Telly"}
+{"api": "languages", "languages_contain": ["Afrikaans"], "method": "should_parse_language_afrikaans", "title": "Movie Title (2024) Afrikaans 1080p HD AVC MP4 x264 .9.8GB TEAMTR"}
+{"api": "languages", "languages_contain": ["Afrikaans"], "method": "should_parse_language_afrikaans", "title": "Movie.Title.2024.Afrikaans.1080p.AMZN.WEB-DL.DD+2.0.x264-Telly"}
+{"api": "languages", "languages_contain": ["Marathi"], "method": "should_parse_language_marathi", "title": "Movie Title 2015 Marathi 1080p WebRip x264 AC3 5.1 ESubs [TMB]"}
+{"api": "languages", "languages_contain": ["Marathi"], "method": "should_parse_language_marathi", "title": "Movie.Title.(2018).720p.CensorRip.Marathi.x264.AAC.-.LHDm@Telly"}
+{"api": "languages", "languages_contain": ["Tagalog"], "method": "should_parse_language_tagalog", "title": "Movie Title 2024 1080p Tagalog WEB-DL HEVC x265 BONE"}
+{"api": "languages", "languages_contain": ["Tagalog"], "method": "should_parse_language_tagalog", "title": "Movie.Title.2022.720p.Tagalog.WEB-DL.AAC.x264-Mkvking"}
+{"api": "languages", "languages_contain": ["Urdu"], "method": "should_parse_language_urdu", "title": "Movie Title 2024 1080p Urdu WEB-DL HEVC x265 BONE"}
+{"api": "languages", "languages_contain": ["Urdu"], "method": "should_parse_language_urdu", "title": "Movie.Title.2022.720p.Urdu.WEB-DL.AAC.x264-Mkvking"}
+{"api": "languages", "languages_contain": ["Romansh"], "method": "should_parse_language_romansh", "title": "The.Movie.Name.2016.Romansh.WEB-DL.h264-RlsGrp"}
+{"api": "languages", "languages_contain": ["Romansh"], "method": "should_parse_language_romansh", "title": "The.Movie.Name.2016.Rumantsch.WEB.DL.h264-RlsGrp"}
+{"api": "languages", "languages_contain": ["Romansh"], "method": "should_parse_language_romansh", "title": "The Movie Name 2016 Romansch WEB DL h264-RlsGrp"}
+{"api": "languages", "languages_contain": ["Mongolian"], "method": "should_parse_language_mongolian", "title": "Movie.Title.2025.Mongolian.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Mongolian"], "method": "should_parse_language_mongolian", "title": "Movie.Title.2025.Khalkha.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Georgian"], "method": "should_parse_language_georgian", "title": "Movie.Title.1994.Georgian.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Georgian"], "method": "should_parse_language_georgian", "title": "Movie.Title.2016.Geo.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Georgian"], "method": "should_parse_language_georgian", "title": "Movie.Title.2016.KA.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Georgian"], "method": "should_parse_language_georgian", "title": "Movie.Title.2016.RU-KA.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Irish"], "method": "should_parse_language_irish", "title": "Movie.Title.2016.Irish.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Irish"], "method": "should_parse_language_irish", "title": "Movie.Title.2016.Gaeilge.WEB-DL.h264"}
+{"api": "languages", "languages_contain": ["Irish"], "method": "should_parse_language_irish", "title": "Movie.Title.2016.EN-Irish.WEB-DL.h264"}
+{"api": "movie", "language_count": 2, "languages_contain": ["German", "Original"], "method": "should_add_original_language_to_german_release_with_dl_tag", "title": "The.Movie.Name.2016.German.DTS.DL.720p.BluRay.x264-RlsGrp"}
+{"api": "movie", "language_count": 1, "languages_contain": ["German"], "method": "should_not_add_original_language_to_german_release_when_title_contains_web_dl", "title": "The.Movie.Name.2016.GERMAN.WEB-DL.h264-RlsGrp"}
+{"api": "movie", "language_count": 1, "languages_contain": ["German"], "method": "should_not_add_original_language_to_german_release_when_title_contains_web_dl", "title": "The.Movie.Name.2016.GERMAN.WEB.DL.h264-RlsGrp"}
+{"api": "movie", "language_count": 1, "languages_contain": ["German"], "method": "should_not_add_original_language_to_german_release_when_title_contains_web_dl", "title": "The Movie Name 2016 GERMAN WEB DL h264-RlsGrp"}
+{"api": "movie", "language_count": 1, "languages_contain": ["German"], "method": "should_not_add_original_language_to_german_release_when_title_contains_web_dl", "title": "The.Movie.Name.2016.GERMAN.WEBDL.h264-RlsGrp"}
+{"api": "movie", "language_count": 1, "languages_contain": ["Original"], "method": "should_parse_original_title_from_release_name", "title": "Movie.Title.2025.Original.1080P.WEB.H264-RlsGrp"}
+{"api": "movie", "language_count": 1, "languages_contain": ["Original"], "method": "should_parse_original_title_from_release_name", "title": "Movie.Title.2025.Orig.1080P.WEB.H264-RlsGrp"}
+{"api": "movie", "language_count": 1, "languages_contain": ["Original"], "method": "should_parse_original_title_from_release_name", "title": "Movie Title 2025 [HEVC, HDR10, Dolby Vision, WEB-DL 2160p] [Hybrid] 3 XX + Original"}
+{"api": "movie", "language_count": 3, "languages_contain": ["German", "Original", "English"], "method": "should_add_original_language_and_english_to_german_release_with_ml_tag", "title": "The.Movie.Name.2023.German.ML.EAC3.720p.NF.WEB.H264-RlsGrp"}
+{"api": "quality", "method": "should_parse_ts", "resolution": 720, "source": "Telesync", "title": "Movie.Title.3.2017.720p.TSRip.x264.AAC-Ozlem", "version": 1}
+{"api": "quality", "method": "should_parse_ts", "resolution": 720, "source": "Telesync", "title": "Movie: Title (2024) TeleSynch 720p | HEVC-FILVOVAN", "version": 1}
+{"api": "quality", "method": "should_parse_cam", "source": "Cam", "title": "Movie Name 2018 NEW PROPER 720p HD-CAM X264 HQ-CPG", "version": 2}
+{"api": "quality", "method": "should_parse_cam", "source": "Cam", "title": "Movie Name (2022) 1080p HQCAM ENG x264 AAC - QRips", "version": 1}
+{"api": "quality", "method": "should_parse_cam", "source": "Cam", "title": "Movie Name (2018) 720p Hindi HQ CAMrip x264 AAC 1.4GB", "version": 1}
+{"api": "quality", "method": "should_parse_cam", "source": "Cam", "title": "Movie Name (2022) New HDCAMRip 1080p [Love Rulz]", "version": 1}
+{"api": "quality", "method": "should_parse_cam", "source": "Cam", "title": "Movie.Name.2024.NEWCAM.1080p.HEVC.AC3.English-RypS", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "S07E23 .avi ", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name S02E01 HDTV XviD 2HD", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name S05E11 PROPER HDTV XviD 2HD", "version": 2}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name S02E08 HDTV x264 FTP", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie.Name.2011.S02E01.WS.PDTV.x264-TLA", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name.2011.S02E01.WS.PDTV.x264-REPACK-TLA", "version": 2}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name S01E04 DSR x264 2HD", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name S01E04 Mexicos Death Train DSR x264 MiNDTHEGAP", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name S11E03 has no periods or extension HDTV", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name.S04E05.HDTV.XviD-LOL", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Some.Movie.S02E15.avi", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Some.Movie.S02E15.xvid", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Some.Movie.S02E15.divx", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Some.Movie.S03E06.HDTV-WiDE", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name.S10E27.WS.DSR.XviD-2HD", "version": 1}
+{"api": "quality", "method": "should_parse_sdtv_quality", "resolution": 480, "source": "Television", "title": "Movie Name.S03.TVRip.XviD-NOGRP", "version": 1}
+{"api": "quality", "method": "should_parse_dvd_quality", "source": "Dvd", "title": "Some.Movie.S03E06.DVDRip.XviD-WiDE", "version": 1}
+{"api": "quality", "method": "should_parse_dvd_quality", "source": "Dvd", "title": "Some.Movie.S03E06.DVD.Rip.XviD-WiDE", "version": 1}
+{"api": "quality", "method": "should_parse_dvd_quality", "source": "Dvd", "title": "the.Movie Name.1x13.circles.ws.xvidvd-tns", "version": 1}
+{"api": "quality", "method": "should_parse_dvd_quality", "source": "Dvd", "title": "the_movie.9x18.sunshine_days.ac3.ws_dvdrip_xvid-fov.avi", "version": 1}
+{"api": "quality", "method": "should_parse_dvd_quality", "source": "Dvd", "title": "The.Third.Movie Name.2008.DVDRip.360p.H264 iPod -20-40", "version": 1}
+{"api": "quality", "method": "should_parse_dvd_quality", "source": "Dvd", "title": "SomeMovie.2018.DVDRip.ts", "version": 1}
+{"api": "quality", "method": "should_parse_dvdr_quality", "modifier": "Remux", "resolution": 480, "source": "Dvd", "title": "Some.Movie.Magic.Rainbow.2007.DVD5.NTSC", "version": 1}
+{"api": "quality", "method": "should_parse_dvdr_quality", "modifier": "Remux", "resolution": 480, "source": "Dvd", "title": "Some.Movie.Magic.Rainbow.2007.DVD9.NTSC", "version": 1}
+{"api": "quality", "method": "should_parse_dvdr_quality", "modifier": "Remux", "resolution": 480, "source": "Dvd", "title": "Some.Movie.Magic.Rainbow.2007.DVDR.NTSC", "version": 1}
+{"api": "quality", "method": "should_parse_dvdr_quality", "modifier": "Remux", "resolution": 480, "source": "Dvd", "title": "Some.Movie.Magic.Rainbow.2007.DVD-R.NTSC", "version": 1}
+{"api": "quality", "method": "should_parse_dvdr_quality", "modifier": "Remux", "resolution": 480, "source": "Dvd", "title": "Some.Movie.2020.PAL.2xDVD9", "version": 1}
+{"api": "quality", "method": "should_parse_dvdr_quality", "modifier": "Remux", "resolution": 480, "source": "Dvd", "title": "Some.Movie.2000.2DVD5", "version": 1}
+{"api": "quality", "method": "should_parse_dvdr_quality", "modifier": "Remux", "resolution": 480, "source": "Dvd", "title": "Some.Movie.2005.PAL.MDVDR-SOMegRoUP", "version": 1}
+{"api": "quality", "method": "should_parse_webdl480p_quality", "resolution": 480, "source": "WebDl", "title": "Movie.Name.S01E10.The.Leviathan.480p.WEB-DL.x264-mSD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl480p_quality", "resolution": 480, "source": "WebDl", "title": "Movie.Name.S04E10.Glee.Actually.480p.WEB-DL.x264-mSD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl480p_quality", "resolution": 480, "source": "WebDl", "title": "Movie.Name.S06E11.The.Santa.Simulation.480p.WEB-DL.x264-mSD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl480p_quality", "resolution": 480, "source": "WebDl", "title": "Movie.Name.S02E04.480p.WEB.DL.nSD.x264-NhaNc3", "version": 1}
+{"api": "quality", "method": "should_parse_webdl480p_quality", "resolution": 480, "source": "WebDl", "title": "[HorribleSubs] Movie Title! 2018 [Web][MKV][h264][480p][AAC 2.0][Softsubs (HorribleSubs)]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl480p_quality", "resolution": 480, "source": "WebDl", "title": "[SubsPlease] Movie Title (540p) [AB649D32].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_webdl480p_quality", "resolution": 480, "source": "WebDl", "title": "[Erai-raws] Movie Title [540p][Multiple Subtitle].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_webrip480p_quality", "resolution": 480, "source": "WebRip", "title": "Movie.Name.1x04.ITA.WEBMux.x264-NovaRip", "version": 1}
+{"api": "quality", "method": "should_parse_bluray480p_quality", "resolution": 480, "source": "Bluray", "title": "Movie.Name (BD)(640x480(RAW) (BATCH 1) (1-13)", "version": 1}
+{"api": "quality", "method": "should_parse_bluray480p_quality", "resolution": 480, "source": "Bluray", "title": "Movie.Name.S01E05.480p.BluRay.DD5.1.x264-HiSD", "version": 1}
+{"api": "quality", "method": "should_parse_bluray480p_quality", "resolution": 480, "source": "Bluray", "title": "Movie.Name.S03E01-06.DUAL.BDRip.AC3.-HELLYWOOD", "version": 1}
+{"api": "quality", "method": "should_parse_bluray480p_quality", "resolution": 480, "source": "Bluray", "title": "Movie.Name.2011.LIMITED.BluRay.360p.H264-20-40", "version": 1}
+{"api": "quality", "method": "should_parse_bluray480p_quality", "resolution": 480, "source": "Bluray", "title": "Movie.Name.2011.BluRay.480i.DD.2.0.AVC.REMUX-FraMeSToR", "version": 1}
+{"api": "quality", "method": "should_parse_bluray480p_quality", "resolution": 480, "source": "Bluray", "title": "Movie.Name.2011.480i.DD.2.0.AVC.REMUX-FraMeSToR", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie Name - S01E01 - Title [HDTV]", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie Name - S01E01 - Title [HDTV-720p]", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie.Name S04E87 REPACK 720p HDTV x264 aAF", "version": 2}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "S07E23 - [HDTV-720p].mkv ", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie.Name - S22E03 - MoneyBART - HD TV.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie.Name.S08E05.720p.HDTV.X264-DIMENSION", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "E:\\Downloads\\tv\\Movie.Name.S01E01.720p.HDTV\\ajifajjjeaeaeqwer_eppj.avi", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie.Name.S01E08.Tourmaline.Nepal.720p.HDTV.x264-DHD", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie.Name.US.S12E17.HR.WS.PDTV.X264-DIMENSION", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie.Name.The.Lost.Pilots.Movie.HR.WS.PDTV.x264-DHD", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv720p_quality", "resolution": 720, "source": "Television", "title": "Movie.Name.The.Lost.Pilots.Movie.HR.WS.PDTV.x264-DHD-Remux.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv1080p_quality", "resolution": 1080, "source": "Television", "title": "Movie Name.S07E01.ARE.YOU.1080P.HDTV.X264-QCF", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv1080p_quality", "resolution": 1080, "source": "Television", "title": "Movie Name.S07E01.ARE.YOU.1080P.HDTV.x264-QCF", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv1080p_quality", "resolution": 1080, "source": "Television", "title": "Movie Name.S07E01.ARE.YOU.1080P.HDTV.proper.X264-QCF", "version": 2}
+{"api": "quality", "method": "should_parse_hdtv1080p_quality", "resolution": 1080, "source": "Television", "title": "Movie Name - S01E01 - Title [HDTV-1080p]", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv1080p_quality", "resolution": 1080, "source": "Television", "title": "Movie.Name.2020.1080i.HDTV.DD5.1.H.264-NOGRP", "version": 1}
+{"api": "quality", "method": "should_parse_hdtv2160p_quality", "resolution": 2160, "source": "Television", "title": "[NOGRP][国漫][诛仙][Movie Title 2022][19][HEVC][GB][4K]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name S01E04 Mexicos Death Train 720p WEB DL", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name S02E21 720p WEB DL DD5 1 H 264", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name S04E22 720p WEB DL DD5 1 H 264 NFHD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name - S11E06 - D-Yikes! - 720p WEB-DL.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Some.Movie.S02E15.720p.WEB-DL.DD5.1.H.264-SURFER", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "S07E23 - [WEBDL].mkv ", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name S04E22 720p WEB-DL DD5.1 H264-EbP.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name.S04.720p.Web-Dl.Dd5.1.h264-P2PACK", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name.S02E04.720p.WEB.DL.nSD.x264-NhaNc3", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name.S04E25.720p.iTunesHD.AVC-TVS", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name.S06E23.720p.WebHD.h264-euHD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name.2016.03.14.720p.WEB.x264-spamTV", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name.2016.03.14.720p.WEB.h264-spamTV", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie Name.S01E01.The.Insanity.Principle.720p.WEB-DL.DD5.1.H.264-BD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "[HorribleSubs] Movie Title! 2018 [Web][MKV][h264][720p][AAC 2.0][Softsubs (HorribleSubs)]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "[HorribleSubs] Movie Title! 2018 [Web][MKV][h264][AAC 2.0][Softsubs (HorribleSubs)]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie.Title.2013.960p.WEB-DL.AAC2.0.H.264-squalor", "version": 1}
+{"api": "quality", "method": "should_parse_webdl720p_quality", "resolution": 720, "source": "WebDl", "title": "Movie.Title.2021.DP.WEB.720p.DDP.5.1.H.264.PLEX", "version": 1}
+{"api": "quality", "method": "should_parse_webrip720p_quality", "resolution": 720, "source": "WebRip", "title": "Movie.Title.ITA.720p.WEBMux.x264-NovaRip", "version": 1}
+{"api": "quality", "method": "should_parse_webrip720p_quality", "resolution": 720, "source": "WebRip", "title": "Movie Name.S04E01.720p.WEBRip.AAC2.0.x264-NFRiP", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie Name S09E03 1080p WEB DL DD5 1 H264 NFHD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie Name S10E03 1080p WEB DL DD5 1 H 264 NFHD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.S08E01.1080p.WEB-DL.DD5.1.H264-NFHD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.S08E01.1080p.WEB-DL.proper.AAC2.0.H.264", "version": 2}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie Name S10E03 1080p WEB DL DD5 1 H 264 REPACK NFHD", "version": 2}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.S04E09.Swan.Song.1080p.WEB-DL.DD5.1.H.264-ECI", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.S06E11.The.Santa.Simulation.1080p.WEB-DL.DD5.1.H.264", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.Baby.S01E02.Night.2.[WEBDL-1080p].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.2016.03.14.1080p.WEB.x264-spamTV", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.2016.03.14.1080p.WEB.h264-spamTV", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.S01.1080p.WEB-DL.AAC2.0.AVC-TrollHD", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Series Title S06E08 1080p WEB h264-EXCLUSIVE", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Series Title S06E08 No One PROPER 1080p WEB DD5 1 H 264-EXCLUSIVE", "version": 2}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Series Title S06E08 No One PROPER 1080p WEB H 264-EXCLUSIVE", "version": 2}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "The.Movie.Name.S25E21.Pay.Pal.1080p.WEB-DL.DD5.1.H.264-NTb", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "The.Movie.Name.2017.1080p.WEB-DL.DD5.1.H.264.Remux.-NTb", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.2019.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTG", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.2020.1080p.AMZN.WEB...", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Name.2020.1080p.AMZN.WEB.", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie Title - 2020 1080p Viva MKV WEB", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "[HorribleSubs] Movie Title! 2018 [Web][MKV][h264][1080p][AAC 2.0][Softsubs (HorribleSubs)]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Title.2020.MULTi.1080p.WEB.H264-ALLDAYiN (S:285/L:11)", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie Title (2020) MULTi WEB 1080p x264-JiHEFF (S:317/L:28)", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Titles.2020.1080p.NF.WEB.DD2.0.x264-SNEAkY", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "The.Movie.2022.NORDiC.1080p.DV.HDR.WEB.H 265-NiDHUG", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie Title 2018 [WEB 1080p HEVC Opus] [Netaro]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie Title 2018 (WEB 1080p HEVC Opus) [Netaro]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl1080p_quality", "resolution": 1080, "source": "WebDl", "title": "Movie.Title.2024.German.Dubbed.DL.AAC.1080p.WEB.AVC-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_webrip1080p_quality", "resolution": 1080, "source": "WebRip", "title": "Movie.Name.S04E01.iNTERNAL.1080p.WEBRip.x264-QRUS", "version": 1}
+{"api": "quality", "method": "should_parse_webrip1080p_quality", "resolution": 1080, "source": "WebRip", "title": "Movie.Name.1x04.ITA.1080p.WEBMux.x264-NovaRip", "version": 1}
+{"api": "quality", "method": "should_parse_webrip1080p_quality", "resolution": 1080, "source": "WebRip", "title": "Movie.Name.2019.S02E07.Chapter.15.The.Believer.4Kto1080p.DSNYP.Webrip.x265.10bit.EAC3.5.1.Atmos.GokiTAoE", "version": 1}
+{"api": "quality", "method": "should_parse_webrip1080p_quality", "resolution": 1080, "source": "WebRip", "title": "Movie.Title.2019.1080p.AMZN.WEB-Rip.DDP.5.1.HEVC", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie.Name.2016.03.14.2160p.WEB.x264-spamTV", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie.Name.2016.03.14.2160p.WEB.h264-spamTV", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie.Name.2016.03.14.2160p.WEB.PROPER.h264-spamTV", "version": 2}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "[HorribleSubs] Movie Title! 2018 [Web][MKV][h264][2160p][AAC 2.0][Softsubs (HorribleSubs)]", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie Name 2020 WEB-DL 4K H265 10bit HDR DDP5.1 Atmos-PTerWEB", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "The.Movie.2022.NORDiC.2160p.DV.HDR.WEB.H.265-NiDHUG", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie.Name.2024.German.Dubbed.DL.AAC.2160p.DV.HDR.WEB.HEVC-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie.Name.2024.German.AC3D.DL.2160p.Hybrid.WEB.DV.HDR10Plus.HEVC-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie.Name.2024.German.Atmos.Dubbed.DL.2160p.Hybrid.WEB.DV.HDR10Plus.HEVC-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_webdl2160p_quality", "resolution": 2160, "source": "WebDl", "title": "Movie.Name.2024.German.EAC3D.DL.2160p.Hybrid.WEB.DV.HDR10Plus.HEVC-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_webrip2160p_quality", "resolution": 2160, "source": "WebRip", "title": "Movie Name S01E01.2160P AMZN WEBRIP DD2.0 HI10P X264-TROLLUHD", "version": 1}
+{"api": "quality", "method": "should_parse_webrip2160p_quality", "resolution": 2160, "source": "WebRip", "title": "Movie ADD Name S01E01.2160P AMZN WEBRIP DD2.0 X264-TROLLUHD", "version": 1}
+{"api": "quality", "method": "should_parse_webrip2160p_quality", "resolution": 2160, "source": "WebRip", "title": "Movie.Name.S01E01.2160p.AMZN.WEBRip.DD2.0.Hi10p.X264-TrollUHD", "version": 1}
+{"api": "quality", "method": "should_parse_webrip2160p_quality", "resolution": 2160, "source": "WebRip", "title": "Movie Name S01E01 2160p AMZN WEBRip DD2.0 Hi10P x264-TrollUHD", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.S03E01-06.DUAL.Bluray.AC3.-HELLYWOOD.avi", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie Name - S01E03 - Come Fly With Me - 720p BluRay.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie Name.S03E01.The Electric Can Opener Fluctuation.m2ts", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.S01E02.Chained.Heat.[Bluray720p].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "[FFF] Movie Name - 01 [BD][720p-AAC][0601BED4]", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "[coldhell] Movie v3 [BD720p][03192D4C]", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "[RandomRemux] Movie - 01 [720p BD][043EA407].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "[Kaylith] Movie Friends Movies - 01 [BD 720p AAC][B7EEE164].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.S03E01-06.DUAL.Blu-ray.AC3.-HELLYWOOD.avi", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.S03E01-06.DUAL.720p.Blu-ray.AC3.-HELLYWOOD.avi", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "[Elysium]Movie.Name.01(BD.720p.AAC.DA)[0BB96AD8].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.S01E01.33.720p.HDDVD.x264-SiNNERS.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.S01E07.RERIP.720p.BluRay.x264-DEMAND", "version": 2}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.2016.2018.720p.MBluRay.x264-CRUELTY.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.2019.720p.MBLURAY.x264-MBLURAYFANS.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name2017.720p.MBluRay.x264-TREBLE.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.2.Parte.2.ITA-ENG.720p.BDMux.DD5.1.x264-DarkSideMux", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Hunter.2018.720p.Blu-ray.Remux.AVC.FLAC.2.0-SiCFoI", "version": 1}
+{"api": "quality", "method": "should_parse_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.Name.2011.720p.DD.2.0.AVC.REMUX-FraMeSToR", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie Title - S01E03 - Come Fly With Me - 1080p BluRay.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.S02E13.1080p.BluRay.x264-AVCDVD", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.S01E02.Chained.Heat.[Bluray1080p].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "[FFF] Movie no Muromi-san - 10 [BD][1080p-FLAC][0C4091AF]", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "[coldhell] Movie v2 [BD1080p][5A45EABE].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "[Kaylith] Movie Friends Specials - 01 [BD 1080p FLAC][429FD8C7].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "[Zurako] Log Movie - 01 - The Movie (BD 1080p AAC) [7AE12174].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.S03E01-06.DUAL.1080p.Blu-ray.AC3.-HELLYWOOD.avi", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "[Coalgirls]_Movie!!_01_(1920x1080_Blu-ray_FLAC)_[8370CB8F].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2016.2018.1080p.MBluRay.x264-CRUELTY.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2019.1080p.MBLURAY.x264-MBLURAYFANS.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Name2017.1080p.MBluRay.x264-TREBLE.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2011.UHD.BluRay.DD5.1.HDR.x265-CtrlHD/ctrlhd-rotpota-1080p.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie Name 2005 1080p UHD BluRay DD+7.1 x264-LoRD.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2011.1080p.UHD.BluRay.DD5.1.HDR.x265-CtrlHD.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2016.German.DTS.DL.1080p.UHDBD.x265-TDO.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2021.1080p.BDLight.x265-AVCDVD", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2012.German.DL.1080p.UHD2BD.x264-QfG", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2005.1080p.HDDVDRip.x264", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2019.German.DL.1080p.HDR.UHDBDRip.AV1-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2014.German.OPUS.DL.1080p.UHDBDRiP.HDR.AV1-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.1999.German.DL.1080p.HDR.UHDBDRip.AV1-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_bluray1080p_quality", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.1993.Uncut.German.DL.1080p.HDR.UHDBDRip.h265-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.S01E02.Chained.Heat.[Bluray2160p].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "[FFF] Movie no Movie-san - 10 [BD][2160p-FLAC][0C4091AF]", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "[coldhell] Movie v2 [BD2160p][5A45EABE].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "[Kaylith] Movie Friends Specials - 01 [BD 2160p FLAC][429FD8C7].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "[Zurako] Log Movie - 01 - The Movie (BD 2160p AAC) [7AE12174].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.S03E01-06.DUAL.2160p.Blu-ray.AC3.-HELLYWOOD.avi", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "[Coalgirls]_Movie!!_01_(3840x2160_Blu-ray_FLAC)_[8370CB8F].mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2016.2018.2160p.MBluRay.x264-CRUELTY.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2019.2160p.MBLURAY.x264-MBLURAYFANS.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2017.2160p.MBluRay.x264-TREBLE.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Name.2020.German.UHDBD.2160p.HDR10.HEVC.EAC3.DL-pmHD.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2014.2160p.UHD.BluRay.X265-IAMABLE.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2014.2160p.BDRip.AAC.7.1.HDR10.x265.10bit-Markll", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.1956.German.DL.2160p.HDR.UHDBDRip.h266-GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_bluray2160p_quality", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2021.4K.HDR.2160P.UHDBDRip.HEVC-10bit.GROUP", "version": 1}
+{"api": "quality", "method": "should_parse_bluray576p_quality", "resolution": 576, "source": "Bluray", "title": "Movie.Name.2004.576p.BDRip.x264-HANDJOB", "version": 1}
+{"api": "quality", "method": "should_parse_bluray576p_quality", "resolution": 576, "source": "Bluray", "title": "Movie.Title.S01E05.576p.BluRay.DD5.1.x264-HiSD", "version": 1}
+{"api": "quality", "method": "should_parse_remux720p_as_bluray720p_quality", "resolution": 720, "source": "Bluray", "title": "Movie.1993.720p.BluRay.REMUX.AVC.FLAC.2.0-BLURANiUM", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2016.REMUX.1080p.BluRay.AVC.DTS-HD.MA.5.1-iFT", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2008.REMUX.1080p.Bluray.AVC.DTS-HR.MA.5.1-LEGi0N", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2008.BDREMUX.1080p.Bluray.AVC.DTS-HR.MA.5.1-LEGi0N", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.M.2008.USA.BluRay.Remux.1080p.MPEG-2.DD.5.1-TDD", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2018.1080p.BluRay.REMUX.MPEG-2.DTS-HD.MA.5.1-EPSiLON", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.II.2003.4K.BluRay.Remux.1080p.AVC.DTS-HD.MA.5.1-BMF", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie Title 2022 (BDRemux 1080p HEVC FLAC) [Netaro]", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "[Vodes] Movie Title - Other Title (2020) [BDRemux 1080p HEVC Dual-Audio]", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "This.Wonderful.Movie.1991.German.ML.1080p.BluRay.AVC-GeRMaNSCeNEGRoUP", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2011.1080p.DD.2.0.AVC.REMUX-FraMeSToR", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie Name 2018 1080p BluRay Hybrid-REMUX AVC TRUEHD 5.1 Dual Audio-ZR-", "version": 1}
+{"api": "quality", "method": "should_parse_remux1080p_quality", "modifier": "Remux", "resolution": 1080, "source": "Bluray", "title": "Movie.Name.2018.1080p.BluRay.Hybrid-REMUX.AVC.TRUEHD.5.1.Dual.Audio-ZR-", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2016.REMUX.2160p.BluRay.AVC.DTS-HD.MA.5.1-iFT", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie.Name.2008.REMUX.2160p.Bluray.AVC.DTS-HR.MA.5.1-LEGi0N", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.1980.2160p.UHD.BluRay.Remux.HDR.HEVC.DTS-HD.MA.5.1-PmP.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie.Title.2016.T1.UHDRemux.2160p.HEVC.Dual.AC3.5.1-TrueHD.5.1.Sub", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "[Dolby Vision] Movie.Title.S07.MULTi.UHD.BLURAY.REMUX.DV-NoTag", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie.Name.2020.German.UHDBD.2160p.HDR10.HEVC.EAC3.DL.Remux-pmHD.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie Name (2021) [Remux-2160p x265 HDR 10-BIT DTS-HD MA 7.1]-FraMeSToR.mkv", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "This.Wonderful.Movie.1991.German.ML.2160p.BluRay.HEVC-GeRMaNSCeNEGRoUP", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie.Name.2011.2160p.DD.2.0.AVC.REMUX-FraMeSToR", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie Name 2018 2160p BluRay Hybrid-REMUX AVC TRUEHD 5.1 Dual Audio-ZR-", "version": 1}
+{"api": "quality", "method": "should_parse_remux2160p_quality", "modifier": "Remux", "resolution": 2160, "source": "Bluray", "title": "Movie.Name.2018.2160p.BluRay.Hybrid-REMUX.AVC.TRUEHD.5.1.Dual.Audio-ZR-", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2013.BDISO", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2005.MULTi.COMPLETE.BLURAY-VLS", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie Name (2012) Bluray ISO [USENET-TURK]", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie Name.1993..BD25.ISO", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2012.Bluray.1080p.3D.AVC.DTS-HD.MA.5.1.iso", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.1996.Bluray.ISO", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Random.Title.2010.1080p.HD.DVD.AVC.DDP.5.1-GRouP", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie Title 2005 1080p USA Blu-ray AVC DTS-HD MA 5.1-PTP", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie Title 2014 1080p Blu-ray AVC DTS-HD MA 5.1-PTP", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie Title 1976 2160p UHD Blu-ray DTS-HD MA 5.1 DV HDR HEVC-UNTOUCHED", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie Title 2004 1080p FRA Blu-ray VC-1 TrueHD 5.1-HDBEE", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "BD25.Movie.Title.1994.1080p.DTS-HD", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.1997.1080p.NL.BD-50", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie Title 2009 3D BD 2009 UNTOUCHED", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.1982.1080p.HD.DVD.VC-1.DD+.5.1", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2007.1080p.HD.DVD.DD+.AVC", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2008.1080i.XXX.Blu-ray.MPEG-2.LPCM2.0.ISO", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2008.BONUS.GERMAN.SUBBED.COMPLETE.BLURAY", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "The German 2021 Bluray AVC", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "German.Only.Movie.2021.French.1080p.BluRay.AVC-UNTAVC", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.Title.2008.US.Directors.Cut.UHD.BD66.Blu-ray", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "Movie.2009.Blu.ray.AVC.DTS.HD.MA.5.1", "version": 1}
+{"api": "quality", "method": "should_parse_brdisk_1080p_quality", "modifier": "BrDisk", "resolution": 1080, "source": "Bluray", "title": "[BD]Movie.Title.2008.2023.1080p.COMPLETE.BLURAY-RlsGrp", "version": 1}
+{"api": "quality", "method": "should_parse_raw_quality", "modifier": "RawHd", "resolution": 1080, "source": "Television", "title": "Movie.Title.2015.Open.Matte.1080i.HDTV.DD5.1.MPEG2", "version": 1}
+{"api": "quality", "method": "should_parse_raw_quality", "modifier": "RawHd", "resolution": 1080, "source": "Television", "title": "Movie.Title.2009.1080i.HDTV.AAC2.0.MPEG2-PepelefuF", "version": 1}
+{"api": "quality", "method": "quality_parse", "source": "Unknown", "title": "Some.Movie.S02E15", "version": 1}
+{"api": "quality", "method": "quality_parse", "source": "Unknown", "title": "Movie Name - 11x11 - Quickie", "version": 1}
+{"api": "quality", "method": "quality_parse", "source": "Unknown", "title": "Movie.Name.S01E01.webm", "version": 1}
+{"api": "quality", "method": "quality_parse", "source": "Unknown", "title": "Movie.Title.S01E01.The.Web.MT-dd", "version": 1}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie - 2018 [HDTV-1080p]"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.S10E09.Eddie.Murphy.The.Honeydrippers.1080i.UPSCALE.HDTV.DD5.1.MPEG2-zebra"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.2018.Bluray720p"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.2018.Bluray1080p"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.2018.Bluray2160p"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.2018.848x480.dvd"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.2018.848x480.Bluray"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.2018.1280x720.Bluray"}
+{"api": "quality", "method": "should_parse_full_quality_from_name", "resolution_from": "Name", "source_from": "Name", "title": "Movie.Title.2018.1920x1080.Bluray"}
+{"api": "quality", "method": "should_parse_resolution_from_name", "resolution_from": "Name", "source_from": "Unknown", "title": "Movie.Title.2018.848x480"}
+{"api": "quality", "method": "should_parse_resolution_from_name", "resolution_from": "Name", "source_from": "Unknown", "title": "Movie.Title.2018.1280x720"}
+{"api": "quality", "method": "should_parse_resolution_from_name", "resolution_from": "Name", "source_from": "Unknown", "title": "Movie.Title.2018.1920x1080"}
+{"api": "quality", "method": "should_parse_source_from_name", "resolution_from": "Unknown", "source_from": "Name", "title": "Movie.Title.2011.S02E01.WS.PDTV.x264-REPACK-TLA"}
+{"api": "quality", "method": "should_parse_source_from_name", "resolution_from": "Unknown", "source_from": "Name", "title": "Movie.Title.S01E01.Bluray"}
+{"api": "quality", "method": "should_parse_source_from_name", "resolution_from": "Unknown", "source_from": "Name", "title": "Movie.Title.S01E01.HD.TV"}
+{"api": "quality", "method": "should_parse_source_from_name", "resolution_from": "Unknown", "source_from": "Name", "title": "Movie.Title.S01E01.SD.TV"}
+{"api": "quality", "method": "should_parse_quality_from_extension", "resolution_from": "Extension", "source_from": "Extension", "title": "Movie.Title.S01E02.Chained.Heat.mkv"}
+{"api": "quality", "method": "should_parse_quality_from_extension", "resolution_from": "Extension", "source_from": "Extension", "title": "Movie Name - S01E01 - Title.avi"}
+{"api": "quality", "method": "should_parse_quality_from_extension", "resolution_from": "Extension", "source_from": "Extension", "title": "Movie.Title..9x18.sunshine_days.avi"}
+{"api": "quality", "method": "should_parse_quality_from_extension", "resolution_from": "Extension", "source_from": "Extension", "title": "[CR] Movie Title - 004 [48CE2D0F].avi"}
+{"api": "quality", "method": "should_parse_resolution_from_name_and_source_from_extension", "resolution_from": "Name", "source_from": "Extension", "title": "Movie.Name.S01E02.Chained.Heat.1080p.mkv"}
+{"api": "quality", "method": "should_parse_resolution_from_name_and_source_from_extension", "resolution_from": "Name", "source_from": "Extension", "title": "Movie Name - S01E01 - Title.720p.avi"}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "repack": true, "title": "Movie Title 2018 REPACK 720p HDTV x264 aAF", "version": 2}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "repack": true, "title": "Movie.Title.2018.REPACK.720p.HDTV.x264-aAF", "version": 2}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "repack": true, "title": "Movie.Title.2018.REPACK2.720p.HDTV.x264-aAF", "version": 3}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "repack": false, "title": "Movie.Title.2018.PROPER.720p.HDTV.x264-aAF", "version": 2}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "repack": true, "title": "Movie.Title.2018.RERIP.720p.BluRay.x264-DEMAND", "version": 2}
+{"api": "quality", "method": "should_be_able_to_parse_repack", "repack": true, "title": "Movie.Title.2018.RERIP2.720p.BluRay.x264-DEMAND", "version": 3}
+{"api": "group", "method": "should_parse_release_group", "release_group": "LOL", "title": "Movie.2009.S01E14.English.HDTV.XviD-LOL"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie 2009 S01E14 English HDTV XviD LOL"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Acropolis Now S05 EXTRAS DVDRip XviD RUNNER"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "RUNNER", "title": "Punky.Brewster.S01.EXTRAS.DVDRip.XviD-RUNNER"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "C4TV", "title": "2020.NZ.2011.12.02.PDTV.XviD-C4TV"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "OSiTV", "title": "Some.Movie.S03E115.DVDRip.XviD-OSiTV"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Some Movie - S01E01 - Pilot [HTDV-480p]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Some Movie - S01E01 - Pilot [HTDV-720p]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Some Movie - S01E01 - Pilot [HTDV-1080p]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "Cyphanix", "title": "Movie.Name.S04E13.720p.WEB-DL.AAC2.0.H.264-Cyphanix"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie.Name.S02E01.720p.WEB-DL.DD5.1.H.264.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Series Title S01E01 Episode Title"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie.Name- 2014-06-02 - Some Movie.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie.Name S12E17 May 23, 2014.mp4"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie.Name - S01E08 - Transistrië, Zuid-Ossetië en Abchazië SDTV.avi"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "rl", "title": "Movie.Name 10x11 - Wild Movies Cant Be Broken [rl].avi"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "DIMENSION", "title": "[ www.Torrenting.com ] - Movie.Name.S03E14.720p.HDTV.X264-DIMENSION"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "2HD", "title": "Movie.Name S02E09 HDTV x264-2HD [eztv]-[rarbg.com]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "7s-Movie.Name-s02e01-720p.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "MeGusta", "title": "The.Movie.Name.720p.HEVC.x265-MeGusta-Pre"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "NTb", "title": "Blue.Movie.Name.S08E05.The.Movie.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb-Rakuv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "SiNNERS", "title": "Movie.Name.S01E13.720p.BluRay.x264-SiNNERS-Rakuvfinhel"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "aAF", "title": "Movie.Name.S01E01.INTERNAL.720p.HDTV.x264-aAF-RakuvUS-Obfuscated"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "NTb", "title": "Movie.Name.2018.720p.WEBRip.DDP5.1.x264-NTb-postbot"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "NTb", "title": "Movie.Name.2018.720p.WEBRip.DDP5.1.x264-NTb-xpost"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "CasStudio", "title": "Movie.Name.S02E24.1080p.AMZN.WEBRip.DD5.1.x264-CasStudio-AsRequested"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "NTb", "title": "Movie.Name.S04E11.Lamster.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb-AlternativeToRequested"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "NTb", "title": "Movie.Name.S16E04.Third.Wheel.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb-GEROV"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "NTb", "title": "Movie.NameS10E06.Kid.n.Play.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb-Z0iDS3N"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "MaG", "title": "Movie.Name.S02E06.The.House.of.Lords.DVDRip.x264-MaG-Chamele0n"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Some.Movie.2013.1080p.BluRay.REMUX.AVC.DTS-X.MA.5.1"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Some.Movie.2013.1080p.BluRay.REMUX.AVC.DTS-MA.5.1"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie.Name.2013.1080p.BluRay.REMUX.AVC.DTS-ES.MA.5.1"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "D-Z0N3", "title": "SomeMovie.1080p.BluRay.DTS-X.264.-D-Z0N3.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "Blu-bits", "title": "SomeMovie.1080p.BluRay.DTS.x264.-Blu-bits.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "DX-TV", "title": "SomeMovie.1080p.BluRay.DTS.x264.-DX-TV.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "FTW-HS", "title": "SomeMovie.1080p.BluRay.DTS.x264.-FTW-HS.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "VH-PROD", "title": "SomeMovie.1080p.BluRay.DTS.x264.-VH-PROD.mkv"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "D-Z0N3", "title": "Some.Dead.Movie.2006.1080p.BluRay.DTS.x264.D-Z0N3"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "YTS.LT", "title": "Movie.Title.2010.720p.BluRay.x264.-[YTS.LT]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "ROUGH", "title": "The.Movie.Title.2013.720p.BluRay.x264-ROUGH [PublicHD]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Some.Really.Bad.Movie.Title.[2021].1080p.WEB-HDRip.Dual.Audio.[Hindi.[Clean]. .English].x264.AAC.DD.2.0.By.Full4Movies.mkv-xpost"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "Vyndros", "title": "The.Movie.Title.2013.1080p.10bit.AMZN.WEB-DL.DDP5.1.HEVC-Vyndros"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "YTS.AG", "title": "Movie.Name.2022.1080p.BluRay.x264-[YTS.AG]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "VARYG", "title": "Movie.Name.2022.1080p.BluRay.x264-VARYG"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie.Title.2019.1080p.AMZN.WEB-Rip.DDP.5.1.HEVC"}
+{"api": "group", "method": "should_parse_release_group", "release_group": null, "title": "Movie Name (2017) [2160p REMUX] [HEVC DV HYBRID HDR10+ Dolby TrueHD Atmos 7 1 24-bit Audio English] [Data Lass]"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "DataLass", "title": "Movie Name (2017) [2160p REMUX] [HEVC DV HYBRID HDR10+ Dolby TrueHD Atmos 7 1 24-bit Audio English]-DataLass"}
+{"api": "group", "method": "should_parse_release_group", "release_group": "TAoE", "title": "Movie Name (2017) (Showtime) (1080p.BD.DD5.1.x265-TheSickle[TAoE])"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Joy", "title": "Movie Name (2020) [2160p x265 10bit S82 Joy]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "QxR", "title": "Movie Name (2003) (2160p BluRay X265 HEVC 10bit HDR AAC 7.1 Tigole) [QxR]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Joy", "title": "Ode To Joy (2009) (2160p BluRay x265 10bit HDR Joy)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "E.N.D", "title": "Movie Name (2001) 1080p NF WEB-DL DDP2.0 x264-E.N.D"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "YTS.MX", "title": "Movie Name (2020) [1080p] [WEBRip] [5.1] [YTS.MX]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "KRaLiMaRKo", "title": "Movie Name.2018.1080p.Blu-ray.Remux.AVC.DTS-HD.MA.5.1.KRaLiMaRKo"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "FreetheFish", "title": "Ode To Joy (2009) (2160p BluRay x265 10bit HDR FreetheFish)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "afm72", "title": "Ode To Joy (2009) (2160p BluRay x265 10bit HDR afm72)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": null, "title": "Ode To Joy (2009) (2160p BluRay x265 10bit HDR)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Anna", "title": "Movie Name (2012) (1080p BluRay x265 HEVC 10bit AC3 2.0 Anna)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Joy", "title": "Movie Name (2019) (1080p BluRay x265 HEVC 10bit AAC 7.1 Q22 Joy)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Bandi", "title": "Movie Name (2019) (2160p BluRay x265 HEVC 10bit HDR AAC 7.1 Bandi)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Ghost", "title": "Movie Name (2009) (1080p HDTV x265 HEVC 10bit AAC 2.0 Ghost)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Tigole", "title": "Movie Name in the Movie (2017) (1080p BluRay x265 HEVC 10bit AAC 7.1 Tigole)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Tigole", "title": "Mission - Movie Name - Movie Protocol (2011) (1080p BluRay x265 HEVC 10bit AAC 7.1 Tigole)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Silence", "title": "Movie Name (1990) (1080p BluRay x265 HEVC 10bit AAC 5.1 Silence)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Kappa", "title": "Happy Movie Name (1999) (1080p BluRay x265 HEVC 10bit AAC 5.1 Korean Kappa)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "MONOLITH", "title": "Movie Name (2007) Open Matte (1080p AMZN WEB-DL x265 HEVC 10bit AAC 5.1 MONOLITH)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Qman", "title": "Movie-Name (2019) (1080p BluRay x265 HEVC 10bit DTS 7.1 Qman)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "RZeroX", "title": "Movie Name - Hell to Ticket (2018) + Extras (1080p BluRay x265 HEVC 10bit AAC 5.1 RZeroX)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "SAMPA", "title": "Movie Name (2013) (Diamond Luxe Edition) + Extras (1080p BluRay x265 HEVC 10bit EAC3 7.1 SAMPA)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Silence", "title": "Movie Name 1984 (2020) (1080p AMZN WEB-DL x265 HEVC 10bit EAC3 5.1 Silence)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "PSA", "title": "The.Movie.of.the.Name.1991.REMASTERED.720p.10bit.BluRay.6CH.x265.HEVC-PSA"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "theincognito", "title": "Movie Name 2016 (1080p BluRay x265 HEVC 10bit DDP 5.1 theincognito)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "t3nzin", "title": "Movie Name - A History of Movie (2017) (1080p AMZN WEB-DL x265 HEVC 10bit EAC3 2.0 t3nzin)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Vyndros", "title": "Movie Name (2019) (1080p BluRay x265 HEVC 10bit AAC 7.1 Vyndros)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "HDO", "title": "Movie Name (2015) [BDRemux 1080p AVC ES-CAT-EN DTS-HD MA 5.1 Subs][HDO]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "HDO", "title": "Movie Name (2015) [BDRemux 1080p AVC EN-CAT-ES DTS-HD MA 5.1 Subs][HDO]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "HDO", "title": "Movie Name (2017) [BDRemux 1080p AVC ES DTS 5.1 - EN DTS-HD MA 7.1 Subs][HDO]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "HDO", "title": "Movie Name (2006) [BDRemux 1080p AVC ES DTS-HD MA 2.0 - EN DTS-HD MA 5.1 Sub][HDO]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": null, "title": "Movie Name (2015) [BDRemux 1080p AVC ES-CAT-EN DTS-HD MA 5.1 Subs]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": null, "title": "Movie Name (2015) [BDRemux 1080p AVC EN-CAT-ES DTS-HD MA 5.1 Subs]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": null, "title": "Movie Name (2015) [BDRemux 1080p AVC EN-ES-CAT DTS-HD MA 5.1 Subs]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "DusIctv", "title": "Another Crappy Anime Movie Name 1999 [DusIctv] [Blu-ray][MKV][h264][1080p][DTS-HD MA 5.1][Dual Audio][Softsubs (DusIctv)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "DHD", "title": "Another Crappy Anime Movie Name 1999 [DHD] [Blu-ray][MKV][h264][1080p][AAC 5.1][Dual Audio][Softsubs (DHD)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "SEV", "title": "Another Crappy Anime Movie Name 1999 [SEV] [Blu-ray][MKV][h265 10-bit][1080p][FLAC 5.1][Dual Audio][Softsubs (SEV)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "CtrlHD", "title": "Another Crappy Anime Movie Name 1999 [CtrlHD] [Blu-ray][MKV][h264][720p][AC3 2.0][Dual Audio][Softsubs (CtrlHD)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "-ZR-", "title": "Crappy Anime Movie Name 2017 [-ZR-] [Blu-ray][MKV][h264][1080p][TrueHD 5.1][Dual Audio][Softsubs (-ZR-)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "XZVN", "title": "Crappy Anime Movie Name 2017 [XZVN] [Blu-ray][MKV][h264][1080p][TrueHD 5.1][Dual Audio][Softsubs (XZVN)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "ADC", "title": "Crappy Anime Movie Name 2017 [ADC] [Blu-ray][M2TS (A)][16:9][h264][1080p][TrueHD 5.1][Dual Audio][Softsubs (ADC)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Koten_Gars", "title": "Crappy Anime Movie Name 2017 [Koten_Gars] [Blu-ray][MKV][h264][1080p][TrueHD 5.1][Dual Audio][Softsubs (Koten_Gars)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "RH", "title": "Crappy Anime Movie Name 2017 [RH] [Blu-ray][MKV][h264 10-bit][1080p][FLAC 5.1][Dual Audio][Softsubs (RH)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Kametsu", "title": "Yet Another Anime Movie 2012 [Kametsu] [Blu-ray][MKV][h264 10-bit][1080p][FLAC 5.1][Dual Audio][Softsubs (Kametsu)]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "BluDragon", "title": "Another.Anime.Film.Name.2016.JPN.Blu-Ray.Remux.AVC.DTS-MA.BluDragon"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "r00t", "title": "A Movie in the Name (1964) (1080p BluRay x265 r00t)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "HONE", "title": "Movie Title (2022) (2160p ATV WEB-DL Hybrid H265 DV HDR DDP Atmos 5.1 English - HONE)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "HONE", "title": "Movie Title (2009) (2160p PMTP WEB-DL Hybrid H265 DV HDR10+ DDP Atmos 5.1 English - HONE)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "GiLG", "title": "Movie Title (2022) (1080p PCOK WEB-DL H265 DV HDR DDP Atmos 5.1 English - GiLG)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "GiLG", "title": "Movie Title (2022) Extended (2160p PCOK WEB-DL H265 DV HDR DDP Atmos 5.1 English - GiLG)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "ZØNEHD", "title": "Why.Cant.You.Use.Normal.Characters.2021.2160p.UHD.HDR10+.BluRay.TrueHD.Atmos.7.1.x265-ZØNEHD"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Tigole", "title": "Movie.Should.Not.Use.Dots.2022.1080p.BluRay.x265.10bit.Tigole)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": null, "title": "Movie.Should.Not.Use.Dots.2022.1080p.BluRay.x265.10bit.Tigole"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "HQMUX", "title": "Movie.Title.2005.2160p.UHD.BluRay.TrueHD 7.1.Atmos.x265 - HQMUX"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "VARYG", "title": "Movie.Name.2022.1080p.BluRay.x264-VARYG (Blue Lock, Multi-Subs)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Vyndros", "title": "Movie Title (2023) (1080p BluRay x265 SDR AAC 2.0 English Vyndros)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "YIFY", "title": "Movie Title (2010) 1080p BrRip x264 - YIFY"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "YIFY", "title": "Movie Title (2011) [BluRay] [1080p] [YTS.MX] [YIFY]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "YTS", "title": "Movie Title (2014) [BluRay] [1080p] [YIFY] [YTS]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "YTS.LT", "title": "Movie Title (2018) [BluRay] [1080p] [YIFY] [YTS.LT]"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "QxR", "title": "Movie Title (2016) (1080p AMZN WEB-DL x265 HEVC 10bit EAC3 5 1 RZeroX) QxR"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "QxR", "title": "Movie Title (2016) (1080p AMZN WEB-DL x265 HEVC 10bit EAC3 5 1 Garshasp) QxR"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "TMd", "title": "Movie Title 2024 mUHD 10Bits DoVi HDR10 2160p BluRay DD 5 1 x265 - TMd"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "TMd", "title": "Movie Title 2024 mUHD 10Bits DoVi HDR10 2160p BluRay DD 5 1 x265 TMd"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Eml HDTeam", "title": "Movie Title (2024) 2160p WEB-DL ESP DD+ 5.1 ING DD+ 5.1 Atmos DV HDR H.265-Eml HDTeam"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "EML HDTeam", "title": "Movie Title(2023) 1080p SkySHO WEB-DL ESP DD+ 5.1 H.264-EML HDTeam"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "LMain", "title": "Movie Title (2022) BDFull 1080p DTS-HD MA 5.1 AVC LMain"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "DarQ", "title": "Movie Title (2024) (1080p BluRay x265 SDR DDP 5.1 English - DarQ)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "BEN THE MEN", "title": "Movie Title (2024) (1080p BluRay x265 SDR DDP 5.1 English -BEN THE MEN"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "126811", "title": "Movie Title 2024 2160p WEB-DL DoVi HDR10+ H265 DDP 5.1 Atmos-126811"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "QxR", "title": "Movie Title (2025) (1080p BluRay x265 SDR DDP Atmos 7.1 English - Celdra QxR)"}
+{"api": "group", "method": "should_parse_exception_release_group", "release_group": "Celdra", "title": "Movie Title (2025) (1080p BluRay x265 Celdra)"}
+{"api": "group", "method": "should_not_include_extension_in_release_group", "release_group": "archivist", "title": "C:\\Test\\Doctor.Series.2005.s01e01.internal.bdrip.x264-archivist.mkv"}
+{"api": "group", "method": "should_not_include_language_in_release_group", "release_group": "SKGTV", "title": "Some.Movie.S02E04.720p.WEBRip.x264-SKGTV English"}
+{"api": "group", "method": "should_not_include_language_in_release_group", "release_group": "SKGTV", "title": "Some.Movie.S02E04.720p.WEBRip.x264-SKGTV_English"}
+{"api": "group", "method": "should_not_include_language_in_release_group", "release_group": "SKGTV", "title": "Some.Movie.S02E04.720p.WEBRip.x264-SKGTV.English"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-RP"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-RP-RP"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Obfuscation"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-NZBgeek"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-1"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-sample.mkv"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Scrambled"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-postbot"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-xpost"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Rakuv"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Rakuv02"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Rakuvfinhel"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Obfuscated"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-WhiteRev"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-BUYMORE"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-AsRequested"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-AlternativeToRequested"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-GEROV"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Z0iDS3N"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-Chamele0n"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-4P"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "EVO", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-EVO-4Planet"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "DON", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-DON-AlteZachen"}
+{"api": "group", "method": "should_not_include_bad_suffix_in_release_group", "release_group": "HarrHD", "title": "Some.Movie.2019.1080p.BDRip.X264.AC3-HarrHD-RePACKPOST"}
+{"api": "group", "method": "should_parse_anime_release_groups", "release_group": "FFF", "title": "[FFF] Invaders of the Movies!! - S01E11 - Someday, With Movies"}
+{"api": "group", "method": "should_parse_anime_release_groups", "release_group": "HorribleSubs", "title": "[HorribleSubs] Invaders of the Movies!! - S01E12 - Movies Going Well!!"}
+{"api": "group", "method": "should_parse_anime_release_groups", "release_group": "Anime-Koi", "title": "[Anime-Koi] Movies - S01E06 - Guys From Movies"}
+{"api": "group", "method": "should_parse_anime_release_groups", "release_group": "Anime-Koi", "title": "[Anime-Koi] Movies - S01E07 - A High-Grade Movies"}
+{"api": "group", "method": "should_parse_anime_release_groups", "release_group": "Anime-Koi", "title": "[Anime-Koi] Kami-sama Movies 2 - 01 [h264-720p][28D54E2C]"}
+{"api": "group", "method": "should_not_parse_anime_hash_as_release_group", "release_group": null, "title": "Terrible.Anime.Title.2020.DBOX.480p.x264-iKaos [v3] [6AFFEF6B]"}

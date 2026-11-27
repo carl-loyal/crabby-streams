@@ -23,6 +23,7 @@ let
     fileset = lib.fileset.unions [
       cargoSources
       (root + "/settings.toml")
+      (root + "/crates/parse/tests/data")
     ];
   };
 
@@ -207,7 +208,8 @@ in
           for document in $(find . -name '*.rst'); do
             rst2pseudoxml --exit-status=1 "$document" >/dev/null
           done
-          if LC_ALL=C grep -rlP '[^\x00-\x7F]' .; then
+          if find . -path ./crates/parse/tests/data -prune -o -type f -print0 \
+            | LC_ALL=C xargs -0 grep -lP '[^\x00-\x7F]'; then
             echo "These files have characters that are not ASCII"
             exit 1
           fi

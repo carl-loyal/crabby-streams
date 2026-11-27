@@ -1,0 +1,275 @@
+mod class;
+mod exec;
+mod syntax;
+mod tables;
+
+use exec::Exec;
+pub use syntax::Error;
+
+pub fn decimal_value(letter: char) -> Option<u32> {
+    class::decimal_value(letter)
+}
+use syntax::Node;
+
+#[derive(Debug)]
+pub struct Regex {
+    root: Node,
+    group_count: usize,
+    names: Vec<(String, usize)>,
+    anchored: bool,
+}
+
+fn starts_anchored(node: &Node) -> bool {
+    match node {
+        Node::LineStart { multiline: false } | Node::TextStart => true,
+        Node::Concat(nodes) => nodes.first().is_some_and(starts_anchored),
+        Node::Alternation(branches) => branches.iter().all(starts_anchored),
+        Node::Group { node, .. } | Node::Atomic(node) => starts_anchored(node),
+        _ => false,
+    }
+}
+
+impl Regex {
+    pub fn new(pattern: &str) -> Result<Self, Error> {
+        let syntax = syntax::parse(pattern)?;
+        Ok(Self {
+            anchored: starts_anchored(&syntax.root),
+            root: syntax.root,
+            group_count: syntax.group_count,
+            names: syntax.names,
+        })
+    }
+
+    pub fn group_index(&self, name: &str) -> Option<usize> {
+        if let Ok(number) = name.parse::<usize>() {
+            return (number < self.group_count).then_some(number);
+        }
+        self.names
+            .binary_search_by(|(known, _)| known.as_str().cmp(name))
+            .ok()
+            .map(|found| self.names[found].1)
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.find(text).is_some()
+    }
+
+    pub fn find<'r, 't>(&'r self, text: &'t str) -> Option<Match<'r, 't>> {
+        self.find_at(text, 0)
+    }
+
+    pub fn find_at<'r, 't>(&'r self, text: &'t str, from: usize) -> Option<Match<'r, 't>> {
+        let mut exec = Exec::new(text);
+        let mut start = from;
+        loop {
+            if self.anchored && start > 0 {
+                return None;
+            }
+            exec.captures.clear();
+            let mut end = start;
+            if exec.run(&self.root, start, false, &mut |_, reached| {
+                end = reached;
+                true
+            }) {
+                return Some(Match {
+                    regex: self,
+                    text,
+                    start,
+                    end,
+                    captures: std::mem::take(&mut exec.captures),
+                });
+            }
+            if exec.exhausted {
+                return None;
+            }
+            start += text[start..].chars().next()?.len_utf8();
+        }
+    }
+
+    pub fn find_iter<'r, 't>(&'r self, text: &'t str) -> Matches<'r, 't> {
+        Matches {
+            regex: self,
+            text,
+            next: Some(0),
+        }
+    }
+
+    pub fn replace_all(&self, text: &str, replacement: &str) -> String {
+        self.replace_all_with(text, |found| found.expand(replacement))
+    }
+
+    pub fn replace_all_with(
+        &self,
+        text: &str,
+        mut replace: impl FnMut(&Match<'_, '_>) -> String,
+    ) -> String {
+        let mut output = String::with_capacity(text.len());
+        let mut copied = 0;
+        for found in self.find_iter(text) {
+            output.push_str(&text[copied..found.start]);
+            output.push_str(&replace(&found));
+            copied = found.end;
+        }
+        output.push_str(&text[copied..]);
+        output
+    }
+}
+
+pub struct Matches<'r, 't> {
+    regex: &'r Regex,
+    text: &'t str,
+    next: Option<usize>,
+}
+
+impl<'r, 't> Iterator for Matches<'r, 't> {
+    type Item = Match<'r, 't>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let from = self.next?;
+        let Some(found) = self.regex.find_at(self.text, from) else {
+            self.next = None;
+            return None;
+        };
+        self.next = if found.end > found.start {
+            Some(found.end)
+        } else {
+            self.text[found.end..]
+                .chars()
+                .next()
+                .map(|letter| found.end + letter.len_utf8())
+        };
+        Some(found)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capture<'t> {
+    text: &'t str,
+    start: usize,
+    end: usize,
+}
+
+impl<'t> Capture<'t> {
+    pub fn as_str(&self) -> &'t str {
+        &self.text[self.start..self.end]
+    }
+
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    pub fn end(&self) -> usize {
+        self.end
+    }
+}
+
+#[derive(Debug)]
+pub struct Match<'r, 't> {
+    regex: &'r Regex,
+    text: &'t str,
+    start: usize,
+    end: usize,
+    captures: Vec<exec::Capture>,
+}
+
+impl<'t> Match<'_, 't> {
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    pub fn as_str(&self) -> &'t str {
+        &self.text[self.start..self.end]
+    }
+
+    fn whole(&self) -> Capture<'t> {
+        Capture {
+            text: self.text,
+            start: self.start,
+            end: self.end,
+        }
+    }
+
+    fn by_index(&self, index: usize) -> impl DoubleEndedIterator<Item = Capture<'t>> + '_ {
+        let whole = (index == 0).then(|| self.whole());
+        whole.into_iter().chain(
+            self.captures
+                .iter()
+                .filter(move |capture| index != 0 && capture.group == index)
+                .map(|capture| Capture {
+                    text: self.text,
+                    start: capture.start,
+                    end: capture.end,
+                }),
+        )
+    }
+
+    pub fn captures(&self, name: &str) -> impl DoubleEndedIterator<Item = Capture<'t>> + '_ {
+        let index = self.regex.group_index(name);
+        index
+            .into_iter()
+            .flat_map(move |index| self.by_index(index))
+    }
+
+    pub fn group(&self, name: &str) -> Option<Capture<'t>> {
+        self.captures(name).next_back()
+    }
+
+    pub fn number(&self, index: usize) -> Option<Capture<'t>> {
+        self.by_index(index).next_back()
+    }
+
+    pub fn value(&self, name: &str) -> &'t str {
+        self.group(name).map_or("", |capture| capture.as_str())
+    }
+
+    pub fn success(&self, name: &str) -> bool {
+        self.group(name).is_some()
+    }
+
+    pub fn expand(&self, replacement: &str) -> String {
+        let mut output = String::with_capacity(replacement.len());
+        let mut rest = replacement;
+        while let Some(found) = rest.find('$') {
+            output.push_str(&rest[..found]);
+            rest = &rest[found + 1..];
+            if let Some(after) = rest.strip_prefix('$') {
+                output.push('$');
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix('&') {
+                output.push_str(self.as_str());
+                rest = after;
+            } else if let Some((name, after)) = rest
+                .strip_prefix('{')
+                .and_then(|inner| inner.split_once('}'))
+                .filter(|(name, _)| self.regex.group_index(name).is_some())
+            {
+                output.push_str(self.value(name));
+                rest = after;
+            } else {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                let valid = (1..=digits).rev().find(|length| {
+                    rest[..*length]
+                        .parse::<usize>()
+                        .is_ok_and(|number| number < self.regex.group_count)
+                });
+                match valid {
+                    Some(length) => {
+                        let number = rest[..length].parse().unwrap_or(0);
+                        output.push_str(self.number(number).map_or("", |capture| capture.as_str()));
+                        rest = &rest[length..];
+                    }
+                    None => output.push('$'),
+                }
+            }
+        }
+        output.push_str(rest);
+        output
+    }
+}
+
+#[cfg(test)]
+mod tests;

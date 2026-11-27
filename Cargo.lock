@@ -268,6 +268,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabby-parse"
+version = "0.1.0"
+dependencies = [
+ "crabby-regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabby-regex"
+version = "0.1.0"
+
+[[package]]
 name = "crabby-streams"
 version = "0.1.0"
 dependencies = [
