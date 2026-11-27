@@ -1,0 +1,208 @@
+use std::sync::LazyLock;
+
+use crabby_parse::{Definition, Flavor};
+
+use crate::data::{self, Sizes};
+use crate::format::{CustomFormat, Release};
+use crate::{catalog, guide};
+
+const MOVIE_MAXIMUM_LIMIT: f64 = 2000.0;
+const MOVIE_PREFERRED_LIMIT: f64 = 1999.0;
+const SERIES_MAXIMUM_LIMIT: f64 = 1000.0;
+const SERIES_PREFERRED_LIMIT: f64 = 995.0;
+const ANIME_SCORE_SET_PREFIX: &str = "anime";
+const MOVIE_SIZE_KIND: &str = "movie";
+const ANIME_SIZE_KIND: &str = "anime";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizeLimits {
+    pub minimum: f64,
+    pub preferred: Option<f64>,
+    pub maximum: Option<f64>,
+}
+
+struct Rank {
+    quality: &'static str,
+    rank: usize,
+    allowed: bool,
+}
+
+pub struct Profile {
+    data: &'static data::Profile,
+    flavor: Flavor,
+    formats: Vec<(&'static CustomFormat, i32)>,
+    ranks: Vec<Rank>,
+    sizes: Option<&'static Sizes>,
+}
+
+fn format_ids(flavor: Flavor, profile: &'static data::Profile) -> Vec<&'static str> {
+    let mut ids: Vec<&'static str> = Vec::new();
+    let mut add = |id: &'static str| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for id in &profile.formats {
+        add(id);
+    }
+    for group in &guide(flavor).groups {
+        if !group.default || !group.profiles.contains(&profile.id) {
+            continue;
+        }
+        for format in &group.formats {
+            if format.required || format.default {
+                add(&format.id);
+            }
+        }
+    }
+    ids
+}
+
+fn size_table(flavor: Flavor, profile: &data::Profile) -> Option<&'static Sizes> {
+    let sizes = &guide(flavor).sizes;
+    match &profile.size_table {
+        Some(id) => sizes.iter().find(|table| &table.id == id),
+        None => {
+            let anime = profile
+                .score_set
+                .as_deref()
+                .is_some_and(|set| set.starts_with(ANIME_SCORE_SET_PREFIX));
+            let kind = if anime {
+                ANIME_SIZE_KIND
+            } else {
+                MOVIE_SIZE_KIND
+            };
+            sizes.iter().find(|table| table.kind == kind)
+        }
+    }
+}
+
+impl Profile {
+    fn new(flavor: Flavor, profile: &'static data::Profile) -> Self {
+        let catalog = catalog(flavor);
+        let formats = format_ids(flavor, profile)
+            .into_iter()
+            .map(|id| {
+                let format = catalog
+                    .get(id)
+                    .expect("the build script checks each format");
+                (format, format.score(profile.score_set.as_deref()))
+            })
+            .collect();
+        let count = profile.items.len();
+        let ranks = profile
+            .items
+            .iter()
+            .enumerate()
+            .flat_map(|(position, item)| {
+                let rank = count - 1 - position;
+                let names: Vec<&'static str> = if item.qualities.is_empty() {
+                    vec![item.name.as_str()]
+                } else {
+                    item.qualities.iter().map(String::as_str).collect()
+                };
+                names.into_iter().map(move |quality| Rank {
+                    quality,
+                    rank,
+                    allowed: item.allowed,
+                })
+            })
+            .collect();
+        Self {
+            data: profile,
+            flavor,
+            formats,
+            ranks,
+            sizes: size_table(flavor, profile),
+        }
+    }
+
+    pub fn slug(&self) -> &'static str {
+        &self.data.slug
+    }
+
+    pub fn name(&self) -> &'static str {
+        &self.data.name
+    }
+
+    pub fn flavor(&self) -> Flavor {
+        self.flavor
+    }
+
+    pub fn language(&self) -> Option<&'static str> {
+        self.data.language.as_deref()
+    }
+
+    pub fn minimum_format_score(&self) -> i32 {
+        self.data.min_format_score
+    }
+
+    pub fn formats(&self) -> &[(&'static CustomFormat, i32)] {
+        &self.formats
+    }
+
+    pub fn qualities(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.ranks.iter().map(|rank| rank.quality)
+    }
+
+    pub fn rank(&self, definition: &Definition) -> Option<usize> {
+        self.ranks
+            .iter()
+            .find(|rank| rank.quality == definition.name)
+            .filter(|rank| rank.allowed)
+            .map(|rank| rank.rank)
+    }
+
+    pub fn matched(&self, release: &Release) -> Vec<(&'static CustomFormat, i32)> {
+        self.formats
+            .iter()
+            .filter(|(format, _)| format.matches(release))
+            .copied()
+            .collect()
+    }
+
+    pub fn score(&self, release: &Release) -> i32 {
+        self.matched(release).iter().map(|(_, score)| score).sum()
+    }
+
+    pub fn size_limits(&self, definition: &Definition) -> Option<SizeLimits> {
+        let (maximum_limit, preferred_limit) = match self.flavor {
+            Flavor::Movie => (MOVIE_MAXIMUM_LIMIT, MOVIE_PREFERRED_LIMIT),
+            Flavor::Series => (SERIES_MAXIMUM_LIMIT, SERIES_PREFERRED_LIMIT),
+        };
+        let size = self
+            .sizes?
+            .qualities
+            .iter()
+            .find(|size| size.quality == definition.name)?;
+        Some(SizeLimits {
+            minimum: size.min,
+            preferred: (size.preferred < preferred_limit).then_some(size.preferred),
+            maximum: (size.max < maximum_limit).then_some(size.max),
+        })
+    }
+}
+
+fn build(flavor: Flavor) -> Vec<Profile> {
+    guide(flavor)
+        .profiles
+        .iter()
+        .map(|profile| Profile::new(flavor, profile))
+        .collect()
+}
+
+static MOVIE_PROFILES: LazyLock<Vec<Profile>> = LazyLock::new(|| build(Flavor::Movie));
+static SERIES_PROFILES: LazyLock<Vec<Profile>> = LazyLock::new(|| build(Flavor::Series));
+
+pub fn profiles(flavor: Flavor) -> &'static [Profile] {
+    match flavor {
+        Flavor::Movie => &MOVIE_PROFILES,
+        Flavor::Series => &SERIES_PROFILES,
+    }
+}
+
+pub fn profile(flavor: Flavor, slug: &str) -> Option<&'static Profile> {
+    profiles(flavor)
+        .iter()
+        .find(|profile| profile.slug() == slug)
+}

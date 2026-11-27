@@ -2,7 +2,7 @@ use crabby_parse::{Flavor, Language, parse_episode_title, parse_movie_title, qua
 
 use crate::data::{Condition, Format, Test};
 use crate::format::source_id;
-use crate::{CustomFormat, Release, ReleaseType, catalog};
+use crate::{CustomFormat, Release, ReleaseType, catalog, profile, profiles};
 
 const MOVIE_X265_HD: &str = "dc98083864ea246d05a42df0d05f81cc";
 const MOVIE_REPACK_PROPER: &str = "e7718d7a3ce595f289bfee26adc178f5";
@@ -209,4 +209,82 @@ fn series_sources_use_the_sonarr_numbers() {
             .unwrap_or_else(|| panic!("a series quality {name}"));
         assert_eq!(source_id(Flavor::Series, definition), id, "{name}");
     }
+}
+
+fn definition(flavor: Flavor, name: &str) -> &'static crabby_parse::Definition {
+    qualities(flavor)
+        .iter()
+        .find(|definition| definition.name == name)
+        .unwrap_or_else(|| panic!("a quality {name}"))
+}
+
+#[test]
+fn each_profile_names_known_qualities_and_a_size_table() {
+    for flavor in [Flavor::Movie, Flavor::Series] {
+        for profile in profiles(flavor) {
+            for quality in profile.qualities() {
+                definition(flavor, quality);
+            }
+            let limits = profile.size_limits(definition(flavor, "Bluray-720p"));
+            assert!(limits.is_some(), "{}", profile.slug());
+        }
+    }
+}
+
+#[test]
+fn profiles_take_format_items_and_default_groups() {
+    let movie = profile(Flavor::Movie, "hd-bluray-web").expect("a movie profile");
+    assert_eq!(movie.formats().len(), 41);
+    let sum: i32 = movie.formats().iter().map(|(_, score)| score).sum();
+    assert_eq!(sum, -119_707);
+    let anime = profile(Flavor::Series, "anime-remux-1080p").expect("an anime profile");
+    assert_eq!(anime.formats().len(), 57);
+    let sum: i32 = anime.formats().iter().map(|(_, score)| score).sum();
+    assert_eq!(sum, -36_391);
+    let score = |name: &str| {
+        anime
+            .formats()
+            .iter()
+            .find(|(format, _)| format.name() == name)
+            .map(|(_, score)| *score)
+    };
+    assert_eq!(score("v0"), Some(-51));
+    assert_eq!(score("Dubs Only"), Some(-10_000));
+    assert_eq!(score("Anime Dual Audio"), Some(0));
+}
+
+#[test]
+fn ranks_follow_the_profile_order_and_groups() {
+    let movie = profile(Flavor::Movie, "hd-bluray-web").expect("a movie profile");
+    let rank = |name| movie.rank(definition(Flavor::Movie, name));
+    assert!(rank("Bluray-1080p") > rank("WEBDL-1080p"));
+    assert_eq!(rank("WEBDL-1080p"), rank("WEBRip-1080p"));
+    assert!(rank("WEBRip-1080p") > rank("Bluray-720p"));
+    assert_eq!(rank("Remux-1080p"), None);
+    assert_eq!(rank("Unknown"), None);
+}
+
+#[test]
+fn size_limits_treat_the_service_maximum_as_unlimited() {
+    let movie = profile(Flavor::Movie, "hd-bluray-web").expect("a movie profile");
+    let limits = movie
+        .size_limits(definition(Flavor::Movie, "Bluray-720p"))
+        .expect("limits");
+    assert_eq!(limits.minimum, 25.7);
+    assert_eq!(limits.preferred, None);
+    assert_eq!(limits.maximum, None);
+}
+
+#[test]
+fn a_release_scores_the_sum_of_its_profile_formats() {
+    let movie = profile(Flavor::Movie, "hd-bluray-web").expect("a movie profile");
+    let parsed =
+        parse_movie_title("Movie.2019.REPACK.1080p.BluRay.x265-GRP", false).expect("a title");
+    let release = Release::movie(&parsed, &parsed.languages, Some(Language::English));
+    let matched = movie.matched(&release);
+    let names: Vec<&str> = matched.iter().map(|(format, _)| format.name()).collect();
+    assert!(names.contains(&"Repack/Proper"), "{names:?}");
+    assert!(names.contains(&"x265 (HD)"), "{names:?}");
+    let sum: i32 = matched.iter().map(|(_, score)| score).sum();
+    assert_eq!(movie.score(&release), sum);
 }

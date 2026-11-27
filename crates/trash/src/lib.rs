@@ -1,11 +1,13 @@
 mod data;
 mod format;
+mod profile;
 
 use std::sync::LazyLock;
 
 use crabby_parse::Flavor;
 
 pub use format::{CustomFormat, Release, ReleaseType};
+pub use profile::{Profile, SizeLimits, profile, profiles};
 
 static DATA: LazyLock<data::Data> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/trash.json")))
