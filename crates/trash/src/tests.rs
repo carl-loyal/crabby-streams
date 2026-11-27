@@ -2,7 +2,10 @@ use crabby_parse::{Flavor, Language, parse_episode_title, parse_movie_title, qua
 
 use crate::data::{Condition, Format, Test};
 use crate::format::source_id;
-use crate::{CustomFormat, Release, ReleaseType, catalog, profile, profiles};
+use crate::{
+    Candidate, CustomFormat, Protocol, Rejection, Release, ReleaseType, aggregate_languages,
+    catalog, evaluate, profile, profiles, rank,
+};
 
 const MOVIE_X265_HD: &str = "dc98083864ea246d05a42df0d05f81cc";
 const MOVIE_REPACK_PROPER: &str = "e7718d7a3ce595f289bfee26adc178f5";
@@ -287,4 +290,195 @@ fn a_release_scores_the_sum_of_its_profile_formats() {
     assert!(names.contains(&"x265 (HD)"), "{names:?}");
     let sum: i32 = matched.iter().map(|(_, score)| score).sum();
     assert_eq!(movie.score(&release), sum);
+}
+
+const GIGABYTE: u64 = 1024 * 1024 * 1024;
+
+fn candidate(
+    title: &str,
+    languages: &[Language],
+    size: u64,
+    protocol: Protocol,
+) -> Candidate<'static> {
+    let parsed = Box::leak(Box::new(
+        parse_movie_title(title, false).expect("a movie title"),
+    ));
+    let languages = Box::leak(languages.to_vec().into_boxed_slice());
+    Candidate {
+        release: Release::movie(parsed, languages, Some(Language::English)),
+        available: false,
+        protocol,
+        size,
+        seeders: None,
+        peers: None,
+        age_hours: None,
+        runtime_minutes: 120,
+        special: false,
+        full_season: false,
+        anime: false,
+        episode_count: 0,
+        first_episode: 0,
+    }
+}
+
+fn english(title: &str) -> Candidate<'static> {
+    candidate(title, &[Language::English], 8 * GIGABYTE, Protocol::Torrent)
+}
+
+fn title(candidate: &Candidate<'static>) -> &'static str {
+    candidate.release.title.expect("a title")
+}
+
+#[test]
+fn languages_aggregate_like_radarr_and_sonarr() {
+    let original = Language::English;
+    assert_eq!(aggregate_languages(&[], original), [Language::English]);
+    assert_eq!(
+        aggregate_languages(&[Language::Unknown], original),
+        [Language::English]
+    );
+    assert_eq!(
+        aggregate_languages(&[Language::German, Language::Original], original),
+        [Language::German, Language::English]
+    );
+    assert_eq!(
+        aggregate_languages(&[Language::English, Language::Original], original),
+        [Language::English, Language::Unknown]
+    );
+}
+
+#[test]
+fn decisions_reject_unwanted_releases() {
+    let movie = profile(Flavor::Movie, "hd-bluray-web").expect("a movie profile");
+    let rejections = |candidate| evaluate(movie, candidate).rejections;
+    assert!(rejections(english("Movie.2019.1080p.BluRay.x264-GRP")).is_empty());
+    assert!(
+        rejections(english("Movie.2019.1080p.BluRay.REMUX.AVC-GRP"))
+            .contains(&Rejection::QualityNotWanted)
+    );
+    let german = candidate(
+        "Movie.2019.1080p.BluRay.x264-GRP",
+        &[Language::German],
+        8 * GIGABYTE,
+        Protocol::Torrent,
+    );
+    assert_eq!(rejections(german), [Rejection::WantedLanguage]);
+    let small = candidate(
+        "Movie.2019.720p.BluRay.x264-GRP",
+        &[Language::English],
+        GIGABYTE,
+        Protocol::Torrent,
+    );
+    assert_eq!(rejections(small), [Rejection::BelowMinimumSize]);
+    let anime = profile(Flavor::Movie, "anime-remux-1080p").expect("an anime profile");
+    let plain = evaluate(anime, english("Movie.2019.1080p.BluRay.x264-GRP"));
+    assert!(
+        plain
+            .rejections
+            .iter()
+            .any(|rejection| matches!(rejection, Rejection::BelowMinimumFormatScore { .. })),
+        "{:?}",
+        plain.rejections
+    );
+}
+
+#[test]
+fn ranking_follows_the_decision_comparer() {
+    let movie = profile(Flavor::Movie, "hd-bluray-web").expect("a movie profile");
+    let order = |candidates: Vec<Candidate<'static>>| -> Vec<&'static str> {
+        rank(movie, Protocol::Torrent, candidates)
+            .iter()
+            .map(|decision| title(&decision.candidate))
+            .collect()
+    };
+    let web = english("Movie.2019.1080p.WEB-DL.DDP5.1.H.264-GRP");
+    let bluray = english("Movie.2019.1080p.BluRay.x264-GRP");
+    let small = english("Movie.2019.720p.BluRay.x264-GRP");
+    assert_eq!(
+        order(vec![small, web, bluray]),
+        [title(&bluray), title(&web), title(&small)]
+    );
+    let available = Candidate {
+        available: true,
+        ..small
+    };
+    assert_eq!(order(vec![bluray, available])[0], title(&small));
+    let repack = english("Movie.2019.REPACK.1080p.BluRay.x264-GRP");
+    assert_eq!(order(vec![bluray, repack])[0], title(&repack));
+    let tier = english("Movie.2019.1080p.BluRay.x264-DON");
+    assert!(evaluate(movie, tier).score > evaluate(movie, bluray).score);
+    assert_eq!(order(vec![bluray, tier])[0], title(&tier));
+    let usenet = Candidate {
+        protocol: Protocol::Usenet,
+        ..bluray
+    };
+    let seeded = Candidate {
+        seeders: Some(1000),
+        ..bluray
+    };
+    let ranked = rank(movie, Protocol::Torrent, vec![usenet, bluray, seeded]);
+    let protocols: Vec<_> = ranked
+        .iter()
+        .map(|decision| (decision.candidate.protocol, decision.candidate.seeders))
+        .collect();
+    assert_eq!(
+        protocols,
+        [
+            (Protocol::Torrent, Some(1000)),
+            (Protocol::Torrent, None),
+            (Protocol::Usenet, None)
+        ]
+    );
+    let large = Candidate {
+        size: 20 * GIGABYTE,
+        ..bluray
+    };
+    let ranked = rank(movie, Protocol::Torrent, vec![bluray, large]);
+    assert_eq!(ranked[0].candidate.size, 20 * GIGABYTE);
+}
+
+fn episode(title: &str, episode_count: usize, anime: bool) -> Candidate<'static> {
+    let parsed = Box::leak(Box::new(
+        parse_episode_title(title).expect("an episode title"),
+    ));
+    let languages = Box::leak(vec![Language::English].into_boxed_slice());
+    Candidate {
+        release: Release::episode(parsed, languages, Some(Language::English)),
+        available: false,
+        protocol: Protocol::Torrent,
+        size: 0,
+        seeders: None,
+        peers: None,
+        age_hours: None,
+        runtime_minutes: 45,
+        special: false,
+        full_season: parsed.full_season,
+        anime,
+        episode_count,
+        first_episode: parsed.episodes.first().copied().unwrap_or(0),
+    }
+}
+
+#[test]
+fn series_ranking_prefers_packs_then_episode_counts() {
+    let series = profile(Flavor::Series, "web-1080p-alternative").expect("a series profile");
+    let first = |candidates: Vec<Candidate<'static>>| {
+        title(&rank(series, Protocol::Torrent, candidates)[0].candidate)
+    };
+    let single = episode("Show.S01E01.1080p.WEB-DL.DDP5.1.H.264-GRP", 1, false);
+    let double = episode("Show.S01E01E02.1080p.WEB-DL.DDP5.1.H.264-GRP", 2, false);
+    let pack = episode("Show.S01.1080p.WEB-DL.DDP5.1.H.264-GRP", 10, false);
+    assert_eq!(first(vec![single, pack]), title(&pack));
+    assert_eq!(first(vec![double, single]), title(&single));
+    let anime_single = Candidate {
+        anime: true,
+        ..single
+    };
+    let anime_double = Candidate {
+        anime: true,
+        ..double
+    };
+    assert_eq!(first(vec![anime_single, anime_double]), title(&double));
+    let later = episode("Show.S01E05.1080p.WEB-DL.DDP5.1.H.264-GRP", 1, false);
+    assert_eq!(first(vec![later, single]), title(&single));
 }
