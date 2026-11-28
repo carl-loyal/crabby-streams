@@ -1447,3 +1447,36 @@ fn a_rewritten_title_sorts_by_its_new_name() {
     empty.set_title("Banana");
     assert_eq!(empty.sort_name, sort_name("Banana"));
 }
+
+#[tokio::test]
+async fn an_empty_localized_title_sorts_by_the_english_title() {
+    let mock = Mock::new(|path, query| {
+        let german = german(query);
+        let results = if path == "tv/popular" {
+            let mut zebra = listed(700, Kind::Show, &[18], "en", german);
+            let mut mango = listed(701, Kind::Show, &[18], "en", german);
+            zebra["name"] = json!(if german { "" } else { "Zebra" });
+            mango["name"] = json!("Mango");
+            vec![zebra, mango]
+        } else {
+            Vec::new()
+        };
+        Some(json!({"page": 1, "results": results, "total_pages": 1}))
+    });
+    let meta = Meta::new(mock);
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    let shows = meta.library(
+        LibraryKind::Shows,
+        Language::De,
+        &Query {
+            sort: Sort::Name,
+            ..Query::default()
+        },
+    );
+    let names: Vec<(&str, &str)> = shows
+        .items
+        .iter()
+        .map(|item| (item.title.as_str(), item.sort_name.as_str()))
+        .collect();
+    assert_eq!(names, vec![("Mango", "mango"), ("Zebra", "zebra")]);
+}
