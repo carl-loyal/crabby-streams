@@ -131,4 +131,5 @@ connect-ms = 5000
 request-ms = 15000
 playback-info-ms = 1500
 header-ms = 10000
+body-ms = 10000
 write-stall-ms = 300000

@@ -346,6 +346,7 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.milliseconds("REQUEST", timeouts.request_ms);
         code.milliseconds("PLAYBACK_INFO", timeouts.playback_info_ms);
         code.milliseconds("HEADER", timeouts.header_ms);
+        code.milliseconds("BODY", timeouts.body_ms);
         code.milliseconds("WRITE_STALL", timeouts.write_stall_ms);
     });
 

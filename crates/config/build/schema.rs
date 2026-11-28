@@ -221,5 +221,6 @@ pub struct Timeouts {
     pub request_ms: u64,
     pub playback_info_ms: u64,
     pub header_ms: u64,
+    pub body_ms: u64,
     pub write_stall_ms: u64,
 }

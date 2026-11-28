@@ -6,8 +6,11 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::{Bytes, HttpBody};
 use crabby_config::timeouts;
+use hyper::body::{Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
+use hyper::service::Service as _;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -18,17 +21,65 @@ use tokio::time::{Instant, Sleep};
 
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
 pub struct Limits {
     pub connections: usize,
     pub header: Duration,
+    pub body: Duration,
     pub write_stall: Duration,
 }
 
 pub const LIMITS: Limits = Limits {
     connections: crabby_config::MAX_CONNECTIONS,
     header: timeouts::HEADER,
+    body: timeouts::BODY,
     write_stall: timeouts::WRITE_STALL,
 };
+
+struct Timed {
+    body: Incoming,
+    deadline: Pin<Box<Sleep>>,
+}
+
+impl HttpBody for Timed {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        if let Poll::Ready(frame) = Pin::new(&mut this.body).poll_frame(context) {
+            return Poll::Ready(frame.map(|frame| frame.map_err(BoxError::from)));
+        }
+        match this.deadline.as_mut().poll(context) {
+            Poll::Ready(()) => Poll::Ready(Some(Err(BoxError::from(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the request body is too slow",
+            ))))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+fn dropped(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+    )
+}
 
 struct Watched<S> {
     stream: S,
@@ -129,10 +180,18 @@ async fn connect(stream: TcpStream, router: Router, limits: &Limits, stop: watch
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header);
+    let service = TowerToHyperService::new(router);
+    let body_limit = limits.body;
+    let bounded = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
+        service.call(request.map(|body| Timed {
+            body,
+            deadline: Box::pin(tokio::time::sleep(body_limit)),
+        }))
+    });
     let connection = builder
         .serve_connection(
             TokioIo::new(Watched::new(stream, limits.write_stall)),
-            TowerToHyperService::new(router),
+            bounded,
         )
         .with_upgrades();
     tokio::pin!(connection);
@@ -167,6 +226,7 @@ pub async fn serve(
         };
         let stream = match accepted {
             Ok((stream, _)) => stream,
+            Err(error) if dropped(&error) => continue,
             Err(error) => {
                 eprintln!("{}: a connection cannot be accepted: {error}", crate::NAME);
                 tokio::time::sleep(ACCEPT_PAUSE).await;
@@ -193,9 +253,11 @@ mod tests {
 
     const TEST_LIMITS: Limits = Limits {
         connections: 1,
-        header: Duration::from_millis(200),
+        header: Duration::from_millis(500),
+        body: Duration::from_millis(200),
         write_stall: Duration::from_millis(200),
     };
+    const SMALL_RECEIVE_BUFFER: u32 = 4096;
     const LARGE_BODY_BYTES: usize = 64 * 1024 * 1024;
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -234,6 +296,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_that_sends_no_body_is_answered_and_closed() {
+        let router = Router::new().route(
+            "/",
+            axum::routing::post(|body: Bytes| async move { body.len().to_string() }),
+        );
+        let (address, _stop) = started(router).await;
+        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\n")
+            .await
+            .expect("a head without the body");
+        let mut buffer = [0; 256];
+        let read = tokio::time::timeout(WAIT, stream.read(&mut buffer))
+            .await
+            .expect("an answer in time")
+            .expect("an answer");
+        assert!(!buffer[..read].starts_with(b"HTTP/1.1 200"));
+        assert!(closed(&mut stream).await);
+    }
+
+    #[tokio::test]
     async fn a_second_connection_waits_for_a_free_place() {
         let (address, _stop) = started(small()).await;
         let mut first = TcpStream::connect(address).await.expect("a connection");
@@ -261,7 +344,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_that_reads_nothing_is_closed() {
-        let body = axum::body::Bytes::from(vec![0; LARGE_BODY_BYTES]);
+        let body = Bytes::from(vec![0; LARGE_BODY_BYTES]);
         let router = Router::new().route(
             "/",
             axum::routing::get(move || {
@@ -270,7 +353,11 @@ mod tests {
             }),
         );
         let (address, _stop) = started(router).await;
-        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+        socket
+            .set_recv_buffer_size(SMALL_RECEIVE_BUFFER)
+            .expect("a small receive buffer");
+        let mut stream = socket.connect(address).await.expect("a connection");
         stream
             .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
             .await

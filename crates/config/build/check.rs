@@ -305,6 +305,7 @@ fn check_server(problems: &mut Problems, settings: &Settings) {
 
     let timeouts = &settings.timeouts;
     problems.bounded("timeouts.header-ms", timeouts.header_ms, MAX_TIMEOUT_MS);
+    problems.bounded("timeouts.body-ms", timeouts.body_ms, MAX_TIMEOUT_MS);
     problems.bounded(
         "timeouts.write-stall-ms",
         timeouts.write_stall_ms,
