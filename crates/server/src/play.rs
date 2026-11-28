@@ -579,6 +579,13 @@ impl<M> Play<M> {
         })
     }
 
+    #[cfg(test)]
+    pub fn transcoding(&self) -> bool {
+        self.transcode
+            .try_lock()
+            .map_or(true, |transcode| transcode.is_some())
+    }
+
     fn encoded(&self) -> bool {
         matches!(
             self.decision.output.as_ref().map(|output| &output.video),
@@ -1142,15 +1149,17 @@ impl<R: Releases> Playback<R> {
         true
     }
 
-    pub async fn free(&self, id: &str, user: UserId) {
+    pub fn free(&self, id: &str, user: UserId) {
         let play = lock(&self.sessions)
             .entries
             .get(id)
             .filter(|play| play.user == user)
             .cloned();
         if let Some(play) = play {
-            let freed = play.transcode.lock().await.take();
-            drop(freed);
+            drop(tokio::spawn(async move {
+                let freed = play.transcode.lock().await.take();
+                drop(freed);
+            }));
         }
     }
 

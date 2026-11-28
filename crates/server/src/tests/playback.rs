@@ -1450,7 +1450,23 @@ async fn stopping_the_active_encoding_keeps_the_session() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
     let user = client.harness.user.id;
-    let (session, _) = client.session(movie, &transcode_profile()).await;
+    let (session, source) = client.session(movie, &transcode_profile()).await;
+    let url = source["TranscodingUrl"]
+        .as_str()
+        .expect("a transcoding URL");
+    let master = text(client.fetch("GET", url, None).await).await;
+    let main = lines(&master)[0].to_owned();
+    let base = format!("/videos/{}/", id(movie));
+    let playlist = text(client.fetch("GET", &format!("{base}{main}"), None).await).await;
+    let first = lines(&playlist)[0].to_owned();
+    let segment = client.fetch("GET", &format!("{base}{first}"), None).await;
+    assert_eq!(segment.status(), StatusCode::OK);
+    let play = client
+        .harness
+        .play
+        .session(&session, user, web::now())
+        .expect("a session");
+    assert!(play.transcoding());
     let response = client
         .fetch(
             "DELETE",
@@ -1459,6 +1475,7 @@ async fn stopping_the_active_encoding_keeps_the_session() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(eventually(|| !play.transcoding()).await);
     assert!(
         client
             .harness

@@ -291,7 +291,7 @@ pub async fn stop_encoding<B: Backend>(
     uri: Uri,
 ) -> Response {
     if let Some(id) = web::query(&uri).get(SESSION_KEY) {
-        app.play.free(id, viewer.user.id).await;
+        app.play.free(id, viewer.user.id);
     }
     StatusCode::NO_CONTENT.into_response()
 }
