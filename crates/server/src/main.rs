@@ -275,6 +275,7 @@ async fn cleanup_loop<H: crabby_sources::Http>(resolver: Arc<Resolver<H>>) {
 }
 
 async fn serve() -> Result<(), Box<dyn Error>> {
+    crabby_media::init()?;
     let credentials = credentials::load()?;
     let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
     let egress = Egress::new(credentials.oidc_client_secret)?;

@@ -10,6 +10,7 @@ axum.workspace = true
 btls = { version = "0.5.6", default-features = false }
 crabby-auth.workspace = true
 crabby-config.workspace = true
+crabby-media.workspace = true
 crabby-meta.workspace = true
 crabby-sources.workspace = true
 crabby-store.workspace = true

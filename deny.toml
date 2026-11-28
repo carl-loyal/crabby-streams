@@ -11,6 +11,7 @@ allow = [
   "ISC",
   "MIT",
   "Unicode-3.0",
+  "WTFPL",
   "Zlib",
 ]
 
@@ -22,6 +23,8 @@ multiple-versions = "deny"
 wildcards = "deny"
 skip = [
   { crate = "syn@3", reason = "wasm-only dependency of rusqlite through thiserror" },
+  { crate = "bindgen@0.72", reason = "build-only dependency of btls-sys; ffmpeg-sys-next 9 needs 0.73" },
+  { crate = "shlex@1", reason = "build-only dependency of bindgen 0.72" },
 ]
 allow-wildcard-paths = true
 deny = [

@@ -1,0 +1,13 @@
+[package]
+name = "crabby-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+crabby-config.workspace = true
+ffmpeg-next.workspace = true
+
+[lints.rust]
+unsafe_code = "deny"

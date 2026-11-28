@@ -1,0 +1,206 @@
+use std::io::{Read, Seek};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use crabby_config::media;
+use ffmpeg::format::context::{Input, StreamIo};
+use ffmpeg::format::stream::{Disposition, Stream};
+use ffmpeg::media::Type;
+use ffmpeg::util::color::TransferCharacteristic;
+use ffmpeg::{Dictionary, Rational};
+use ffmpeg_next as ffmpeg;
+
+use crate::Error;
+use crate::ffi;
+use crate::info::{
+    Attachment, Audio, Chapter, Dovi, Kind, MediaInfo, Range, StreamInfo, Subtitle, Video,
+};
+
+const IO_BUFFER_BYTES: usize = 64 * 1024;
+const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
+const DOVI_SDR_COMPATIBLE: u8 = 2;
+const DOVI_HDR10_COMPATIBLE: u8 = 1;
+const DOVI_HLG_COMPATIBLE: u8 = 4;
+const DOVI_PROFILE_WITH_ENHANCEMENT: u8 = 7;
+const TEXT_SUBTITLES: [&str; 8] = [
+    "subrip", "ass", "ssa", "webvtt", "mov_text", "text", "srt", "microdvd",
+];
+
+pub struct Demuxer {
+    input: Input,
+}
+
+pub fn init() -> Result<(), Error> {
+    static READY: std::sync::OnceLock<Result<(), Error>> = std::sync::OnceLock::new();
+    READY
+        .get_or_init(|| {
+            ffmpeg::init()?;
+            ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
+            Ok(())
+        })
+        .clone()
+}
+
+pub fn open<R: Read + Seek + Send + 'static>(
+    reader: R,
+    cancel: Arc<AtomicBool>,
+) -> Result<Demuxer, Error> {
+    init()?;
+    let io = StreamIo::from_read_seek_with_capacity(reader, IO_BUFFER_BYTES)?;
+    let mut options = Dictionary::new();
+    options.set("probesize", &media::PROBE_BYTES.to_string());
+    let duration = u64::try_from(media::PROBE_DURATION.as_millis()).unwrap_or(u64::MAX);
+    options.set(
+        "analyzeduration",
+        &duration
+            .saturating_mul(MICROSECONDS_PER_MILLISECOND)
+            .to_string(),
+    );
+    let input =
+        ffmpeg::format::input_from_stream_with_interrupt(io, None, Some(options), move || {
+            cancel.load(Ordering::Relaxed)
+        })?;
+    if input.nb_streams() == 0 {
+        return Err(Error::NoStreams);
+    }
+    Ok(Demuxer { input })
+}
+
+fn seconds(value: i64, base: Rational) -> Option<Duration> {
+    if value == ffmpeg::ffi::AV_NOPTS_VALUE || base.denominator() == 0 {
+        return None;
+    }
+    let seconds = value as f64 * f64::from(base.numerator()) / f64::from(base.denominator());
+    (seconds.is_finite() && seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
+}
+
+fn rate(value: Rational) -> Option<f64> {
+    (value.numerator() > 0 && value.denominator() > 0)
+        .then(|| f64::from(value.numerator()) / f64::from(value.denominator()))
+}
+
+fn range(transfer: TransferCharacteristic, dovi: Option<Dovi>) -> Range {
+    match dovi {
+        Some(dovi) if dovi.profile == DOVI_PROFILE_WITH_ENHANCEMENT && dovi.enhancement_layer => {
+            Range::DoviWithEl
+        }
+        Some(dovi) if dovi.base_layer || dovi.rpu => match dovi.compatibility {
+            DOVI_HDR10_COMPATIBLE => Range::DoviWithHdr10,
+            DOVI_HLG_COMPATIBLE => Range::DoviWithHlg,
+            DOVI_SDR_COMPATIBLE => Range::DoviWithSdr,
+            _ => Range::Dovi,
+        },
+        _ => match transfer {
+            TransferCharacteristic::SMPTE2084 => Range::Hdr10,
+            TransferCharacteristic::ARIB_STD_B67 => Range::Hlg,
+            _ => Range::Sdr,
+        },
+    }
+}
+
+fn name(value: Option<&'static str>) -> Option<String> {
+    value
+        .filter(|name| !name.is_empty() && *name != "unknown" && *name != "reserved")
+        .map(str::to_owned)
+}
+
+impl Demuxer {
+    pub fn info(&self) -> MediaInfo {
+        let streams = self
+            .input
+            .streams()
+            .map(|stream| describe(&stream))
+            .collect();
+        let chapters = self
+            .input
+            .chapters()
+            .filter_map(|chapter| {
+                let base = chapter.time_base();
+                Some(Chapter {
+                    start: seconds(chapter.start(), base)?,
+                    end: seconds(chapter.end(), base)?,
+                    title: chapter.metadata().get("title").map(str::to_owned),
+                })
+            })
+            .collect();
+        let duration = self.input.duration();
+        MediaInfo {
+            format: self.input.format().name().to_owned(),
+            duration: seconds(duration, Rational::new(1, ffmpeg::ffi::AV_TIME_BASE)),
+            bit_rate: u64::try_from(self.input.bit_rate())
+                .ok()
+                .filter(|rate| *rate > 0),
+            streams,
+            chapters,
+        }
+    }
+
+    pub fn input(&mut self) -> &mut Input {
+        &mut self.input
+    }
+
+    pub fn attachment(&self, index: usize) -> Option<Vec<u8>> {
+        let stream = self.input.stream(index)?;
+        (stream.parameters().medium() == Type::Attachment).then(|| ffi::extradata(&stream).to_vec())
+    }
+}
+
+fn describe(stream: &Stream) -> StreamInfo {
+    let parameters = stream.parameters();
+    let details = ffi::details(stream);
+    let metadata = stream.metadata();
+    let codec = parameters.id().name().to_owned();
+    let kind = match parameters.medium() {
+        Type::Video => {
+            let dovi = details.dovi;
+            Kind::Video(Video {
+                width: details.width,
+                height: details.height,
+                level: details.level,
+                bit_depth: details.bit_depth,
+                pixel_format: details.pixel_format,
+                frame_rate: rate(stream.avg_frame_rate()).or_else(|| rate(stream.rate())),
+                interlaced: details.interlaced,
+                color_transfer: name(details.transfer.name()),
+                color_primaries: name(details.primaries.name()),
+                color_space: name(details.space.name()),
+                range: range(details.transfer, dovi),
+                dovi,
+            })
+        }
+        Type::Audio => Kind::Audio(Audio {
+            channels: details.channels,
+            layout: details.layout,
+            sample_rate: details.sample_rate,
+            bit_depth: details.raw_bits,
+        }),
+        Type::Subtitle => Kind::Subtitle(Subtitle {
+            text: TEXT_SUBTITLES.contains(&codec.as_str()),
+        }),
+        Type::Attachment => Kind::Attachment(Attachment {
+            file_name: metadata.get("filename").map(str::to_owned),
+            mime_type: metadata.get("mimetype").map(str::to_owned),
+            size: details.extradata_size,
+        }),
+        _ => Kind::Other,
+    };
+    let disposition = stream.disposition();
+    StreamInfo {
+        index: stream.index(),
+        codec,
+        profile: details.profile,
+        language: metadata
+            .get("language")
+            .filter(|language| *language != "und")
+            .map(str::to_owned),
+        title: metadata.get("title").map(str::to_owned),
+        default: disposition.contains(Disposition::DEFAULT),
+        forced: disposition.contains(Disposition::FORCED),
+        hearing_impaired: disposition.contains(Disposition::HEARING_IMPAIRED),
+        bit_rate: u64::try_from(parameters.bit_rate())
+            .ok()
+            .filter(|rate| *rate > 0),
+        kind,
+    }
+}

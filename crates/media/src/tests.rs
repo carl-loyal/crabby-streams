@@ -1,0 +1,170 @@
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use crate::synthetic::{AudioTrack, Spec, SubtitleTrack, build};
+use crate::*;
+
+const FONT: &[u8] = b"synthetic font bytes";
+
+fn probe(bytes: Vec<u8>) -> (Demuxer, MediaInfo) {
+    let demuxer = open(Cursor::new(bytes), Arc::new(AtomicBool::new(false))).expect("a demuxer");
+    let info = demuxer.info();
+    (demuxer, info)
+}
+
+fn video(info: &MediaInfo) -> &Video {
+    info.streams
+        .iter()
+        .find_map(|stream| match &stream.kind {
+            Kind::Video(video) => Some(video),
+            _ => None,
+        })
+        .expect("a video stream")
+}
+
+#[test]
+fn a_matroska_file_gives_its_streams_chapters_and_attachments() {
+    let spec = Spec {
+        audio: vec![
+            AudioTrack {
+                language: "jpn",
+                default: true,
+            },
+            AudioTrack {
+                language: "eng",
+                default: false,
+            },
+        ],
+        subtitles: vec![SubtitleTrack {
+            language: "eng",
+            title: "Signs",
+            forced: true,
+            lines: vec![(0, 900, "Hello"), (1000, 1800, "World")],
+        }],
+        chapters: vec![(0, 1000, "Opening"), (1000, 2000, "Episode")],
+        attachment: Some(("font.ttf", "font/ttf", FONT.to_vec())),
+        ..Spec::h264()
+    };
+    let (demuxer, info) = probe(build(&spec));
+    assert!(info.format.contains("matroska"), "{}", info.format);
+    let duration = info.duration.expect("a duration");
+    assert!(
+        duration > Duration::from_millis(1800) && duration < Duration::from_millis(2300),
+        "{duration:?}"
+    );
+    assert_eq!(info.streams.len(), 5);
+    let first = &info.streams[0];
+    assert_eq!(first.codec, "h264");
+    assert!(first.profile.is_some());
+    let picture = video(&info);
+    assert_eq!((picture.width, picture.height), (320, 240));
+    assert_eq!(picture.bit_depth, Some(8));
+    assert_eq!(picture.pixel_format.as_deref(), Some("yuv420p"));
+    assert_eq!(picture.range, Range::Sdr);
+    assert!(!picture.interlaced);
+    let frame_rate = picture.frame_rate.expect("a frame rate");
+    assert!((frame_rate - 25.0).abs() < 0.01, "{frame_rate}");
+    let audio = &info.streams[1];
+    assert_eq!(audio.codec, "aac");
+    assert_eq!(audio.language.as_deref(), Some("jpn"));
+    assert!(audio.default);
+    let Kind::Audio(sound) = &audio.kind else {
+        panic!("expected audio, got {:?}", audio.kind);
+    };
+    assert_eq!(sound.channels, 2);
+    assert_eq!(sound.sample_rate, 48_000);
+    assert_eq!(sound.layout.as_deref(), Some("stereo"));
+    assert_eq!(info.streams[2].language.as_deref(), Some("eng"));
+    assert!(!info.streams[2].default);
+    let subtitle = &info.streams[3];
+    assert_eq!(subtitle.codec, "subrip");
+    assert_eq!(subtitle.kind, Kind::Subtitle(Subtitle { text: true }));
+    assert!(subtitle.forced);
+    assert_eq!(subtitle.title.as_deref(), Some("Signs"));
+    let attachment = &info.streams[4];
+    assert_eq!(
+        attachment.kind,
+        Kind::Attachment(Attachment {
+            file_name: Some("font.ttf".to_owned()),
+            mime_type: Some("font/ttf".to_owned()),
+            size: FONT.len(),
+        })
+    );
+    assert_eq!(demuxer.attachment(4).as_deref(), Some(FONT));
+    assert_eq!(demuxer.attachment(1), None);
+    let titles: Vec<_> = info
+        .chapters
+        .iter()
+        .map(|chapter| (chapter.start, chapter.end, chapter.title.as_deref()))
+        .collect();
+    assert_eq!(
+        titles,
+        vec![
+            (Duration::ZERO, Duration::from_secs(1), Some("Opening")),
+            (
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Some("Episode")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_mp4_file_probes() {
+    let spec = Spec {
+        format: "mp4",
+        ..Spec::h264()
+    };
+    let (_, info) = probe(build(&spec));
+    assert!(info.format.contains("mp4"), "{}", info.format);
+    assert_eq!(info.streams.len(), 2);
+    assert_eq!(info.streams[0].codec, "h264");
+}
+
+#[test]
+fn hdr_and_dolby_vision_give_the_video_range() {
+    let (_, info) = probe(build(&Spec::hevc_hdr(None)));
+    let picture = video(&info);
+    assert_eq!(info.streams[0].codec, "hevc");
+    assert_eq!(picture.bit_depth, Some(10));
+    assert_eq!(picture.color_transfer.as_deref(), Some("smpte2084"));
+    assert_eq!(picture.color_primaries.as_deref(), Some("bt2020"));
+    assert_eq!(picture.range, Range::Hdr10);
+    assert!(picture.range.is_hdr());
+    let profile_eight = Dovi {
+        profile: 8,
+        level: 6,
+        rpu: true,
+        enhancement_layer: false,
+        base_layer: true,
+        compatibility: 1,
+    };
+    let (_, info) = probe(build(&Spec::hevc_hdr(Some(profile_eight))));
+    let picture = video(&info);
+    assert_eq!(picture.dovi, Some(profile_eight));
+    assert_eq!(picture.range, Range::DoviWithHdr10);
+    let profile_five = Dovi {
+        profile: 5,
+        compatibility: 0,
+        ..profile_eight
+    };
+    let (_, info) = probe(build(&Spec::hevc_hdr(Some(profile_five))));
+    assert_eq!(video(&info).range, Range::Dovi);
+}
+
+#[test]
+fn garbage_and_cancelled_input_fail() {
+    let garbage = open(
+        Cursor::new(vec![7u8; 4096]),
+        Arc::new(AtomicBool::new(false)),
+    );
+    assert!(garbage.is_err());
+    let cancelled = open(
+        Cursor::new(build(&Spec::h264())),
+        Arc::new(AtomicBool::new(true)),
+    );
+    assert_eq!(cancelled.err(), Some(Error::Cancelled));
+}

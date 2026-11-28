@@ -39,6 +39,20 @@ let
     }
   );
 
+  ffmpeg = pkgs.jellyfin-ffmpeg;
+
+  ffmpegHeadersWithoutAmbiguousFormats =
+    pkgs.runCommand "ffmpeg-headers-without-ambiguous-nv-formats" { nativeBuildInputs = [ jobserver ]; }
+      ''
+        mkdir -p $out
+        cp -r ${lib.getDev ffmpeg}/include $out/include
+        chmod -R u+w $out/include
+        header=$out/include/libavutil/pixfmt.h
+        sed -i -E '/^\s*AV_PIX_FMT_NV(15|20),/d' $header
+        awk '/^\s*AV_PIX_FMT_NB/ { found = 1; exit !(previous ~ /AV_PIX_FMT_OHCODEC/) } { previous = $0 } END { exit !found }' $header
+        ln -s ${lib.getLib ffmpeg}/lib $out/lib
+      '';
+
   trashEnvironment = {
     CRABBY_TRASH_GUIDES = "${trash}/docs/json";
     CRABBY_TRASH_REVISION = trash.rev;
@@ -82,6 +96,10 @@ let
       pkgs.perl
       pkgs.rustPlatform.bindgenHook
     ];
+
+    buildInputs = [ ffmpeg ];
+
+    FFMPEG_DIR = ffmpegHeadersWithoutAmbiguousFormats;
 
     dontUseCmakeConfigure = true;
   };
@@ -342,6 +360,7 @@ in
         pkgs.cargo-deny
         pkgs.taplo
       ];
+      inherit (crateArgs) buildInputs FFMPEG_DIR;
     }
   );
 }

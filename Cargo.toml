@@ -20,6 +20,7 @@ bytes = "1.12.2"
 crabby-auth = { path = "crates/auth" }
 crabby-config = { path = "crates/config" }
 crabby-egress = { path = "crates/egress" }
+crabby-media = { path = "crates/media" }
 crabby-meta = { path = "crates/meta" }
 crabby-parse = { path = "crates/parse" }
 crabby-regex = { path = "crates/regex" }
@@ -27,6 +28,13 @@ crabby-sources = { path = "crates/sources" }
 crabby-store = { path = "crates/store" }
 crabby-trash = { path = "crates/trash" }
 crabby-usenet = { path = "crates/usenet" }
+ffmpeg-next = { version = "9.1.0", default-features = false, features = [
+  "codec",
+  "filter",
+  "format",
+  "software-resampling",
+  "software-scaling",
+] }
 futures-core = "0.3.34"
 httpdate = "1.0.3"
 serde = { version = "1.0.228", features = ["derive"] }

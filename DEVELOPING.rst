@@ -39,12 +39,19 @@ change the lock file, find these crates and select one version with
 
 ``nix flake check`` stops if a crate has two versions.
 
-One exception is in the ``skip`` list of ``deny.toml``. ``Cargo.lock`` has
-``syn`` 2 and ``syn`` 3. ``rusqlite`` uses ``sqlite-wasm-rs`` for the
+Two exceptions are in the ``skip`` list of ``deny.toml``. First, ``Cargo.lock``
+has ``syn`` 2 and ``syn`` 3. ``rusqlite`` uses ``sqlite-wasm-rs`` for the
 WebAssembly target only. Through ``rsqlite-vfs`` and ``thiserror``, that crate
 needs ``syn`` 3. The other crates need ``syn`` 2. The build for Linux does not
 compile ``syn`` 3. ``cargo-deny`` checks only the Linux target, thus it does
 not find ``syn`` 3 and shows a warning for the ``skip`` entry.
+
+Second, ``Cargo.lock`` has ``bindgen`` 0.72 and ``bindgen`` 0.73. The TLS
+crate ``btls-sys`` of ``wreq`` needs 0.72. ``ffmpeg-sys-next`` 9 needs 0.73.
+Version 8 of ``ffmpeg-next`` uses 0.72, but it has no safe interface for
+custom input and output. For the same reason, ``Cargo.lock`` has ``shlex`` 1
+for ``bindgen`` 0.72 and ``shlex`` 2 for ``bindgen`` 0.73. All these versions
+run only in build scripts. They are not in the executable.
 
 Build settings
 ==============
