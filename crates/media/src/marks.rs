@@ -78,7 +78,7 @@ const SCENE_WORDS: [&str; 11] = [
 ];
 const EXTRA_WORDS: [&str; 2] = ["extra", "extras"];
 const INTRO_STING: &str = "sting";
-const AFTER_FILLERS: [&str; 13] = [
+const AFTER_FILLERS: [&str; 15] = [
     "right",
     "just",
     "then",
@@ -92,11 +92,14 @@ const AFTER_FILLERS: [&str; 13] = [
     "straight",
     "shortly",
     "immediately",
+    "soon",
+    "moments",
 ];
 const TEASER: &str = "teaser";
 const AFTER: &str = "after";
 const CREDIT_WORDS: [&str; 2] = ["credit", "credits"];
 const STORY: &str = "story";
+const THAT: &str = "that";
 const ARTICLE: &str = "the";
 const END: &str = "end";
 const GERMAN_AFTER_CREDITS: [&str; 3] = ["nach", "dem", "abspann"];
@@ -175,7 +178,7 @@ fn kind(title: &str) -> Option<SegmentType> {
 fn after_scene(before: &[&str], next: &[&str]) -> bool {
     match next {
         [] => before.iter().all(|word| AFTER_FILLERS.contains(word)),
-        [STORY] => true,
+        [STORY | THAT] => true,
         [first, ..] => {
             CREDIT_WORDS.contains(first)
                 || ((*first == ARTICLE || *first == END)
@@ -349,6 +352,9 @@ mod tests {
             "Credits - What Happens After",
             "Credits - And After",
             "Credits - Extra After",
+            "Credits - Soon After",
+            "Credits - Moments After",
+            "Credits - After That",
             "Intro - Stinger",
             "Abspann - Nach dem Abspann",
         ] {
