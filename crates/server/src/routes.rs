@@ -137,12 +137,15 @@ fn legacy_target(rest: &[&str]) -> Option<String> {
     let lower: Vec<String> = rest.iter().map(|part| part.to_ascii_lowercase()).collect();
     let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
     match (lower.as_slice(), rest) {
+        (["configuration"], _) => Some("/Users/Configuration".to_owned()),
+        (["groupingoptions"], _) => Some("/UserViews/GroupingOptions".to_owned()),
         (["items"], _) => Some("/Items".to_owned()),
         (["items", "latest"], _) => Some("/Items/Latest".to_owned()),
         (["items", "resume"], _) => Some("/UserItems/Resume".to_owned()),
         (["items", _], [_, item]) => Some(format!("/Items/{item}")),
         (["items", _, "userdata"], [_, item, _]) => Some(format!("/UserItems/{item}/UserData")),
-        (["items", _, "specialfeatures" | "localtrailers"], [_, item, tail]) => {
+        (["items", _, "rating"], [_, item, _]) => Some(format!("/UserItems/{item}/Rating")),
+        (["items", _, "specialfeatures" | "localtrailers" | "intros"], [_, item, tail]) => {
             Some(format!("/Items/{item}/{tail}"))
         }
         (["playeditems", _], [_, item]) => Some(format!("/UserPlayedItems/{item}")),

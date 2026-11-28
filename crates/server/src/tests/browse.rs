@@ -528,6 +528,10 @@ async fn the_legacy_user_paths_of_jellyfin_web_reach_the_same_items() {
         format!("/Users/{other}/Items/{arrival}"),
         format!("/Items/{arrival}?userId={other}"),
         format!("/Users/{other}/Items/{arrival}?userId={user}"),
+        format!("/Items/{arrival}?userId={other}&userId={user}"),
+        format!("/Items/{arrival}?userId={other}&USERID={user}"),
+        format!("/Items/{arrival}?userId={other}&userId="),
+        format!("/Users/{user}/Items/{arrival}?userId={other}"),
     ] {
         let (status, _) = client.call("GET", &path, Body::empty()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
@@ -540,6 +544,28 @@ async fn the_legacy_user_paths_of_jellyfin_web_reach_the_same_items() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_legacy_settings_rating_and_intro_paths_of_jellyfin_web_answer() {
+    let client = Client::new().await;
+    let me = client.get("/Users/Me").await;
+    let user = me["Id"].as_str().expect("an id").to_owned();
+    let arrival = id(ItemKey::Movie(ARRIVAL));
+    for (method, path, body) in [
+        ("POST", format!("/Users/{user}/Configuration"), "{}"),
+        ("GET", format!("/Users/{user}/GroupingOptions"), ""),
+        ("GET", format!("/Users/{user}/Items/{arrival}/Intros"), ""),
+        ("POST", format!("/Users/{user}/Items/{arrival}/Rating"), ""),
+        (
+            "DELETE",
+            format!("/Users/{user}/Items/{arrival}/Rating"),
+            "",
+        ),
+    ] {
+        let (status, _) = client.call(method, &path, Body::from(body)).await;
+        assert!(status.is_success(), "{method} {path} {status}");
+    }
 }
 
 #[tokio::test]

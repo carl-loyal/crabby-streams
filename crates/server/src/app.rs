@@ -90,10 +90,12 @@ impl<B: Backend> FromRequestParts<App<B>> for Viewer {
         let (user, _) =
             jellyfin::authenticated(&app.auth, &parts.headers, &parts.uri, Binding::Device)
                 .ok_or(StatusCode::UNAUTHORIZED)?;
-        let other = web::query(&parts.uri)
+        let own = ids::user(&user);
+        let other = web::repeated(&parts.uri)
             .remove(USER_PARAMETER)
-            .filter(|claimed| !claimed.is_empty())
-            .is_some_and(|claimed| !ids::same(&claimed, &ids::user(&user)));
+            .unwrap_or_default()
+            .iter()
+            .any(|claimed| !claimed.is_empty() && !ids::same(claimed, &own));
         if other {
             return Err(StatusCode::FORBIDDEN);
         }
