@@ -18,6 +18,7 @@ crabby-pipeline.workspace = true
 crabby-sources.workspace = true
 crabby-store.workspace = true
 crabby-usenet.workspace = true
+futures-core.workspace = true
 flate2 = { version = "1.1.11", default-features = false, features = [
   "rust_backend",
 ] }

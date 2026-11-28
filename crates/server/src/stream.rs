@@ -1,5 +1,8 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -553,4 +556,47 @@ pub async fn attachment<B: Backend>(
             StatusCode::NOT_FOUND.into_response()
         }
     }
+}
+
+const BITRATE_TEST_DEFAULT_BYTES: usize = 102_400;
+const BITRATE_TEST_MAX_BYTES: usize = 100_000_000;
+const SIZE_PARAMETER: &str = "size";
+const ZERO_BLOCK_BYTES: usize = 64 * 1024;
+const OCTET_STREAM: &str = "application/octet-stream";
+
+static ZERO_BLOCK: [u8; ZERO_BLOCK_BYTES] = [0; ZERO_BLOCK_BYTES];
+
+struct Zeros {
+    left: usize,
+}
+
+impl futures_core::Stream for Zeros {
+    type Item = Result<Bytes, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.left == 0 {
+            return Poll::Ready(None);
+        }
+        let length = self.left.min(ZERO_BLOCK_BYTES);
+        self.left -= length;
+        Poll::Ready(Some(Ok(Bytes::from_static(&ZERO_BLOCK).slice(..length))))
+    }
+}
+
+pub async fn bitrate_test(_viewer: Viewer, uri: Uri) -> Response {
+    let size = match web::query(&uri).remove(SIZE_PARAMETER) {
+        None => BITRATE_TEST_DEFAULT_BYTES,
+        Some(text) => match text.parse::<usize>() {
+            Ok(size) if (1..=BITRATE_TEST_MAX_BYTES).contains(&size) => size,
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        },
+    };
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(OCTET_STREAM)),
+            (header::CONTENT_LENGTH, HeaderValue::from(size)),
+        ],
+        Body::from_stream(Zeros { left: size }),
+    )
+        .into_response()
 }

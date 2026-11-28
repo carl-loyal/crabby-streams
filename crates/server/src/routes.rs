@@ -130,6 +130,38 @@ pub struct Canon {
 }
 
 const ROOT_PATH: &str = "/";
+const LEGACY_USERS: &str = "users";
+const LEGACY_USER_PARAMETER: &str = "userId";
+
+fn legacy_target(rest: &[&str]) -> Option<String> {
+    let lower: Vec<String> = rest.iter().map(|part| part.to_ascii_lowercase()).collect();
+    let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
+    match (lower.as_slice(), rest) {
+        (["items"], _) => Some("/Items".to_owned()),
+        (["items", "latest"], _) => Some("/Items/Latest".to_owned()),
+        (["items", "resume"], _) => Some("/UserItems/Resume".to_owned()),
+        (["items", _], [_, item]) => Some(format!("/Items/{item}")),
+        (["items", _, "userdata"], [_, item, _]) => Some(format!("/UserItems/{item}/UserData")),
+        (["items", _, "specialfeatures" | "localtrailers"], [_, item, tail]) => {
+            Some(format!("/Items/{item}/{tail}"))
+        }
+        (["playeditems", _], [_, item]) => Some(format!("/UserPlayedItems/{item}")),
+        (["favoriteitems", _], [_, item]) => Some(format!("/UserFavoriteItems/{item}")),
+        _ => None,
+    }
+}
+
+fn legacy(path: &str) -> Option<(String, &str)> {
+    let parts: Vec<&str> = path.split('/').skip(1).collect();
+    match parts.as_slice() {
+        [users, user, rest @ ..]
+            if users.eq_ignore_ascii_case(LEGACY_USERS) && !user.is_empty() =>
+        {
+            legacy_target(rest).map(|target| (target, *user))
+        }
+        _ => None,
+    }
+}
 
 impl Canon {
     fn new(paths: &[&str]) -> Self {
@@ -201,10 +233,24 @@ impl Canon {
     }
 
     fn normalize(&self, mut request: Request) -> Request {
-        let Some(path) = self.canonical(request.uri().path()) else {
-            return request;
+        let original = request.uri().path();
+        let (path, user) = match legacy(original) {
+            Some((target, user)) => (target, Some(user.to_owned())),
+            None => (original.to_owned(), None),
         };
-        let target = match request.uri().query() {
+        let path = self.canonical(&path).unwrap_or(path);
+        if user.is_none() && path == original {
+            return request;
+        }
+        let user = user.map(|user| {
+            let user = url::form_urlencoded::byte_serialize(user.as_bytes()).collect::<String>();
+            format!("{LEGACY_USER_PARAMETER}={user}")
+        });
+        let query = match (request.uri().query(), user) {
+            (Some(query), Some(user)) => Some(format!("{query}&{user}")),
+            (query, user) => query.map(str::to_owned).or(user),
+        };
+        let target = match query {
             Some(query) => format!("{path}?{query}"),
             None => path,
         };

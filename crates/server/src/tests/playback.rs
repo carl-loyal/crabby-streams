@@ -265,7 +265,7 @@ impl Client {
     }
 
     async fn info(&self, key: ItemKey, body: &Value) -> (StatusCode, Value) {
-        let path = format!("/Items/{}/PlaybackInfo?UserId=ignored", id(key));
+        let path = format!("/Items/{}/PlaybackInfo", id(key));
         let response = self
             .harness
             .send(signed(

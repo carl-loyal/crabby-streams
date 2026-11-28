@@ -393,6 +393,7 @@ dependencies = [
  "crabby-store",
  "crabby-usenet",
  "flate2",
+ "futures-core",
  "hyper",
  "hyper-util",
  "serde_json",

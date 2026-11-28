@@ -690,7 +690,23 @@ async fn display_preferences_are_stored_for_the_user() {
     let harness = Harness::new().await;
     let token = harness.token("web-1").await;
     let header = web_header(&token, "web-1");
-    let path = "/DisplayPreferences/usersettings?userId=x&client=emby";
+    let me = body_json(
+        harness
+            .send(signed("GET", "/Users/Me", &header, Body::empty()))
+            .await,
+    )
+    .await;
+    let user = me["Id"].as_str().expect("an id");
+    let path = &format!("/DisplayPreferences/usersettings?userId={user}&client=emby");
+    let other = harness
+        .send(signed(
+            "GET",
+            "/DisplayPreferences/usersettings?userId=x&client=emby",
+            &header,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(other.status(), StatusCode::FORBIDDEN);
     let initial = body_json(
         harness
             .send(signed("GET", path, &header, Body::empty()))

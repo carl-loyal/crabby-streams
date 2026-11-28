@@ -497,3 +497,77 @@ async fn item_types_repeat_and_played_shows_mark_their_seasons() {
     let data = client.get(&format!("/UserItems/{season}/UserData")).await;
     assert_eq!(data["Played"], json!(true));
 }
+
+#[tokio::test]
+async fn the_legacy_user_paths_of_jellyfin_web_reach_the_same_items() {
+    let client = Client::new().await;
+    let me = client.get("/Users/Me").await;
+    let user = me["Id"].as_str().expect("an id").to_owned();
+    let arrival = id(ItemKey::Movie(ARRIVAL));
+    let modern = client.get(&format!("/Items/{arrival}")).await;
+    let legacy = client.get(&format!("/users/{user}/items/{arrival}")).await;
+    assert_eq!(legacy["Name"], modern["Name"]);
+    let (status, _) = client
+        .call(
+            "POST",
+            &format!("/Users/{user}/PlayedItems/{arrival}"),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let data = client.get(&format!("/UserItems/{arrival}/UserData")).await;
+    assert_eq!(data["Played"], json!(true));
+    assert_eq!(
+        client
+            .get(&format!("/Users/{user}/Items/{arrival}/SpecialFeatures"))
+            .await,
+        json!([])
+    );
+    let other = "0123456789abcdef0123456789abcdef";
+    for path in [
+        format!("/Users/{other}/Items/{arrival}"),
+        format!("/Items/{arrival}?userId={other}"),
+        format!("/Users/{other}/Items/{arrival}?userId={user}"),
+    ] {
+        let (status, _) = client.call("GET", &path, Body::empty()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let (status, _) = client
+        .call(
+            "GET",
+            &format!("/Items/{arrival}?UserId={user}"),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_bitrate_test_sends_the_asked_number_of_zero_bytes() {
+    let client = Client::new().await;
+    let response = client
+        .harness
+        .send(signed(
+            "GET",
+            "/Playback/BitrateTest?Size=200000",
+            &client.header,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("a body");
+    assert_eq!(bytes.len(), 200_000);
+    assert!(bytes.iter().all(|byte| *byte == 0));
+    for size in ["0", "100000001", "many"] {
+        let path = format!("/Playback/BitrateTest?size={size}");
+        let (status, _) = client.call("GET", &path, Body::empty()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+    let anonymous = client
+        .harness
+        .send(super::get("/Playback/BitrateTest"))
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+}

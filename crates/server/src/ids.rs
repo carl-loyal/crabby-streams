@@ -34,6 +34,11 @@ pub fn user(user: &User) -> String {
     id(USER_DOMAIN, &[server(), &user.subject])
 }
 
+pub fn same(left: &str, right: &str) -> bool {
+    let plain = |text: &str| text.replace('-', "").to_ascii_lowercase();
+    plain(left) == plain(right)
+}
+
 pub fn session(user: &User, device_id: &str) -> String {
     id(SESSION_DOMAIN, &[server(), &user.subject, device_id])
 }

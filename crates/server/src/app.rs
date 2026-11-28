@@ -12,6 +12,7 @@ use tokio::sync::watch;
 
 use crate::jellyfin::{self, Binding};
 use crate::play::{Playback, Releases};
+use crate::{ids, web};
 
 pub trait Backend: Send + Sync + 'static {
     type Transport: Transport + 'static;
@@ -80,12 +81,22 @@ impl Viewer {
     }
 }
 
+const USER_PARAMETER: &str = "userid";
+
 impl<B: Backend> FromRequestParts<App<B>> for Viewer {
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, app: &App<B>) -> Result<Self, StatusCode> {
-        jellyfin::authenticated(&app.auth, &parts.headers, &parts.uri, Binding::Device)
-            .map(|(user, _)| Viewer::new(user))
-            .ok_or(StatusCode::UNAUTHORIZED)
+        let (user, _) =
+            jellyfin::authenticated(&app.auth, &parts.headers, &parts.uri, Binding::Device)
+                .ok_or(StatusCode::UNAUTHORIZED)?;
+        let other = web::query(&parts.uri)
+            .remove(USER_PARAMETER)
+            .filter(|claimed| !claimed.is_empty())
+            .is_some_and(|claimed| !ids::same(&claimed, &ids::user(&user)));
+        if other {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok(Viewer::new(user))
     }
 }

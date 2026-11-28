@@ -73,13 +73,8 @@ pub async fn me(viewer: Viewer) -> Json<Value> {
     Json(jellyfin::user_dto(&viewer.user))
 }
 
-fn same_id(left: &str, right: &str) -> bool {
-    let plain = |text: &str| text.replace('-', "").to_ascii_lowercase();
-    plain(left) == plain(right)
-}
-
 pub async fn user(viewer: Viewer, Path(id): Path<String>) -> Response {
-    if same_id(&id, &ids::user(&viewer.user)) {
+    if ids::same(&id, &ids::user(&viewer.user)) {
         Json(jellyfin::user_dto(&viewer.user)).into_response()
     } else {
         StatusCode::NOT_FOUND.into_response()
