@@ -11,7 +11,9 @@ use wreq::Method;
 use wreq::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::{Anonymous, Credentialed, Error, PROFILE, Placement, RateLimiter, send_limited};
+use crate::{
+    Anonymous, Credentialed, Error, PROFILE, Persona, Placement, RateLimiter, send_limited,
+};
 
 const SECRET: &str = "secret-value-for-the-test";
 const ALLOWED_ADDRESS: &str = "127.0.0.1:0";
@@ -166,7 +168,7 @@ fn a_request_cannot_set_identifying_headers() {
 
 #[test]
 fn the_anonymous_client_accepts_only_public_https_names() {
-    let client = Anonymous::new().expect("make the client");
+    let client = Anonymous::new(Persona::Browser).expect("make the client");
     assert!(
         client
             .get("https://torrentio.strem.fun/manifest.json")
@@ -249,7 +251,7 @@ async fn the_anonymous_client_does_not_follow_a_redirect_to_an_address() {
         "HTTP/1.1 302 Found\r\nlocation: http://{other_address}/inside\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
     );
     let request = answer_once(allowed, redirect);
-    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");
     let response = client
         .get(&format!("http://{allowed_address}/"))
         .expect("valid")
@@ -266,7 +268,7 @@ async fn each_request_uses_the_chrome_profile() {
     let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
     let request = answer_once(allowed, ok_response());
     let version = chrome_version(PROFILE).expect("a Chrome profile");
-    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");
     let response = client
         .get(&format!("http://{allowed_address}/"))
         .expect("valid")
@@ -502,7 +504,7 @@ async fn read_body(mut body: crate::Body) -> Result<Vec<u8>, Error> {
 async fn ranges_ask_for_an_end_and_no_encoding() {
     let (listener, address) = listen(ALLOWED_ADDRESS).await;
     let server = answer_once(listener, partial_response("bytes 2-5/10", "cdef"));
-    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");
     let body = client
         .range(&format!("http://{address}/file"), 2, 6, 10)
         .await
@@ -516,7 +518,7 @@ async fn ranges_ask_for_an_end_and_no_encoding() {
 
 #[tokio::test]
 async fn ranges_refuse_other_answers() {
-    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");
     let (listener, address) = listen(ALLOWED_ADDRESS).await;
     let server = answer_once(listener, partial_response("bytes 0-3/10", "abcd"));
     let wrong = client
@@ -573,11 +575,41 @@ async fn ranges_refuse_other_answers() {
 async fn ranges_stop_at_the_requested_end() {
     let (listener, address) = listen(ALLOWED_ADDRESS).await;
     let server = answer_once(listener, partial_response("bytes 0-1/10", "abcdef"));
-    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");
     let body = client
         .range(&format!("http://{address}/file"), 0, 2, 10)
         .await
         .expect("a partial response");
     assert_eq!(read_body(body).await.expect("the body"), b"ab");
     server.await.expect("read the request");
+}
+
+#[tokio::test]
+async fn each_service_persona_sends_its_own_user_agent_without_browser_hints() {
+    for persona in [Persona::MediaServer, Persona::IndexerManager] {
+        let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
+        let request = answer_once(allowed, ok_response());
+        let client = Anonymous::for_plain_http_tests(persona).expect("make the client");
+        let response = client
+            .get(&format!("http://{allowed_address}/"))
+            .expect("valid")
+            .send()
+            .await
+            .expect("get the response");
+        assert_eq!(response.status(), 200);
+        let head = request.await.expect("read the request");
+        let agent = persona.user_agent().expect("a user agent").to_lowercase();
+        assert!(head.contains(&format!("user-agent: {agent}\r\n")), "{head}");
+        assert!(head.starts_with("get / http/1.1\r\n"), "{head}");
+        assert!(!head.contains("mozilla"), "{head}");
+        assert!(!head.contains("sec-ch-ua"), "{head}");
+        assert!(!head.contains("sec-fetch"), "{head}");
+    }
+}
+
+#[test]
+fn the_media_server_persona_names_a_jellyfin_server() {
+    let agent = Persona::MediaServer.user_agent().expect("a user agent");
+    assert!(agent.starts_with("Jellyfin-Server/"), "{agent}");
+    assert_eq!(Persona::Browser.user_agent(), None);
 }

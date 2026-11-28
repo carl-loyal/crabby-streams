@@ -161,6 +161,10 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
     code.number("MAX_CONNECTIONS", "usize", settings.max_connections);
     code.text("RENDER_NODE", &settings.render_node);
     code.text("HTTP_EMULATION", &settings.http_emulation);
+    code.module("user_agents", |code| {
+        code.text("MEDIA_SERVER", &settings.user_agents.media_server);
+        code.text("INDEXER_MANAGER", &settings.user_agents.indexer_manager);
+    });
 
     let oidc = &settings.oidc;
     code.module("oidc", |code| {

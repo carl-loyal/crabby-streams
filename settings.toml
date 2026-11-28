@@ -5,6 +5,10 @@ max-connections = 512
 render-node = "/dev/dri/renderD128"
 http-emulation = "Chrome149"
 
+[user-agents]
+media-server = "Jellyfin-Server/12.4.0"
+indexer-manager = "Prowlarr/2.3.5.5327 (debian 12)"
+
 [oidc]
 issuer = "https://idm.example.org/oauth2/openid/crabby-streams"
 client-id = "crabby-streams"

@@ -9,6 +9,7 @@ pub struct Settings {
     pub max_connections: u32,
     pub render_node: String,
     pub http_emulation: String,
+    pub user_agents: UserAgents,
     pub oidc: Oidc,
     pub quick_connect: QuickConnect,
     pub tmdb: Tmdb,
@@ -23,6 +24,13 @@ pub struct Settings {
     pub media: Media,
     pub cache: Cache,
     pub timeouts: Timeouts,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct UserAgents {
+    pub media_server: String,
+    pub indexer_manager: String,
 }
 
 #[derive(Deserialize)]

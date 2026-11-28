@@ -7,8 +7,8 @@ use std::time::Duration;
 use crabby_config::credentials::Secret;
 use crabby_config::{Language, anime, segments, tmdb};
 use crabby_egress::{
-    Anonymous, Bytes, Credentialed, Method, RateLimiter, StatusCode, acquire_all, retry_after,
-    send_limited,
+    Anonymous, Bytes, Credentialed, Method, Persona, RateLimiter, StatusCode, acquire_all,
+    retry_after, send_limited,
 };
 use serde_json::Value;
 
@@ -106,7 +106,7 @@ impl Live {
         let capacity = NonZeroU32::new(tmdb::REQUESTS_PER_SECOND).unwrap_or(NonZeroU32::MIN);
         Ok(Self {
             tmdb: Credentialed::tmdb(read_token).map_err(transport)?,
-            anonymous: Anonymous::new().map_err(transport)?,
+            anonymous: Anonymous::new(Persona::MediaServer).map_err(transport)?,
             limiter: RateLimiter::new(capacity, SECOND),
             skipme_minute: RateLimiter::new(
                 NonZeroU32::new(segments::REQUESTS_PER_MINUTE).unwrap_or(NonZeroU32::MIN),

@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use crabby_config::credentials::{IndexerKey, Secret};
 use crabby_config::sources;
 use crabby_egress::header::HeaderValue;
-use crabby_egress::{Anonymous, Bytes, Credentialed, Method, retry_after};
+use crabby_egress::{Anonymous, Bytes, Credentialed, Method, Persona, retry_after};
 
 use crate::Error;
 
@@ -95,6 +95,7 @@ fn transport(error: crabby_egress::Error) -> Error {
 pub struct Live {
     torbox: Credentialed,
     indexers: Vec<Option<Credentialed>>,
+    keyless: Anonymous,
     anonymous: Anonymous,
 }
 
@@ -113,7 +114,8 @@ impl Live {
         Ok(Self {
             torbox: Credentialed::torbox(torbox_key).map_err(transport)?,
             indexers,
-            anonymous: Anonymous::new().map_err(transport)?,
+            keyless: Anonymous::new(Persona::IndexerManager).map_err(transport)?,
+            anonymous: Anonymous::new(Persona::Browser).map_err(transport)?,
         })
     }
 }
@@ -130,7 +132,7 @@ impl Http for Live {
                 .with_key_in_query(method, url, SEARCH_KEY_PARAMETER),
             Route::Indexer(position) => match self.indexers.get(position) {
                 Some(Some(client)) => client.request(method, url),
-                Some(None) => self.anonymous.request(method, url),
+                Some(None) => self.keyless.request(method, url),
                 None => return Err(Error::Malformed("the indexer is not known")),
             },
             Route::Public => self.anonymous.request(method, url),

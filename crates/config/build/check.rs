@@ -94,6 +94,17 @@ impl Problems {
         }
     }
 
+    fn user_agent(&mut self, key: &str, value: &str) {
+        let visible = value
+            .bytes()
+            .all(|byte| byte == b' ' || byte.is_ascii_graphic());
+        self.require(
+            !value.is_empty() && visible && value.trim() == value,
+            key,
+            "must be visible ASCII text without spaces at the ends",
+        );
+    }
+
     fn bounded(&mut self, key: &str, value: impl Into<u64>, maximum: u64) {
         let value = value.into();
         self.require(
@@ -279,6 +290,15 @@ fn check_server(problems: &mut Problems, settings: &Settings) {
             .is_some_and(is_number),
         "http-emulation",
         "must be a Chrome profile of wreq-util, for example Chrome149",
+    );
+
+    problems.user_agent(
+        "user-agents.media-server",
+        &settings.user_agents.media_server,
+    );
+    problems.user_agent(
+        "user-agents.indexer-manager",
+        &settings.user_agents.indexer_manager,
     );
 
     problems.bounded("max-connections", settings.max_connections, MAX_CONNECTIONS);

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use crabby_config::credentials::{IndexerKey, Secret};
-use crabby_config::{oidc, timeouts, tls, tmdb, torbox};
+use crabby_config::{oidc, timeouts, tls, tmdb, torbox, user_agents};
 use futures_core::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -98,9 +98,36 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn builder() -> wreq::ClientBuilder {
-    wreq::Client::builder()
-        .emulation(PROFILE)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Persona {
+    Browser,
+    MediaServer,
+    IndexerManager,
+}
+
+impl Persona {
+    pub fn user_agent(self) -> Option<&'static str> {
+        match self {
+            Self::Browser => None,
+            Self::MediaServer => Some(user_agents::MEDIA_SERVER),
+            Self::IndexerManager => Some(user_agents::INDEXER_MANAGER),
+        }
+    }
+}
+
+fn builder(persona: Persona) -> wreq::ClientBuilder {
+    let browser = persona == Persona::Browser;
+    let emulation = wreq_util::Emulation::builder()
+        .profile(PROFILE)
+        .headers(browser)
+        .http2(browser)
+        .build();
+    let builder = wreq::Client::builder().emulation(emulation);
+    let builder = match persona.user_agent() {
+        Some(agent) => builder.user_agent(agent).http1_only(),
+        None => builder,
+    };
+    builder
         .connect_timeout(timeouts::CONNECT)
         .read_timeout(timeouts::REQUEST)
         .referer(false)
@@ -484,9 +511,9 @@ impl fmt::Debug for Anonymous {
 }
 
 impl Anonymous {
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(persona: Persona) -> Result<Self, Error> {
         let client = build(
-            builder()
+            builder(persona)
                 .https_only(true)
                 .redirect(Policy::custom(follow_public_https)),
         )?;
@@ -552,8 +579,8 @@ impl Anonymous {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_plain_http_tests() -> Result<Self, Error> {
-        let client = build(builder().redirect(Policy::custom(follow_public_https)))?;
+    pub(crate) fn for_plain_http_tests(persona: Persona) -> Result<Self, Error> {
+        let client = build(builder(persona).redirect(Policy::custom(follow_public_https)))?;
         Ok(Self {
             client,
             public_only: false,
@@ -580,12 +607,17 @@ impl fmt::Debug for Credentialed {
 }
 
 impl Credentialed {
-    fn new(origins: Vec<Origin>, secret: Secret, placement: Placement) -> Result<Self, Error> {
+    fn new(
+        origins: Vec<Origin>,
+        secret: Secret,
+        placement: Placement,
+        persona: Persona,
+    ) -> Result<Self, Error> {
         if origins.iter().any(|origin| origin.scheme != HTTPS) {
             return Err(Error::InsecureScheme);
         }
         let client = build(
-            builder()
+            builder(persona)
                 .redirect(Policy::none())
                 .https_only(true)
                 .timeout(timeouts::REQUEST),
@@ -603,7 +635,7 @@ impl Credentialed {
             .iter()
             .map(|host| Origin::of_host(host))
             .collect();
-        Self::new(origins, api_key, Placement::Bearer)
+        Self::new(origins, api_key, Placement::Bearer, Persona::Browser)
     }
 
     pub fn tmdb(read_token: Secret) -> Result<Self, Error> {
@@ -611,6 +643,7 @@ impl Credentialed {
             vec![Origin::of_base(tmdb::API_URL)?],
             read_token,
             Placement::Bearer,
+            Persona::MediaServer,
         )
     }
 
@@ -619,6 +652,7 @@ impl Credentialed {
             vec![Origin::of_base(key.indexer.url)?],
             key.key,
             Placement::Query(INDEXER_KEY_PARAMETER),
+            Persona::IndexerManager,
         )
     }
 
@@ -629,6 +663,7 @@ impl Credentialed {
             vec![origin],
             client_secret,
             Placement::Basic(oidc::CLIENT_ID),
+            Persona::MediaServer,
         )
     }
 
@@ -705,7 +740,7 @@ impl Credentialed {
         secret: Secret,
         placement: Placement,
     ) -> Result<Self, Error> {
-        let client = build(builder().redirect(Policy::none()))?;
+        let client = build(builder(Persona::Browser).redirect(Policy::none()))?;
         let origins = bases
             .iter()
             .map(|base| Origin::of_base(base))

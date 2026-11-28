@@ -534,6 +534,14 @@ fn paths_match_without_regard_to_case() {
     assert_eq!(canonical("/unknown/Path").as_deref(), None);
 }
 
+#[test]
+fn the_outgoing_media_server_agent_has_the_reported_version() {
+    assert_eq!(
+        crabby_egress::Persona::MediaServer.user_agent(),
+        Some(format!("Jellyfin-Server/{}", crate::routes::API_VERSION).as_str())
+    );
+}
+
 #[tokio::test]
 async fn the_server_answers_jellyfin_web_before_login() {
     let harness = Harness::new().await;
