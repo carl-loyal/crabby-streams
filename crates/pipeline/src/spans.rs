@@ -54,31 +54,32 @@ impl Spans {
     pub fn insert(&self, offset: u64, mut data: Bytes) -> bool {
         let mut inner = self.lock();
         let mut offset = offset;
-        if let Some((&start, previous)) = inner.spans.range(..=offset).next_back() {
-            let covered = (start + previous.len() as u64).saturating_sub(offset);
-            if covered >= data.len() as u64 {
-                return true;
+        while !data.is_empty() {
+            if let Some((&start, previous)) = inner.spans.range(..=offset).next_back() {
+                let covered = (start + previous.len() as u64).saturating_sub(offset);
+                if covered > 0 {
+                    if covered >= data.len() as u64 {
+                        return true;
+                    }
+                    data = data.slice(usize::try_from(covered).unwrap_or(usize::MAX)..);
+                    offset += covered;
+                    continue;
+                }
             }
-            data = data.slice(usize::try_from(covered).unwrap_or(usize::MAX)..);
-            offset += covered;
+            let room = inner
+                .spans
+                .range(offset..)
+                .next()
+                .map(|(&next, _)| usize::try_from(next - offset).unwrap_or(usize::MAX));
+            let length = room.map_or(data.len(), |room| room.min(data.len()));
+            if inner.total.saturating_add(length as u64) > self.budget {
+                return false;
+            }
+            let piece = data.split_to(length);
+            inner.total += length as u64;
+            inner.spans.insert(offset, piece);
+            offset += length as u64;
         }
-        if let Some((&next, _)) = inner
-            .spans
-            .range((Bound::Excluded(offset), Bound::Unbounded))
-            .next()
-        {
-            let room = usize::try_from(next - offset).unwrap_or(usize::MAX);
-            data.truncate(room);
-        }
-        if data.is_empty() {
-            return true;
-        }
-        let length = data.len() as u64;
-        if inner.total.saturating_add(length) > self.budget {
-            return false;
-        }
-        inner.total += length;
-        inner.spans.insert(offset, data);
         true
     }
 }

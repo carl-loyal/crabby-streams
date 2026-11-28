@@ -395,6 +395,35 @@ fn fmp4_segments_keep_the_source_time_after_a_seek() {
 }
 
 #[test]
+fn a_matroska_copy_with_b_frames_keeps_audio_in_sync() {
+    let spec = Spec {
+        video: crate::synthetic::VideoTrack {
+            b_frames: 2,
+            ..clip(75, "matroska").video
+        },
+        ..clip(75, "matroska")
+    };
+    let source = build(&spec);
+    let probed = demuxer(&source);
+    let duration = probed.info().duration.expect("a duration");
+    let starts = copy_boundaries(duration, SECOND, &probed.keyframes()).expect("a keyframe index");
+    let output = Output {
+        video: VideoPlan::Copy,
+        audio: Some((1, AudioPlan::Copy)),
+        ..encode_plan(Segments::Fmp4, false, 64, 64)
+    };
+    let (init, all) = run(&source, &output, &starts, 0);
+    let (video, audio) = first_times(&joined(init, &all));
+    assert!((video - audio).abs() < SYNC_TOLERANCE, "{video} {audio}");
+    let (init, later) = run(&source, &output, &starts, 1);
+    let (later_video, later_audio) = first_times(&joined(init, &later));
+    assert!(
+        (later_video - later_audio).abs() < SYNC_TOLERANCE * 2.0,
+        "{later_video} {later_audio}"
+    );
+}
+
+#[test]
 fn hevc_fmp4_and_anamorphic_sources_keep_their_tags() {
     let spec = Spec {
         video: crate::synthetic::VideoTrack {

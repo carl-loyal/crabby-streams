@@ -13,6 +13,7 @@ use crate::window::{Sink, Upstream};
 
 const MAX_FAILED_ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(250);
+const LONGEST_RATE_LIMIT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Cdn {
@@ -27,7 +28,10 @@ impl Cdn {
     }
 
     async fn range(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
-        let mut body = self.client.range(&self.url, sink.offset(), end).await?;
+        let mut body = self
+            .client
+            .range(&self.url, sink.offset(), end, self.size)
+            .await?;
         while let Some(data) = body.next().await {
             sink.push(data?).await?;
         }
@@ -51,10 +55,15 @@ impl Upstream for Cdn {
                 Err(_) if sink.offset() > start => failures = 0,
                 Err(error) => {
                     failures += 1;
+                    let wait = match error {
+                        Error::RateLimited(wait) if wait <= LONGEST_RATE_LIMIT_WAIT => wait,
+                        Error::RateLimited(_) => return Err(error),
+                        _ => RETRY_DELAY,
+                    };
                     if failures >= MAX_FAILED_ATTEMPTS {
                         return Err(error);
                     }
-                    tokio::time::sleep(RETRY_DELAY).await;
+                    tokio::time::sleep(wait).await;
                 }
             }
         }

@@ -57,6 +57,7 @@ impl<U: Upstream> Reader<U> {
     fn receive(&mut self) -> Result<Chunk, Error> {
         if !self.feed.as_ref().is_some_and(|feed| self.usable(feed)) {
             self.feed = None;
+            let _context = self.runtime.enter();
             self.feed = Some(Feed::start(
                 Arc::clone(&self.upstream),
                 Some(Arc::clone(&self.spans)),
@@ -98,8 +99,8 @@ impl<U: Upstream> Reader<U> {
                 let skip =
                     usize::try_from(self.position - chunk.offset).map_err(|_| Error::Layout)?;
                 self.current = chunk.data.slice(skip..);
-                if self.record && !self.spans.insert(self.position, self.current.clone()) {
-                    self.record = false;
+                if self.record {
+                    self.spans.insert(self.position, self.current.clone());
                 }
                 return Ok(());
             }

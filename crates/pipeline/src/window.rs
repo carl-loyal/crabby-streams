@@ -100,6 +100,7 @@ pub struct Feed {
     receiver: mpsc::Receiver<Item>,
     next: u64,
     end: u64,
+    ended: bool,
     _task: Task<()>,
 }
 
@@ -134,6 +135,7 @@ impl Feed {
             receiver,
             next: start,
             end,
+            ended: false,
             _task: task,
         }
     }
@@ -147,7 +149,10 @@ impl Feed {
     }
 
     fn accept(&mut self, item: Option<Item>) -> Option<Item> {
-        match item {
+        if self.ended {
+            return None;
+        }
+        let accepted = match item {
             Some(Ok(chunk)) if chunk.offset != self.next => Some(Err(Error::Layout)),
             Some(Ok(chunk)) => {
                 self.next = chunk.end();
@@ -155,7 +160,12 @@ impl Feed {
             }
             None if self.next < self.end => Some(Err(Error::Truncated)),
             other => other,
+        };
+        if !matches!(accepted, Some(Ok(_))) {
+            self.ended = true;
+            self.receiver.close();
         }
+        accepted
     }
 
     pub async fn recv(&mut self) -> Option<Item> {
@@ -168,6 +178,9 @@ impl Stream for Feed {
     type Item = Result<Bytes, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.ended {
+            return Poll::Ready(None);
+        }
         self.receiver
             .poll_recv(context)
             .map(|item| self.accept(item).map(|item| item.map(|chunk| chunk.data)))

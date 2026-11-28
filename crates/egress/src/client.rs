@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
 use wreq::header::{
-    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, HeaderName,
-    HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, RANGE,
+    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE,
+    HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, RANGE,
 };
 use wreq::redirect::{Action, Attempt, Policy};
 use wreq::{Method, StatusCode};
@@ -207,6 +207,7 @@ pub struct Request<'a> {
     headers: HeaderMap,
     body: Option<Bytes>,
     timeout: Option<Duration>,
+    identity: bool,
 }
 
 impl fmt::Debug for Request<'_> {
@@ -234,6 +235,7 @@ impl<'a> Request<'a> {
             headers: HeaderMap::new(),
             body: None,
             timeout: None,
+            identity: false,
         }
     }
 
@@ -314,6 +316,9 @@ impl<'a> Request<'a> {
         }
         if let Some(timeout) = self.timeout {
             request = request.timeout(timeout).read_timeout(timeout);
+        }
+        if self.identity {
+            request = request.gzip(false).brotli(false).deflate(false).zstd(false);
         }
         Ok(Response(request.send().await?))
     }
@@ -419,12 +424,23 @@ impl Body {
     }
 }
 
-fn content_range_starts(headers: &HeaderMap, start: u64, last: u64) -> bool {
+const UNKNOWN_SIZE: &str = "*";
+
+fn content_range_matches(headers: &HeaderMap, start: u64, last: u64, size: u64) -> bool {
     let expected = format!("bytes {start}-{last}/");
     headers
         .get(CONTENT_RANGE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with(&expected))
+        .and_then(|value| value.strip_prefix(&expected))
+        .is_some_and(|total| total == UNKNOWN_SIZE || total.parse() == Ok(size))
+}
+
+fn encoded(headers: &HeaderMap) -> bool {
+    headers.get_all(CONTENT_ENCODING).iter().any(|value| {
+        value
+            .to_str()
+            .map_or(true, |value| !value.trim().eq_ignore_ascii_case(IDENTITY))
+    })
 }
 
 #[derive(Clone)]
@@ -473,12 +489,13 @@ impl Anonymous {
         self.request(Method::GET, url)
     }
 
-    pub async fn range(&self, url: &str, start: u64, end: u64) -> Result<Body, Error> {
+    pub async fn range(&self, url: &str, start: u64, end: u64, size: u64) -> Result<Body, Error> {
         let last = end
             .checked_sub(1)
-            .filter(|&last| last >= start)
+            .filter(|&last| last >= start && end <= size)
             .ok_or(Error::Range)?;
         let mut request = self.get(url)?;
+        request.identity = true;
         let range = HeaderValue::try_from(format!("bytes={start}-{last}"))
             .map_err(|error| Error::Encode(error.to_string()))?;
         request.headers.insert(RANGE, range);
@@ -486,10 +503,18 @@ impl Anonymous {
             .headers
             .insert(ACCEPT_ENCODING, HeaderValue::from_static(IDENTITY));
         let response = request.send().await?;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            let wait =
+                crate::limiter::retry_after(response.headers(), std::time::SystemTime::now())
+                    .unwrap_or(crate::limiter::BACKOFF_WITHOUT_RETRY_AFTER);
+            return Err(Error::RateLimited(wait));
+        }
         if response.status() != StatusCode::PARTIAL_CONTENT {
             return Err(Error::Status(response.status()));
         }
-        if !content_range_starts(response.headers(), start, last) {
+        if !content_range_matches(response.headers(), start, last, size)
+            || encoded(response.headers())
+        {
             return Err(Error::Range);
         }
         Ok(Body {

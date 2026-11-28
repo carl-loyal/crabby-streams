@@ -158,7 +158,7 @@ pub struct Session {
     first: i64,
     lanes: Vec<Lane>,
     segments: Segments,
-    reorder: Option<i64>,
+    reorder: i64,
     init: Option<Bytes>,
     encoder: Option<&'static str>,
     finished: bool,
@@ -637,6 +637,12 @@ impl Session {
         let input = demuxer.input();
         let video_stream = input.stream(video_index).ok_or(Error::NoStreams)?;
         let video_base = video_stream.time_base();
+        let source_rate = video_stream.avg_frame_rate();
+        let frame_rate = if source_rate.numerator() > 0 && source_rate.denominator() > 0 {
+            source_rate
+        } else {
+            DEFAULT_FRAME_RATE
+        };
         let (work, base) = match &output.video {
             VideoPlan::Copy => {
                 if output.segments == Segments::Fmp4 && ffi::extradata(&video_stream).is_empty() {
@@ -761,6 +767,15 @@ impl Session {
             options.set("avoid_negative_ts", "disabled");
         }
         muxer.write_header_with(options)?;
+        let reorder = match output.segments {
+            Segments::Fmp4 => muxer.stream(0).map_or(0, |stream| {
+                ffi::video_delay(&stream).saturating_mul(1.rescale(
+                    Rational(frame_rate.denominator(), frame_rate.numerator()),
+                    MICROSECONDS,
+                ))
+            }),
+            Segments::Ts => 0,
+        };
         for lane in &mut lanes {
             if let Some(stream) = muxer.stream(lane.output) {
                 lane.output_base = stream.time_base();
@@ -789,7 +804,7 @@ impl Session {
             first: start,
             lanes,
             segments: output.segments,
-            reorder: (output.segments == Segments::Ts).then_some(0),
+            reorder,
             init,
             encoder: used,
             finished: false,
@@ -976,14 +991,8 @@ impl Session {
                     ffi::resend_headers(&mut self.muxer);
                 }
             }
-            if lane.video {
-                if self.reorder.is_none()
-                    && let (Some(pts), Some(dts)) = (packet.pts(), packet.dts())
-                {
-                    self.reorder = Some(lane.micros(pts).saturating_sub(lane.micros(dts)).max(0));
-                }
-            } else if let Some(reorder) = self.reorder.filter(|reorder| *reorder > 0) {
-                let delay = reorder.rescale(MICROSECONDS, lane.base);
+            if !lane.video && self.reorder > 0 {
+                let delay = self.reorder.rescale(MICROSECONDS, lane.base);
                 packet.set_pts(packet.pts().map(|pts| pts.saturating_add(delay)));
                 packet.set_dts(packet.dts().map(|dts| dts.saturating_add(delay)));
             }

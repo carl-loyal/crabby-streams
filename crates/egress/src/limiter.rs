@@ -11,7 +11,7 @@ use crate::client::{Error, Request, Response};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
-const BACKOFF_WITHOUT_RETRY_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const BACKOFF_WITHOUT_RETRY_AFTER: Duration = Duration::from_secs(5);
 const SHORTEST_RETRY_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(30);
 const ATTEMPTS_WHEN_LIMITED: usize = 3;

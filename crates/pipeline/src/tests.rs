@@ -161,6 +161,26 @@ fn spans_keep_no_overlap_and_respect_the_budget() {
     assert!(!spans.is_full());
 }
 
+#[test]
+fn a_span_over_neighbours_fills_only_the_gaps() {
+    let data = pattern(FILE_BYTES);
+    let spans = Spans::new(1_000);
+    assert!(spans.insert(0, data.slice(0..100)));
+    assert!(spans.insert(100, data.slice(100..200)));
+    assert!(spans.insert(50, data.slice(50..150)));
+    assert_eq!(spans.bytes(), 200);
+    assert_eq!(spans.get(150).expect("a span"), data[150..200]);
+    assert!(spans.insert(300, data.slice(300..320)));
+    assert!(spans.insert(340, data.slice(340..360)));
+    assert!(spans.insert(190, data.slice(190..400)));
+    assert_eq!(spans.bytes(), 400);
+    for at in [250, 310, 330, 350, 399] {
+        let span = spans.get(at).expect("a span");
+        let at = usize::try_from(at).expect("an offset");
+        assert_eq!(span[0], data[at]);
+    }
+}
+
 fn reader(upstream: &Arc<Memory>, spans: &Arc<Spans>, stop: &Arc<Stop>) -> Reader<Memory> {
     Reader::new(
         Arc::clone(upstream),
@@ -361,6 +381,64 @@ async fn flights_evict_only_finished_entries() {
     assert_eq!(running.peek(), None);
 }
 
+#[tokio::test]
+async fn a_panicked_flight_runs_again() {
+    let flights: Flights<u32, u32, String> = Flights::new(2);
+    let mut broken = flights.start(1, async { panic!("the work failed") });
+    assert_eq!(broken.wait().await, None);
+    let mut retried = flights.start(1, async { Ok(5) });
+    assert_eq!(retried.wait().await, Some(Ok(5)));
+}
+
+#[test]
+fn a_reader_works_on_a_plain_thread() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let data = pattern(FILE_BYTES);
+    let upstream = Memory::new(data.clone());
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    let mut reader = Reader::new(upstream, spans, Stop::new(), runtime.handle().clone());
+    let read = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    })
+    .join()
+    .expect("the thread");
+    assert_eq!(read.expect("the bytes"), data);
+}
+
+struct Broken;
+
+impl Upstream for Broken {
+    fn size(&self) -> u64 {
+        FILE_BYTES as u64
+    }
+
+    async fn fetch(&self, sink: &mut Sink, _: u64) -> Result<(), Error> {
+        sink.push(pattern(CHUNK_BYTES)).await?;
+        Err(Error::Upstream("gone".to_owned()))
+    }
+}
+
+async fn poll_feed(feed: &mut Feed) -> Option<Result<Bytes, Error>> {
+    std::future::poll_fn(|context| {
+        futures_core::Stream::poll_next(std::pin::Pin::new(&mut *feed), context)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_feed_ends_after_its_first_error() {
+    let mut feed = Feed::start(Arc::new(Broken), None, 0, FILE_BYTES as u64, LARGE_WINDOW);
+    assert!(matches!(poll_feed(&mut feed).await, Some(Ok(_))));
+    assert!(matches!(
+        poll_feed(&mut feed).await,
+        Some(Err(Error::Upstream(_)))
+    ));
+    assert!(poll_feed(&mut feed).await.is_none());
+    assert!(poll_feed(&mut feed).await.is_none());
+    assert!(feed.recv().await.is_none());
+}
+
 #[test]
 fn a_timeline_reports_each_step() {
     let timeline = Timeline::new();
@@ -422,8 +500,17 @@ async fn a_transcode_stays_a_few_segments_ahead() {
     let transcoders = Transcoders::new(2, 3);
     let (segments, made) = counter(5, 40);
     let stop = Stop::new();
+    let seen = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&seen);
     let mut transcode = transcoders
-        .start(segments, 5, Arc::clone(&stop))
+        .start(
+            move |own: Arc<Stop>| {
+                *kept.lock().expect("the stop") = Some(own);
+                Ok(segments)
+            },
+            5,
+            Arc::clone(&stop),
+        )
         .await
         .expect("a transcode");
     tokio::time::sleep(SETTLE).await;
@@ -442,7 +529,9 @@ async fn a_transcode_stays_a_few_segments_ahead() {
     assert_eq!(transcode.segment(30).await, Ok(Lookup::Restart));
     assert_eq!(transcoders.available(), 1);
     drop(transcode);
-    assert!(stop.is_stopped());
+    assert!(!stop.is_stopped());
+    let own = seen.lock().expect("the stop").clone().expect("a stop");
+    assert!(own.is_stopped());
     tokio::time::sleep(SETTLE).await;
     assert_eq!(transcoders.available(), 2);
     assert!(made.load(Ordering::SeqCst) < 36, "{made:?}");
@@ -453,25 +542,62 @@ async fn a_transcode_reports_the_end_and_waits_for_a_free_slot() {
     let transcoders = Transcoders::new(1, 2);
     let (segments, _) = counter(0, 10);
     let long = transcoders
-        .start(segments, 0, Stop::new())
+        .start(move |_| Ok(segments), 0, Stop::new())
         .await
         .expect("a transcode");
     let (waiting, _) = counter(0, 1);
-    let blocked = tokio::time::timeout(SETTLE, transcoders.start(waiting, 0, Stop::new())).await;
+    let blocked = tokio::time::timeout(
+        SETTLE,
+        transcoders.start(move |_| Ok(waiting), 0, Stop::new()),
+    )
+    .await;
     assert!(blocked.is_err());
-    drop(long);
     let (next, _) = counter(0, 1);
-    let mut short = tokio::time::timeout(SETTLE * 10, transcoders.start(next, 0, Stop::new()))
-        .await
-        .expect("a free slot")
-        .expect("a transcode");
+    let mut short = tokio::time::timeout(
+        SETTLE * 10,
+        transcoders.replace(long, move |_| Ok(next), 0, Stop::new()),
+    )
+    .await
+    .expect("a free slot")
+    .expect("a transcode");
     assert!(matches!(short.segment(1).await, Ok(Lookup::Ready(_))));
     assert_eq!(short.segment(2).await, Ok(Lookup::End));
     let stop = Stop::new();
     stop.stop();
     let (stopped, _) = counter(0, 1);
-    let refused = Transcoders::new(1, 1).start(stopped, 0, stop).await;
+    let refused = Transcoders::new(1, 1)
+        .start(move |_| Ok(stopped), 0, stop)
+        .await;
     assert_eq!(refused.map(|_| ()), Err(Error::Stopped));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skipped_segment_does_not_restart_forever() {
+    let transcoders = Transcoders::new(1, 4);
+    let (mut segments, _) = counter(3, 10);
+    segments.next = 4;
+    let parent = Stop::new();
+    let mut transcode = transcoders
+        .start(move |_| Ok(segments), 3, Arc::clone(&parent))
+        .await
+        .expect("a transcode");
+    assert_eq!(transcode.segment(3).await, Ok(Lookup::Skipped));
+    assert!(matches!(transcode.segment(5).await, Ok(Lookup::Ready(_))));
+    parent.stop();
+    assert_eq!(transcode.segment(6).await, Err(Error::Stopped));
+    let failing = transcoders
+        .replace(
+            transcode,
+            |_| Err::<Counter, _>(Error::Media("no input".to_owned())),
+            0,
+            Stop::new(),
+        )
+        .await;
+    let mut failing = failing.expect("a transcode");
+    assert_eq!(
+        failing.segment(0).await,
+        Err(Error::Media("no input".to_owned()))
+    );
 }
 
 const CLIP: &[u8] = include_bytes!("../tests/data/clip.mkv");

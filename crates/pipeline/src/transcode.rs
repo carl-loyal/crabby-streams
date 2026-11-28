@@ -6,7 +6,7 @@ use crabby_media::{Segment, Session};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::Error;
-use crate::stop::Stop;
+use crate::stop::{Stop, Task};
 
 const RECENT_SEGMENTS: usize = 2;
 
@@ -36,16 +36,20 @@ impl Default for Transcoders {
 pub enum Lookup {
     Ready(Segment),
     Restart,
+    Skipped,
     End,
 }
 
 #[derive(Debug)]
 pub struct Transcode {
     receiver: mpsc::Receiver<Result<Segment, Error>>,
+    first: usize,
     next: usize,
     ahead: usize,
     recent: VecDeque<Segment>,
     stop: Arc<Stop>,
+    parent: Arc<Stop>,
+    _link: Task<()>,
 }
 
 impl Transcoders {
@@ -60,21 +64,54 @@ impl Transcoders {
         self.permits.available_permits()
     }
 
-    pub async fn start<S: SegmentSource>(
+    pub async fn replace<S, F>(
         &self,
-        mut segments: S,
+        old: Transcode,
+        make: F,
         first: usize,
-        stop: Arc<Stop>,
-    ) -> Result<Transcode, Error> {
+        parent: Arc<Stop>,
+    ) -> Result<Transcode, Error>
+    where
+        S: SegmentSource,
+        F: FnOnce(Arc<Stop>) -> Result<S, Error> + Send + 'static,
+    {
+        drop(old);
+        self.start(make, first, parent).await
+    }
+
+    pub async fn start<S, F>(
+        &self,
+        make: F,
+        first: usize,
+        parent: Arc<Stop>,
+    ) -> Result<Transcode, Error>
+    where
+        S: SegmentSource,
+        F: FnOnce(Arc<Stop>) -> Result<S, Error> + Send + 'static,
+    {
         let permit = tokio::select! {
             biased;
-            () = stop.stopped() => return Err(Error::Stopped),
+            () = parent.stopped() => return Err(Error::Stopped),
             permit = Arc::clone(&self.permits).acquire_owned() => permit.map_err(|_| Error::Stopped)?,
         };
+        let stop = Stop::new();
+        let linked = Arc::clone(&stop);
+        let watched = Arc::clone(&parent);
+        let link = Task::spawn(async move {
+            watched.stopped().await;
+            linked.stop();
+        });
         let (sender, receiver) = mpsc::channel(self.ahead);
         let worker_stop = Arc::clone(&stop);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let mut segments = match make(Arc::clone(&worker_stop)) {
+                Ok(segments) => segments,
+                Err(error) => {
+                    let _ = sender.blocking_send(Err(error));
+                    return;
+                }
+            };
             while !worker_stop.is_stopped() {
                 let item = match segments.next_segment() {
                     Ok(Some(segment)) => Ok(segment),
@@ -89,10 +126,13 @@ impl Transcoders {
         });
         Ok(Transcode {
             receiver,
+            first,
             next: first,
             ahead: self.ahead,
             recent: VecDeque::with_capacity(RECENT_SEGMENTS),
             stop,
+            parent,
+            _link: link,
         })
     }
 }
@@ -120,6 +160,7 @@ impl Transcode {
             let item = tokio::select! {
                 biased;
                 () = self.stop.stopped() => return Err(Error::Stopped),
+                () = self.parent.stopped() => return Err(Error::Stopped),
                 item = self.receiver.recv() => item,
             };
             let Some(item) = item else {
@@ -132,7 +173,11 @@ impl Transcode {
                 return Ok(Lookup::Ready(segment));
             }
             if segment.index > index {
-                return Ok(Lookup::Restart);
+                return Ok(if index >= self.first {
+                    Lookup::Skipped
+                } else {
+                    Lookup::Restart
+                });
             }
         }
     }

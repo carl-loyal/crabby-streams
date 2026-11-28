@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io;
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -8,6 +9,7 @@ pub enum Error {
     Truncated,
     Layout,
     Upstream(String),
+    RateLimited(Duration),
     Media(String),
 }
 
@@ -19,6 +21,11 @@ impl fmt::Display for Error {
             Self::Truncated => formatter.write_str("the upstream sent fewer bytes than expected"),
             Self::Layout => formatter.write_str("the upstream sent bytes in the wrong place"),
             Self::Upstream(reason) => write!(formatter, "the upstream failed: {reason}"),
+            Self::RateLimited(wait) => write!(
+                formatter,
+                "the upstream limits the rate for {} s",
+                wait.as_secs()
+            ),
             Self::Media(reason) => write!(formatter, "the media failed: {reason}"),
         }
     }
@@ -30,6 +37,7 @@ impl From<crabby_egress::Error> for Error {
     fn from(error: crabby_egress::Error) -> Self {
         match error {
             crabby_egress::Error::Truncated => Self::Truncated,
+            crabby_egress::Error::RateLimited(wait) => Self::RateLimited(wait),
             other => Self::Upstream(other.to_string()),
         }
     }
@@ -60,6 +68,7 @@ impl From<Error> for io::Error {
             Error::OutOfRange => io::ErrorKind::InvalidInput,
             Error::Truncated => io::ErrorKind::UnexpectedEof,
             Error::Layout | Error::Upstream(_) | Error::Media(_) => io::ErrorKind::Other,
+            Error::RateLimited(_) => io::ErrorKind::WouldBlock,
         };
         Self::new(kind, error)
     }

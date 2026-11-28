@@ -15,12 +15,16 @@ struct Entry<V, E> {
 }
 
 impl<V, E> Entry<V, E> {
+    fn abandoned(&self) -> bool {
+        self.receiver.borrow().is_none() && self.receiver.has_changed().is_err()
+    }
+
     fn finished(&self) -> bool {
-        self.receiver.borrow().is_some()
+        self.receiver.borrow().is_some() || self.abandoned()
     }
 
     fn failed(&self) -> bool {
-        matches!(&*self.receiver.borrow(), Some(Err(_)))
+        matches!(&*self.receiver.borrow(), Some(Err(_))) || self.abandoned()
     }
 }
 

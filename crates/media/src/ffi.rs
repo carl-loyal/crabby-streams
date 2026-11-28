@@ -168,6 +168,10 @@ fn dovi(parameters: &sys::AVCodecParameters) -> Option<Dovi> {
     })
 }
 
+pub fn video_delay(stream: &Stream) -> i64 {
+    i64::from(parameters(stream).video_delay.max(0))
+}
+
 pub fn extradata<'a>(stream: &'a Stream<'a>) -> &'a [u8] {
     let parameters = parameters(stream);
     let Ok(size) = usize::try_from(parameters.extradata_size) else {
