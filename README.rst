@@ -32,7 +32,7 @@ An incorrect setting stops the build.
 If the identity provider or a source uses a private certificate authority,
 give the PEM files of the authority in ``tls.extra-roots``. A file can have
 more than one certificate. The build reads the files. The build reads a
-relative path from the directory of the settings file, thus use absolute
+relative path from the directory of the settings file. Use absolute
 paths. The server then also accepts the certificates of this authority.
 
 Secrets

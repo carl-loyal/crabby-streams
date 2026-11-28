@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, Transaction, params};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use tokio::sync::oneshot;
 
 use crate::{DownloadKind, Error, TokenHash, UserId, WatchState};
@@ -260,6 +260,21 @@ fn transient(error: &Error) -> bool {
     )
 }
 
+fn broken(error: &Error) -> bool {
+    transient(error)
+        || matches!(
+            error,
+            Error::Database(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(
+                    failure.code,
+                    ErrorCode::ReadOnly
+                        | ErrorCode::DatabaseCorrupt
+                        | ErrorCode::NotADatabase
+                        | ErrorCode::PermissionDenied
+                )
+        )
+}
+
 fn copy(outcome: &Result<(), Error>) -> Result<(), Error> {
     match outcome {
         Ok(()) => Ok(()),
@@ -331,12 +346,27 @@ impl Writer {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        (self.pending.len() > 0).then(|| Instant::now() + self.flush_interval)
+        (self.pending.len() > 0 || self.statistics.failing.load(Ordering::Relaxed))
+            .then(|| Instant::now() + self.flush_interval)
+    }
+
+    fn probe(&mut self) {
+        let writable = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .and_then(Transaction::commit)
+            .is_ok();
+        if writable {
+            self.statistics.failing.store(false, Ordering::Relaxed);
+        }
     }
 
     fn commit(&mut self, batch: Vec<(Durable, Reply)>) -> Result<(), Error> {
         let deferred = self.pending.snapshot();
         if batch.is_empty() && deferred.is_empty() {
+            if self.statistics.failing.load(Ordering::Relaxed) {
+                self.probe();
+            }
             return Ok(());
         }
         match self.apply_all(&batch, &deferred) {
@@ -390,8 +420,10 @@ impl Writer {
         deferred: Vec<(PendingKey, u64, Deferred)>,
     ) -> Result<(), Error> {
         let mut replies = Vec::with_capacity(batch.len());
+        let mut database_broken = false;
         for (write, reply) in batch {
             let result = self.single(|transaction| apply_durable(transaction, &write));
+            database_broken |= result.as_ref().is_err_and(broken);
             replies.push((reply, result));
         }
         let mut dropped = 0;
@@ -401,16 +433,23 @@ impl Writer {
             match self.single(|transaction| apply_deferred(transaction, key, value)) {
                 Ok(()) => {}
                 Err(error) if transient(&error) => {
+                    database_broken = true;
                     failure.get_or_insert_with(|| unavailable(&error));
                     continue;
                 }
-                Err(_) => dropped += 1,
+                Err(error) => {
+                    database_broken |= broken(&error);
+                    dropped += 1;
+                }
             }
             self.settle(std::slice::from_ref(&entry));
         }
         self.statistics
             .dropped
             .fetch_add(dropped, Ordering::Relaxed);
+        self.statistics
+            .failing
+            .store(database_broken, Ordering::Relaxed);
         for (reply, result) in replies {
             let _ = reply.send(result);
         }

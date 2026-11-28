@@ -440,6 +440,26 @@ async fn a_store_whose_commits_fail_is_not_healthy() {
 }
 
 #[tokio::test]
+async fn a_locked_database_is_not_healthy_until_a_write_works_again() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let other = rusqlite::Connection::open(directory.database()).expect("a second connection");
+    other
+        .execute_batch("BEGIN EXCLUSIVE")
+        .expect("an exclusive lock");
+    assert!(
+        store
+            .mark_failure("release-1", "a dead link", NOW + 600)
+            .await
+            .is_err()
+    );
+    assert!(!store.healthy());
+    other.execute_batch("ROLLBACK").expect("the lock ends");
+    store.flush().await.expect("the flush");
+    assert!(store.healthy());
+}
+
+#[tokio::test]
 async fn a_shorter_failure_mark_keeps_the_longer_one() {
     let directory = TestDirectory::new();
     let store = open(&directory);

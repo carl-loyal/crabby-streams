@@ -305,6 +305,7 @@ struct Lineup {
     preload: bool,
 }
 
+#[derive(Clone)]
 enum Pick {
     Search(Query, Title),
     Known(Vec<Found>),
@@ -1288,6 +1289,22 @@ impl<R: Releases> Playback<R> {
         pick: Pick,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
+        let preload = lineup.preload;
+        let opened = match self.fly(lineup.clone(), pick.clone(), now).await? {
+            Err(failed) if failed.preload && !preload => self.fly(lineup, pick, now).await?,
+            joined => joined,
+        }
+        .map_err(|failed| failed.reason)?;
+        opened.touch(now);
+        Ok(opened)
+    }
+
+    async fn fly(
+        &self,
+        lineup: Lineup,
+        pick: Pick,
+        now: i64,
+    ) -> Result<Result<Arc<Opened<R::Media>>, Unopened>, String> {
         let flight_key = (lineup.key, lineup.taste);
         let releases = Arc::clone(&self.releases);
         let preload = lineup.preload;
@@ -1297,7 +1314,7 @@ impl<R: Releases> Playback<R> {
             .renew(flight_key, |opened| opened.usable(now), async move {
                 work.await.map_err(|reason| Unopened { reason, preload })
             });
-        let opened = tokio::time::timeout(open_wait(), flight.wait())
+        Ok(tokio::time::timeout(open_wait(), flight.wait())
             .await
             .map_err(|_| SLOW_OPEN.to_owned())?
             .unwrap_or_else(|| {
@@ -1305,10 +1322,7 @@ impl<R: Releases> Playback<R> {
                     reason: "the open stopped".to_owned(),
                     preload,
                 })
-            })
-            .map_err(|failed| failed.reason)?;
-        opened.touch(now);
-        Ok(opened)
+            }))
     }
 
     pub fn fail(&self, opened: &Opened<R::Media>, reason: &str) {
