@@ -63,18 +63,18 @@ const NAMES: [(&str, SegmentType); 29] = [
 const SEPARATORS: [char; 6] = ['-', ':', '|', '(', '[', '/'];
 const BRACKETS: [(char, char); 2] = [('[', ']'), ('(', ')')];
 const RECAP_PREFIX: &str = "previously on ";
-const SCENE_WORDS: [&str; 10] = [
+const SCENE_WORDS: [&str; 9] = [
     "scene",
     "post",
     "mid",
     "stinger",
     "bonus",
-    "after",
     "teaser",
     "epilogue",
     "postscript",
     "extra",
 ];
+const AFTER_CREDITS: &str = "after credits";
 const OPUS_PREFIX: &str = "op.";
 const MAX_NUMBER_DIGITS: usize = 2;
 const COMBINING_MARKS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{36f}';
@@ -138,11 +138,13 @@ fn kind(title: &str) -> Option<SegmentType> {
     }
     let (head, rest) = bracketed(title).or_else(|| title.split_once(SEPARATORS))?;
     let rest = words(rest);
-    let scene = rest.split(' ').any(|word| SCENE_WORDS.contains(&word));
-    if rest.is_empty() || scene {
+    if rest.is_empty() {
         return None;
     }
-    named(&words(head))
+    let kind = named(&words(head))?;
+    let scene =
+        rest.split(' ').any(|word| SCENE_WORDS.contains(&word)) || rest.contains(AFTER_CREDITS);
+    (kind != SegmentType::Outro || !scene).then_some(kind)
 }
 
 fn share(part: Duration, whole: Duration, percent: u128) -> bool {
@@ -264,6 +266,10 @@ mod tests {
         assert_eq!(kind("(Credits) Post-credits scene"), None);
         assert_eq!(kind("Credits - After Credits"), None);
         assert_eq!(kind("Credits (Teaser)"), None);
+        assert_eq!(kind("Next Episode (Teaser)"), Some(SegmentType::Preview));
+        assert_eq!(kind("Opening - After Dark"), Some(SegmentType::Intro));
+        assert_eq!(kind("OP - Extra Long Version"), Some(SegmentType::Intro));
+        assert_eq!(kind("[ED] After the Rain"), Some(SegmentType::Outro));
         assert_eq!(kind("Op. 1"), None);
         assert_eq!(kind("Ending 1999"), None);
         assert_eq!(kind("Ending 2"), Some(SegmentType::Outro));
