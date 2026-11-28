@@ -435,6 +435,55 @@ fn a_reader_works_on_a_plain_thread() {
     assert_eq!(read.expect("the bytes"), data);
 }
 
+struct Hiccup {
+    failed: AtomicBool,
+}
+
+impl Upstream for Hiccup {
+    fn size(&self) -> u64 {
+        FILE_BYTES as u64
+    }
+
+    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
+        if !self.failed.swap(true, Ordering::SeqCst) {
+            return Err(Error::Dead("a missing range".to_owned()));
+        }
+        let data = pattern(FILE_BYTES);
+        while sink.offset() < end {
+            let at = usize::try_from(sink.offset()).expect("an offset");
+            let stop = (at + CHUNK_BYTES).min(usize::try_from(end).expect("an end"));
+            sink.push(data.slice(at..stop)).await?;
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_read_clears_the_cause_of_an_earlier_error() {
+    let cause = Arc::new(Cause::default());
+    let upstream = Arc::new(Hiccup {
+        failed: AtomicBool::new(false),
+    });
+    let mut reader = Reader::new(
+        upstream,
+        Arc::new(Spans::new(SPAN_BUDGET)),
+        Stop::new(),
+        Handle::current(),
+    )
+    .reporting(Arc::clone(&cause));
+    let read = tokio::task::spawn_blocking(move || {
+        let mut buffer = [0; CHUNK_BYTES];
+        let first = reader.read(&mut buffer).is_err();
+        let failed = cause.take().map(|error| error.fault());
+        cause.record(&Error::Dead("a missing range".to_owned()));
+        let second = reader.read(&mut buffer).is_ok();
+        (first, failed, second, cause.take().is_none())
+    })
+    .await
+    .expect("the reads");
+    assert_eq!(read, (true, Some(Fault::Dead), true, true));
+}
+
 struct Broken;
 
 impl Upstream for Broken {

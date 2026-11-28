@@ -23,6 +23,7 @@ pub struct Reader<U: Upstream> {
     current: Bytes,
     feed: Option<Feed>,
     cause: Option<Arc<Cause>>,
+    reported: bool,
 }
 
 impl<U: Upstream> Reader<U> {
@@ -39,6 +40,7 @@ impl<U: Upstream> Reader<U> {
             current: Bytes::new(),
             feed: None,
             cause: None,
+            reported: false,
         }
     }
 
@@ -83,11 +85,20 @@ impl<U: Upstream> Reader<U> {
             }
         });
         match item {
-            Some(Ok(chunk)) => Ok(chunk),
+            Some(Ok(chunk)) => {
+                if self.reported {
+                    self.reported = false;
+                    if let Some(cause) = &self.cause {
+                        cause.take();
+                    }
+                }
+                Ok(chunk)
+            }
             Some(Err(error)) => {
                 self.feed = None;
                 if let Some(cause) = &self.cause {
                     cause.record(&error);
+                    self.reported = true;
                 }
                 Err(error)
             }
