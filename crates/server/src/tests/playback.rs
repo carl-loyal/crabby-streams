@@ -98,6 +98,7 @@ pub struct Clips {
     searched: Mutex<Vec<(Query, Title)>>,
     opens: AtomicUsize,
     flaky: AtomicBool,
+    uncached: AtomicBool,
 }
 
 impl Clips {
@@ -134,7 +135,9 @@ impl Releases for Clips {
         if empty {
             return Vec::new();
         }
-        let mut ranked = vec![found(BROKEN, BROKEN_HASH), found(WORKING, WORKING_HASH)];
+        let mut working = found(WORKING, WORKING_HASH);
+        working.cached = !self.uncached.load(Ordering::SeqCst);
+        let mut ranked = vec![found(BROKEN, BROKEN_HASH), working];
         if self.flaky.load(Ordering::SeqCst) {
             ranked.insert(0, found(FLAKY, FLAKY_HASH));
         }
@@ -909,6 +912,23 @@ async fn playback_reports_update_the_watch_state_and_end_the_session() {
         client.report("/Sessions/Playing/Progress", &hidden).await,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preload_opens_only_cached_releases() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.uncached.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    assert!(eventually(|| releases.opens.load(Ordering::SeqCst) == 1).await);
+    tokio::time::sleep(POLL_PAUSE).await;
+    assert_eq!(releases.opens.load(Ordering::SeqCst), 1);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -888,8 +888,11 @@ async fn open_release<R: Releases>(
     if ranked.is_empty() {
         return Err("no release was found".to_owned());
     }
-    if preload && ranked.front().is_some_and(|release| !release.cached) {
-        return Err("the best release is not cached".to_owned());
+    if preload {
+        if ranked.front().is_some_and(|release| !release.cached) {
+            return Err("the best release is not cached".to_owned());
+        }
+        ranked.retain(|release| release.cached);
     }
     let mut last = String::new();
     for _ in 0..MAX_ATTEMPTS {
@@ -987,7 +990,12 @@ impl<R: Releases> Playback<R> {
             let opened =
                 tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
                     .await;
-            if let Ok(Err(error)) = opened {
+            let failed = match opened {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some(SLOW_OPEN.to_owned()),
+            };
+            if let Some(error) = failed {
                 eprintln!("{}: a preload failed: {error}", crate::NAME);
                 let mut failures = lock(&playback.preload_failures);
                 if failures.len() >= MAX_PRELOAD_FAILURES {
@@ -1078,16 +1086,20 @@ impl<R: Releases> Playback<R> {
             }
         }
         if let Some(previous) = previous {
+            let lineup = Lineup {
+                preload,
+                ..previous.lineup()
+            };
             if previous.failed() && !previous.candidates.is_empty() {
-                return self.reopen(&previous, now).await;
+                return self
+                    .start_open(lineup, Pick::Known(previous.candidates.clone()), now)
+                    .await;
             }
             if !previous.failed() && previous.recent(now) {
                 let mut known = Vec::with_capacity(previous.candidates.len() + 1);
                 known.push(previous.release.clone());
                 known.extend(previous.candidates.iter().cloned());
-                return self
-                    .start_open(previous.lineup(), Pick::Known(known), now)
-                    .await;
+                return self.start_open(lineup, Pick::Known(known), now).await;
             }
         }
         let target = target(meta, key, now)
@@ -1124,18 +1136,6 @@ impl<R: Releases> Playback<R> {
             .unwrap_or_else(|| Err("the open stopped".to_owned()))?;
         opened.touch(now);
         Ok(opened)
-    }
-
-    async fn reopen(
-        &self,
-        failed: &Opened<R::Media>,
-        now: i64,
-    ) -> Result<Arc<Opened<R::Media>>, String> {
-        if failed.candidates.is_empty() {
-            return Err("no other release is left".to_owned());
-        }
-        self.start_open(failed.lineup(), Pick::Known(failed.candidates.clone()), now)
-            .await
     }
 
     pub fn fail(&self, opened: &Opened<R::Media>, reason: &str) {
