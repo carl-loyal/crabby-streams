@@ -552,7 +552,9 @@ fn apply_durable(transaction: &Transaction<'_>, write: &Durable) -> Result<(), E
             transaction
                 .prepare_cached(
                     "INSERT INTO failure_marks (release, reason, until) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (release) DO UPDATE SET reason = excluded.reason, until = excluded.until",
+                     ON CONFLICT (release) DO UPDATE SET
+                     reason = CASE WHEN excluded.until > until THEN excluded.reason ELSE reason END,
+                     until = MAX(until, excluded.until)",
                 )?
                 .execute(params![release, reason, until])?;
         }

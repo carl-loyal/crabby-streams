@@ -423,6 +423,40 @@ async fn concurrent_durable_writes_all_commit() {
 }
 
 #[tokio::test]
+async fn a_shorter_failure_mark_keeps_the_longer_one() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    store
+        .mark_failure("release-1", "a dead link", NOW + 600)
+        .await
+        .expect("marked");
+    store
+        .mark_failure("release-1", "a slow probe", NOW + 60)
+        .await
+        .expect("marked");
+    store.close();
+    let store = open(&directory);
+    assert_eq!(
+        store.failure("release-1", NOW).expect("read"),
+        Some(FailureMark {
+            reason: "a dead link".to_owned(),
+            until: NOW + 600
+        })
+    );
+    store
+        .mark_failure("release-1", "gone again", NOW + 900)
+        .await
+        .expect("marked");
+    assert_eq!(
+        store
+            .failure("release-1", NOW)
+            .expect("read")
+            .map(|mark| mark.until),
+        Some(NOW + 900)
+    );
+}
+
+#[tokio::test]
 async fn failure_marks_expire_and_are_pruned() {
     let directory = TestDirectory::new();
     let store = open(&directory);
