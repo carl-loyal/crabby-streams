@@ -18,6 +18,7 @@ use crate::web;
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
 const CLIP_SECONDS: i64 = 6;
 const LEASE_AGE_SECONDS: i64 = 11 * 60;
+const SLOW_SEARCH: std::time::Duration = std::time::Duration::from_millis(300);
 const CLIP_WIDTH: u32 = 64;
 const CLIP_SEGMENTS: usize = 6;
 const SUBTITLE_INDEX: usize = 2;
@@ -124,6 +125,7 @@ pub struct Clips {
     busy: AtomicBool,
     expiring: AtomicBool,
     expired: AtomicBool,
+    slow: AtomicBool,
     kept: Arc<AtomicUsize>,
 }
 
@@ -154,6 +156,9 @@ impl Releases for Clips {
 
     async fn find(&self, query: Query, title: Title, _: Taste, _: i64) -> Vec<Found> {
         let empty = query.title == EMPTY_MOVIE;
+        if self.slow.load(Ordering::SeqCst) {
+            tokio::time::sleep(SLOW_SEARCH).await;
+        }
         self.searched
             .lock()
             .expect("the searches")
@@ -1006,6 +1011,22 @@ async fn a_preload_opens_only_cached_releases() {
     assert_eq!(releases.opens.load(Ordering::SeqCst), 1);
     let (_, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playback_that_joins_a_failed_preload_opens_the_release_itself() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.uncached.store(true, Ordering::SeqCst);
+    releases.slow.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

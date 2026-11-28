@@ -84,6 +84,12 @@ pub trait Releases: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Opening<Self::Media>, Refusal>> + Send;
 }
 
+#[derive(Clone)]
+struct Unopened {
+    reason: String,
+    preload: bool,
+}
+
 pub struct Opening<M> {
     pub media: M,
     pub expires: Option<i64>,
@@ -764,7 +770,7 @@ pub struct Playback<R: Releases> {
     preload_failures: Mutex<HashMap<(ItemKey, Taste), i64>>,
     ended: Mutex<VecDeque<String>>,
     reports: Mutex<()>,
-    opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
+    opened: Flights<OpenKey, Arc<Opened<R::Media>>, Unopened>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
@@ -983,17 +989,21 @@ async fn open_release<R: Releases>(
     if ranked.is_empty() {
         return Err("no release was found".to_owned());
     }
-    if preload {
-        if ranked.front().is_some_and(|release| !release.cached) {
-            return Err("the best release is not cached".to_owned());
-        }
-        ranked.retain(|release| release.cached);
+    if preload && ranked.front().is_some_and(|release| !release.cached) {
+        return Err("the best release is not cached".to_owned());
     }
+    let mut skipped = Vec::new();
     let mut last = String::new();
-    for _ in 0..MAX_ATTEMPTS {
+    let mut attempts = 0;
+    while attempts < MAX_ATTEMPTS {
         let Some(release) = ranked.pop_front() else {
             break;
         };
+        if preload && !release.cached {
+            skipped.push(release);
+            continue;
+        }
+        attempts += 1;
         let (upstream, link_expires, lease) = match releases.open(&release, wanted, now).await {
             Ok(opening) => (Arc::new(opening.media), opening.expires, opening.lease),
             Err(refusal) => {
@@ -1015,6 +1025,7 @@ async fn open_release<R: Releases>(
             Ok((info, keyframes)) => {
                 timeline.mark("probe");
                 eprintln!("{}: opened a release in {timeline}", crate::NAME);
+                skipped.extend(ranked);
                 return Ok(Arc::new(Opened {
                     key,
                     release,
@@ -1026,7 +1037,7 @@ async fn open_release<R: Releases>(
                     anime,
                     taste,
                     wanted,
-                    candidates: ranked.into(),
+                    candidates: skipped,
                     failed: AtomicBool::new(false),
                     link_expires,
                     lease,
@@ -1182,7 +1193,8 @@ impl<R: Releases> Playback<R> {
                     return Ok(opened);
                 }
                 Ok(Some(Ok(opened))) => previous = Some(opened),
-                Ok(Some(Err(error))) => return Err(error),
+                Ok(Some(Err(failed))) if failed.preload && !preload => {}
+                Ok(Some(Err(failed))) => return Err(failed.reason),
                 Ok(None) => {}
                 Err(_) => return Err(SLOW_OPEN.to_owned()),
             }
@@ -1227,15 +1239,23 @@ impl<R: Releases> Playback<R> {
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (lineup.key, lineup.taste);
         let releases = Arc::clone(&self.releases);
-        let mut flight = self.opened.renew(
-            flight_key,
-            |opened| opened.usable(now),
-            open_release(releases, self.marks.clone(), lineup, pick, now),
-        );
+        let preload = lineup.preload;
+        let work = open_release(releases, self.marks.clone(), lineup, pick, now);
+        let mut flight = self
+            .opened
+            .renew(flight_key, |opened| opened.usable(now), async move {
+                work.await.map_err(|reason| Unopened { reason, preload })
+            });
         let opened = tokio::time::timeout(open_wait(), flight.wait())
             .await
             .map_err(|_| SLOW_OPEN.to_owned())?
-            .unwrap_or_else(|| Err("the open stopped".to_owned()))?;
+            .unwrap_or_else(|| {
+                Err(Unopened {
+                    reason: "the open stopped".to_owned(),
+                    preload,
+                })
+            })
+            .map_err(|failed| failed.reason)?;
         opened.touch(now);
         Ok(opened)
     }
