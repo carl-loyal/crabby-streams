@@ -871,6 +871,10 @@ impl<R: Releases> Playback<R> {
         true
     }
 
+    pub fn known(&self, key: ItemKey, taste: Taste) -> Option<Arc<Opened<R::Media>>> {
+        self.opened.get(&(key, taste))?.peek()?.ok()
+    }
+
     pub fn has_ended(&self, id: &str) -> bool {
         lock(&self.ended).iter().any(|known| known == id)
     }

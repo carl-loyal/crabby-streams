@@ -56,6 +56,8 @@ const POLL_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const NEAR_END_TENTHS: i64 = 9;
 const TENTHS: i64 = 10;
 const SECONDS_PER_MINUTE: i64 = 60;
+const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1000;
+const LONGER_FILE_SECONDS: i64 = 60;
 const SHIFT_SECONDS: i64 = 3;
 const LATER_SEGMENT: usize = 3;
 const FIRST_CUE_TICKS: i64 = TICKS_PER_SECOND;
@@ -1145,4 +1147,43 @@ async fn stopping_the_active_encoding_ends_the_session() {
             .session(&session, user, web::now())
             .is_none()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn media_segments_come_from_the_stored_results_of_a_file_of_the_same_length() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    let runtime = source["RunTimeTicks"].as_i64().expect("a runtime");
+    let client = &client;
+    let stored = |duration: i64| {
+        let value = json!({
+            "Duration": duration / TICKS_PER_MILLISECOND,
+            "Segments": [["Intro", 1000, 2000], ["Outro", 4000, 5000]],
+        });
+        client
+            .harness
+            .app()
+            .store()
+            .put_segments(&item, value.to_string().into_bytes().into(), web::now())
+            .expect("stored segments");
+    };
+    let list = |query: &str| {
+        let path = format!("/MediaSegments/{item}{query}");
+        async move { body_json(client.fetch("GET", &path, None).await).await }
+    };
+    stored(runtime);
+    let all = list("").await;
+    assert_eq!(all["TotalRecordCount"], json!(2));
+    assert_eq!(all["Items"][0]["Type"], json!("Intro"));
+    assert_eq!(all["Items"][0]["ItemId"], json!(item));
+    assert_eq!(all["Items"][0]["StartTicks"], json!(TICKS_PER_SECOND));
+    assert_eq!(all["Items"][1]["EndTicks"], json!(5 * TICKS_PER_SECOND));
+    assert_ne!(all["Items"][0]["Id"], all["Items"][1]["Id"]);
+    let outros = list("?includeSegmentTypes=Outro").await;
+    assert_eq!(outros["TotalRecordCount"], json!(1));
+    assert_eq!(outros["Items"][0]["Type"], json!("Outro"));
+    stored(runtime + LONGER_FILE_SECONDS * TICKS_PER_SECOND);
+    assert_eq!(list("").await["TotalRecordCount"], json!(0));
 }

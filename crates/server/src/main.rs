@@ -7,6 +7,7 @@ mod images;
 mod items;
 mod jellyfin;
 mod link;
+mod marks;
 mod play;
 mod playback;
 mod report;
@@ -164,6 +165,7 @@ fn router<B: Backend>(app: App<B>) -> Router {
         .post("/Sessions/Playing/Stopped", report::stopped::<B>)
         .post("/Sessions/Playing/Ping", report::ping::<B>)
         .delete("/Videos/ActiveEncodings", report::stop_encoding::<B>)
+        .get("/MediaSegments/{s2}", marks::media_segments::<B>)
         .get("/Videos/{s2}/stream", stream::direct::<B>)
         .get("/Videos/{s2}/stream.{s3}", stream::direct::<B>)
         .get("/Videos/{s2}/master.m3u8", stream::master::<B>)
