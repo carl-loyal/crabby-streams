@@ -1,10 +1,13 @@
 mod app;
+mod browse;
 mod ids;
+mod items;
 mod jellyfin;
 mod link;
 mod routes;
 mod socket;
 mod system;
+mod userdata;
 mod web;
 mod webui;
 
@@ -108,6 +111,7 @@ struct Production;
 
 impl Backend for Production {
     type Transport = Egress;
+    type Source = Live;
 }
 
 fn router<B: Backend>(app: App<B>) -> Router {
@@ -133,6 +137,27 @@ fn router<B: Backend>(app: App<B>) -> Router {
             "/DisplayPreferences/{s2}",
             system::set_display_preferences::<B>,
         )
+        .get("/UserViews", browse::views::<B>)
+        .get("/Items", browse::items::<B>)
+        .get("/Items/Latest", browse::latest::<B>)
+        .get("/Items/{s2}", browse::item::<B>)
+        .get("/Items/{s2}/Similar", browse::similar::<B>)
+        .get("/UserItems/Resume", browse::resume::<B>)
+        .get("/Shows/NextUp", browse::next_up::<B>)
+        .get("/Shows/{s2}/Seasons", browse::seasons::<B>)
+        .get("/Shows/{s2}/Episodes", browse::episodes::<B>)
+        .get("/Search/Hints", browse::search_hints::<B>)
+        .get("/Genres", browse::genres::<B>)
+        .get("/Genres/{s2}", browse::genre::<B>)
+        .get("/Persons", browse::persons::<B>)
+        .get("/Persons/{s2}", browse::person::<B>)
+        .get("/Movies/Recommendations", browse::recommendations::<B>)
+        .post("/UserPlayedItems/{s2}", userdata::played::<B>)
+        .delete("/UserPlayedItems/{s2}", userdata::unplayed::<B>)
+        .post("/UserFavoriteItems/{s2}", userdata::favourite::<B>)
+        .delete("/UserFavoriteItems/{s2}", userdata::unfavourite::<B>)
+        .get("/UserItems/{s2}/UserData", userdata::get::<B>)
+        .post("/UserItems/{s2}/UserData", userdata::set::<B>)
         .get("/QuickConnect/Enabled", jellyfin::enabled)
         .get("/QuickConnect/Initiate", jellyfin::initiate::<Transport<B>>)
         .post("/QuickConnect/Initiate", jellyfin::initiate::<Transport<B>>)
@@ -330,6 +355,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let (stop, stop_receiver) = watch::channel(false);
     let app = App::<Production> {
         auth: Arc::clone(&auth),
+        meta: Arc::clone(&meta),
         stop: stop_receiver.clone(),
     };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));

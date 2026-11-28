@@ -714,6 +714,45 @@ async fn a_user_library_adds_favourites_and_played_items() {
     assert_eq!(page.items[0].key, ItemKey::Movie(603));
 }
 
+#[tokio::test]
+async fn libraries_are_joined_and_filtered_by_keys_and_kind() {
+    let meta = Meta::new(Mock::new(lists));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    let kinds = [LibraryKind::Movies, LibraryKind::Shows];
+    let all = meta
+        .user_libraries(&kinds, Language::En, &[], &Query::default(), NOW)
+        .await;
+    assert!(all.items.iter().any(|item| item.key == ItemKey::Show(500)));
+    assert!(
+        all.items
+            .iter()
+            .any(|item| item.key == ItemKey::Movie(FIRST_POPULAR_ID))
+    );
+    let shows = meta
+        .user_libraries(
+            &kinds,
+            Language::En,
+            &[],
+            &Query {
+                kind: Some(Kind::Show),
+                ..Query::default()
+            },
+            NOW,
+        )
+        .await;
+    assert_eq!(shows.total, 1);
+    let only = Query {
+        only: Some([ItemKey::Show(500), ItemKey::Movie(FIRST_POPULAR_ID)].into()),
+        except: [ItemKey::Show(500)].into(),
+        ..Query::default()
+    };
+    let page = meta
+        .user_libraries(&kinds, Language::En, &[], &only, NOW)
+        .await;
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].key, ItemKey::Movie(FIRST_POPULAR_ID));
+}
+
 fn item(id: u32, title: &str, date: &str, genres: &[u32], rating: f32) -> Summary {
     Summary {
         key: ItemKey::Movie(id),

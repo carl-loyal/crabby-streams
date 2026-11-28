@@ -502,27 +502,51 @@ impl<S: Source> Meta<S> {
         query: &Query,
         now: i64,
     ) -> Page {
+        self.user_libraries(&[kind], language, extra, query, now)
+            .await
+    }
+
+    pub async fn user_libraries(
+        &self,
+        kinds: &[LibraryKind],
+        language: Language,
+        extra: &[ItemKey],
+        query: &Query,
+        now: i64,
+    ) -> Page {
         let libraries = self.libraries();
-        let listed = &libraries.get(kind).items;
-        let mut present: HashSet<ItemKey> = listed.iter().map(|item| item.english().key).collect();
-        let mut added = Vec::new();
-        for key in extra {
-            if present.contains(key) || title_parts(*key).is_err() {
-                continue;
+        let listed: Vec<&Localized> = kinds
+            .iter()
+            .flat_map(|kind| libraries.get(*kind).items.iter().map(AsRef::as_ref))
+            .collect();
+        let mut present: HashSet<ItemKey> = HashSet::new();
+        let mut items: Vec<&Summary> = Vec::new();
+        for item in listed {
+            if present.insert(item.english().key) {
+                items.push(item.get(language));
             }
-            let Ok(summary) = self.summary(*key, language, now).await else {
-                continue;
-            };
-            if library::library_for(&summary) == kind {
-                present.insert(*key);
+        }
+        let wanted = |key: &ItemKey| {
+            !present.contains(key)
+                && title_parts(*key).is_ok()
+                && query.only.as_ref().is_none_or(|only| only.contains(key))
+                && !query.except.contains(key)
+        };
+        let missing: Vec<ItemKey> = extra.iter().copied().filter(wanted).collect();
+        let found = join::all(
+            missing
+                .iter()
+                .map(|key| self.summary(*key, language, now))
+                .collect(),
+        )
+        .await;
+        let mut added = Vec::new();
+        for summary in found.into_iter().flatten() {
+            if kinds.contains(&library::library_for(&summary)) && present.insert(summary.key) {
                 added.push(summary);
             }
         }
-        let items = listed
-            .iter()
-            .map(|item| item.get(language))
-            .chain(&added)
-            .collect();
+        items.extend(&added);
         library::run(items, query)
     }
 

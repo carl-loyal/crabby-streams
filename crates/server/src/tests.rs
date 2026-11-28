@@ -7,6 +7,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use crabby_auth::{Auth, Client, Error, Reply, Transport};
 use crabby_config::credentials::Secret;
+use crabby_meta::Meta;
 use crabby_store::{Store, User};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -14,6 +15,11 @@ use tower::ServiceExt;
 
 use super::{router, web};
 use crate::app::{App, Backend};
+
+mod browse;
+mod catalog;
+
+use catalog::Catalog;
 
 const STORAGE_SECRET: &str = "0123456789abcdef0123456789abcdef-server-test";
 const BODY_LIMIT: usize = 1 << 20;
@@ -37,11 +43,13 @@ struct Test;
 
 impl Backend for Test {
     type Transport = Offline;
+    type Source = Catalog;
 }
 
 struct Harness {
     directory: PathBuf,
     auth: Arc<Auth<Offline>>,
+    meta: Arc<Meta<Catalog>>,
     user: User,
     session: String,
     csrf: String,
@@ -90,9 +98,14 @@ impl Harness {
             .get(&session, web::now())
             .expect("the session")
             .csrf;
+        let meta = Arc::new(Meta::new(Catalog));
+        meta.refresh_libraries(web::now())
+            .await
+            .expect("the test libraries");
         Self {
             directory,
             auth,
+            meta,
             user,
             session,
             csrf,
@@ -100,14 +113,19 @@ impl Harness {
         }
     }
 
-    async fn send(&self, request: Request<Body>) -> Response {
-        router(App::<Test> {
+    fn app(&self) -> App<Test> {
+        App {
             auth: Arc::clone(&self.auth),
+            meta: Arc::clone(&self.meta),
             stop: self.stop.subscribe(),
-        })
-        .oneshot(request)
-        .await
-        .expect("a response")
+        }
+    }
+
+    async fn send(&self, request: Request<Body>) -> Response {
+        router(self.app())
+            .oneshot(request)
+            .await
+            .expect("a response")
     }
 
     async fn token(&self, device_id: &str) -> String {
@@ -849,10 +867,7 @@ async fn the_websocket_upgrades_over_a_real_connection() {
         .await
         .expect("a listener");
     let address = listener.local_addr().expect("an address");
-    let app = router(App::<Test> {
-        auth: Arc::clone(&harness.auth),
-        stop: harness.stop.subscribe(),
-    });
+    let app = router(harness.app());
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let mut stream = tokio::net::TcpStream::connect(address)
         .await

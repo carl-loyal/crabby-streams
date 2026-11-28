@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crabby_config::Language;
 
-use crate::key::{Kind, LibraryKind};
+use crate::key::{ItemKey, Kind, LibraryKind};
 use crate::model::Summary;
 
 const ARTICLES: [&str; 6] = ["the ", "a ", "an ", "der ", "die ", "das "];
@@ -110,6 +111,9 @@ pub struct Query {
     pub descending: bool,
     pub start: usize,
     pub limit: Option<usize>,
+    pub only: Option<HashSet<ItemKey>>,
+    pub except: HashSet<ItemKey>,
+    pub kind: Option<Kind>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -134,6 +138,15 @@ fn shuffle_key(seed: u64, position: usize) -> u64 {
 }
 
 fn matches(summary: &Summary, query: &Query, search: Option<&str>) -> bool {
+    if query.except.contains(&summary.key)
+        || query.kind.is_some_and(|kind| summary.kind() != kind)
+        || query
+            .only
+            .as_ref()
+            .is_some_and(|only| !only.contains(&summary.key))
+    {
+        return false;
+    }
     if let Some(search) = search
         && !summary.title.to_lowercase().contains(search)
         && !summary.original_title.to_lowercase().contains(search)

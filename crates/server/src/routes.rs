@@ -85,6 +85,14 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
         self.add(Method::POST, path, handler)
     }
 
+    pub fn delete<H, T>(self, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, S>,
+        T: 'static,
+    {
+        self.add(Method::DELETE, path, handler)
+    }
+
     pub fn finish(self, state: S) -> Router {
         let mut router = self.router;
         let mut paths = self.paths;

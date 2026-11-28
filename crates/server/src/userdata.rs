@@ -1,0 +1,238 @@
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use crabby_meta::ItemKey;
+use crabby_store::WatchState;
+use serde_json::Value;
+
+use crate::app::{App, Backend, Viewer};
+use crate::items;
+use crate::web;
+
+const MAX_BODY: usize = 16 * 1024;
+
+fn markable(id: &str) -> Option<ItemKey> {
+    items::key(id).filter(|key| {
+        matches!(
+            key,
+            ItemKey::Movie(_)
+                | ItemKey::Show(_)
+                | ItemKey::Season { .. }
+                | ItemKey::Episode { .. }
+                | ItemKey::Person(_)
+        )
+    })
+}
+
+fn unavailable(error: &impl std::fmt::Display) -> Response {
+    eprintln!("{}: the user data cannot be stored: {error}", crate::NAME);
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+fn answer<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Response {
+    let id = items::id(key);
+    let store = app.store();
+    let state = store.watch_state(viewer.user.id, &id).ok().flatten();
+    let favourite = store.is_favourite(viewer.user.id, &id).unwrap_or(false);
+    Json(items::user_data(key, state, favourite, None)).into_response()
+}
+
+async fn episodes<B: Backend>(
+    app: &App<B>,
+    viewer: &Viewer,
+    key: ItemKey,
+    now: i64,
+) -> Vec<ItemKey> {
+    let (show, only) = match key {
+        ItemKey::Show(show) => (show, None),
+        ItemKey::Season { show, season } => (show, Some(season)),
+        _ => return Vec::new(),
+    };
+    let numbers: Vec<u16> = match only {
+        Some(season) => vec![season],
+        None => match app
+            .meta
+            .details(ItemKey::Show(show), viewer.language, now)
+            .await
+        {
+            Ok(details) => details
+                .seasons
+                .iter()
+                .map(|season| season.number)
+                .filter(|number| *number > 0)
+                .collect(),
+            Err(_) => Vec::new(),
+        },
+    };
+    let today = crabby_meta::date(now);
+    let mut found = Vec::new();
+    for number in numbers {
+        if let Ok(season) = app.meta.season(show, number, viewer.language, now).await {
+            found.extend(
+                season
+                    .episodes
+                    .iter()
+                    .filter(|episode| episode.date.as_deref().is_some_and(|date| *date <= *today))
+                    .map(crabby_meta::Episode::key),
+            );
+        }
+    }
+    found
+}
+
+fn played_state(previous: Option<WatchState>, played: bool, now: i64) -> Option<WatchState> {
+    match (previous, played) {
+        (previous, true) => Some(WatchState {
+            position_ticks: 0,
+            played: true,
+            play_count: previous
+                .map_or(0, |state| state.play_count)
+                .saturating_add(1),
+            last_played: Some(now),
+        }),
+        (Some(previous), false) => Some(WatchState {
+            position_ticks: 0,
+            played: false,
+            play_count: 0,
+            last_played: previous.last_played,
+        }),
+        (None, false) => None,
+    }
+}
+
+async fn set_played<B: Backend>(app: &App<B>, viewer: &Viewer, id: &str, played: bool) -> Response {
+    let Some(key) = markable(id).filter(|key| !matches!(key, ItemKey::Person(_))) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let now = web::now();
+    let mut targets = episodes(app, viewer, key, now).await;
+    targets.push(key);
+    let store = app.store();
+    for target in targets {
+        let id = items::id(target);
+        let previous = store.watch_state(viewer.user.id, &id).ok().flatten();
+        if let Some(state) = played_state(previous, played, now)
+            && let Err(error) = store.set_watch_state(viewer.user.id, &id, state)
+        {
+            return unavailable(&error);
+        }
+    }
+    answer(app, viewer, key)
+}
+
+pub async fn played<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    Path(id): Path<String>,
+) -> Response {
+    set_played(&app, &viewer, &id, true).await
+}
+
+pub async fn unplayed<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    Path(id): Path<String>,
+) -> Response {
+    set_played(&app, &viewer, &id, false).await
+}
+
+async fn set_favourite<B: Backend>(
+    app: &App<B>,
+    viewer: &Viewer,
+    id: &str,
+    favourite: bool,
+) -> Response {
+    let Some(key) = markable(id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match app
+        .store()
+        .set_favourite(viewer.user.id, &items::id(key), favourite, web::now())
+        .await
+    {
+        Ok(()) => answer(app, viewer, key),
+        Err(error) => unavailable(&error),
+    }
+}
+
+pub async fn favourite<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    Path(id): Path<String>,
+) -> Response {
+    set_favourite(&app, &viewer, &id, true).await
+}
+
+pub async fn unfavourite<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    Path(id): Path<String>,
+) -> Response {
+    set_favourite(&app, &viewer, &id, false).await
+}
+
+pub async fn get<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    Path(id): Path<String>,
+) -> Response {
+    match markable(&id) {
+        Some(key) => answer(&app, &viewer, key),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub async fn set<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let Some(key) = markable(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if body.len() > MAX_BODY {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let Ok(Value::Object(update)) = serde_json::from_slice(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let item = items::id(key);
+    let store = app.store();
+    let now = web::now();
+    if let Some(favourite) = update.get("IsFavorite").and_then(Value::as_bool)
+        && let Err(error) = store
+            .set_favourite(viewer.user.id, &item, favourite, now)
+            .await
+    {
+        return unavailable(&error);
+    }
+    let previous = store.watch_state(viewer.user.id, &item).ok().flatten();
+    let mut state = previous.unwrap_or_default();
+    let mut changed = false;
+    if let Some(played) = update.get("Played").and_then(Value::as_bool) {
+        state.played = played;
+        changed = true;
+    }
+    if let Some(position) = update.get("PlaybackPositionTicks").and_then(Value::as_i64) {
+        state.position_ticks = position.max(0);
+        changed = true;
+    }
+    if let Some(count) = update
+        .get("PlayCount")
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+    {
+        state.play_count = count;
+        changed = true;
+    }
+    if changed {
+        state.last_played = Some(now);
+        if let Err(error) = store.set_watch_state(viewer.user.id, &item, state) {
+            return unavailable(&error);
+        }
+    }
+    answer(&app, &viewer, key)
+}
