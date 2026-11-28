@@ -11,6 +11,8 @@ const EPISODE_OFFSET: usize = 10;
 const EPISODE_END: usize = 12;
 const HEX_RADIX: u32 = 16;
 const BITS_PER_HEX_DIGIT: u32 = 4;
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+const LOW_HEX_DIGIT: u8 = 0x0f;
 
 const MOVIE: u8 = 1;
 const SHOW: u8 = 2;
@@ -172,26 +174,28 @@ pub struct Guid([u8; GUID_BYTES]);
 
 impl Guid {
     pub fn parse(text: &str) -> Option<Self> {
-        let digits: Vec<u8> = text.bytes().filter(|byte| *byte != b'-').collect();
-        if digits.len() != GUID_BYTES * 2 {
-            return None;
-        }
         let mut bytes = [0u8; GUID_BYTES];
-        for (index, [high, low]) in digits.as_chunks::<2>().0.iter().enumerate() {
-            let high = char::from(*high).to_digit(HEX_RADIX)?;
-            let low = char::from(*low).to_digit(HEX_RADIX)?;
-            bytes[index] = u8::try_from(high << BITS_PER_HEX_DIGIT | low).ok()?;
+        let mut count = 0;
+        for digit in text.bytes().filter(|byte| *byte != b'-') {
+            let value = char::from(digit).to_digit(HEX_RADIX)?;
+            let byte = bytes.get_mut(count / 2)?;
+            *byte = *byte << BITS_PER_HEX_DIGIT | u8::try_from(value).ok()?;
+            count += 1;
         }
-        Some(Self(bytes))
+        (count == GUID_BYTES * 2).then_some(Self(bytes))
     }
 }
 
 impl fmt::Display for Guid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(formatter, "{byte:02x}")?;
+        let mut text = [0u8; GUID_BYTES * 2];
+        for (pair, byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(self.0) {
+            *pair = [
+                HEX_DIGITS[usize::from(byte >> BITS_PER_HEX_DIGIT)],
+                HEX_DIGITS[usize::from(byte & LOW_HEX_DIGIT)],
+            ];
         }
-        Ok(())
+        formatter.write_str(std::str::from_utf8(&text).map_err(|_| fmt::Error)?)
     }
 }
 
