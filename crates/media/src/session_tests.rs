@@ -478,24 +478,52 @@ fn hevc_fmp4_and_anamorphic_sources_keep_their_tags() {
 fn the_decision_and_the_plan_use_the_hardware_encoders_that_open() {
     use crate::session::{decision_encoder, plan_encoder};
     let cases = [
-        (true, true, Encoder::Qsv, Encoder::Qsv),
-        (true, false, Encoder::Software, Encoder::Qsv),
-        (false, true, Encoder::Software, Encoder::Software),
-        (false, false, Encoder::Software, Encoder::Software),
+        (true, true, Encoder::Qsv, Encoder::Qsv, Encoder::Qsv),
+        (
+            true,
+            false,
+            Encoder::Software,
+            Encoder::Qsv,
+            Encoder::Software,
+        ),
+        (
+            false,
+            true,
+            Encoder::Software,
+            Encoder::Software,
+            Encoder::Qsv,
+        ),
+        (
+            false,
+            false,
+            Encoder::Software,
+            Encoder::Software,
+            Encoder::Software,
+        ),
     ];
-    for (h264, hevc, decision, plan) in cases {
+    for (h264, hevc, decision, plan_h264, plan_hevc) in cases {
         let found = || Hardware { h264, hevc };
         assert_eq!(
             decision_encoder(Encoder::Qsv, found),
             decision,
             "{h264} {hevc}"
         );
-        assert_eq!(plan_encoder(Encoder::Qsv, found), plan, "{h264} {hevc}");
+        assert_eq!(
+            plan_encoder(Encoder::Qsv, VideoCodec::H264, found),
+            plan_h264
+        );
+        assert_eq!(
+            plan_encoder(Encoder::Qsv, VideoCodec::Hevc, found),
+            plan_hevc
+        );
     }
     let unused = || -> Hardware { panic!("a probe for the software encoder") };
     assert_eq!(
         decision_encoder(Encoder::Software, unused),
         Encoder::Software
     );
-    assert_eq!(plan_encoder(Encoder::Software, unused), Encoder::Software);
+    assert_eq!(
+        plan_encoder(Encoder::Software, VideoCodec::Hevc, unused),
+        Encoder::Software
+    );
 }

@@ -746,7 +746,7 @@ impl<M: Upstream> Work<M> {
                 output: &self.output,
                 starts: &self.starts,
                 first,
-                encoder: crabby_media::session_encoder(),
+                encoder: crabby_media::session_encoder(&self.output),
                 burn,
                 cancel: flag,
             },

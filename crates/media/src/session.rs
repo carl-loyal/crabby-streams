@@ -238,8 +238,11 @@ pub fn usable_encoder() -> Encoder {
     decision_encoder(media::ENCODER, hardware)
 }
 
-pub fn session_encoder() -> Encoder {
-    plan_encoder(media::ENCODER, hardware)
+pub fn session_encoder(output: &Output) -> Encoder {
+    match &output.video {
+        VideoPlan::Encode(plan) => plan_encoder(media::ENCODER, plan.codec, hardware),
+        VideoPlan::Copy => media::ENCODER,
+    }
 }
 
 pub(crate) fn decision_encoder(configured: Encoder, probe: impl FnOnce() -> Hardware) -> Encoder {
@@ -250,12 +253,20 @@ pub(crate) fn decision_encoder(configured: Encoder, probe: impl FnOnce() -> Hard
     }
 }
 
-pub(crate) fn plan_encoder(configured: Encoder, probe: impl FnOnce() -> Hardware) -> Encoder {
-    if configured != Encoder::Qsv || probe().h264 {
-        configured
-    } else {
-        Encoder::Software
+pub(crate) fn plan_encoder(
+    configured: Encoder,
+    codec: VideoCodec,
+    probe: impl FnOnce() -> Hardware,
+) -> Encoder {
+    if configured != Encoder::Qsv {
+        return configured;
     }
+    let found = probe();
+    let opens = match codec {
+        VideoCodec::H264 => found.h264,
+        VideoCodec::Hevc => found.hevc,
+    };
+    if opens { configured } else { Encoder::Software }
 }
 
 fn video_encoders(codec: VideoCodec, preferred: Encoder) -> Vec<(&'static str, Encoder)> {
