@@ -15,6 +15,7 @@ use crate::info::Dovi;
 
 pub const FRAME_RATE: i32 = 25;
 pub const SAMPLE_RATE: i32 = 48_000;
+const KEYFRAME_INTERVAL: u32 = FRAME_RATE as u32;
 const MILLISECONDS: Rational = Rational(1, 1000);
 const AUDIO_BIT_RATE: usize = 96_000;
 const TEN_BIT_MAX: u16 = 1023;
@@ -208,6 +209,7 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     context.set_height(spec.video.height);
     context.set_time_base(video_base);
     context.set_frame_rate(Some(Rational(FRAME_RATE, 1)));
+    context.set_gop(KEYFRAME_INTERVAL);
     if spec.video.hdr {
         context.set_format(Pixel::YUV420P10LE);
         context.set_color_transfer_characteristic(color::TransferCharacteristic::SMPTE2084);

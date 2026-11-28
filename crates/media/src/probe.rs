@@ -8,6 +8,7 @@ use ffmpeg::format::context::{Input, StreamIo};
 use ffmpeg::format::stream::{Disposition, Stream};
 use ffmpeg::media::Type;
 use ffmpeg::util::color::TransferCharacteristic;
+use ffmpeg::util::mathematics::Rescale;
 use ffmpeg::{Dictionary, Rational};
 use ffmpeg_next as ffmpeg;
 
@@ -18,6 +19,7 @@ use crate::info::{
 };
 
 const IO_BUFFER_BYTES: usize = 64 * 1024;
+const MICROSECONDS: Rational = Rational(1, 1_000_000);
 const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
 const DOVI_SDR_COMPATIBLE: u8 = 2;
 const DOVI_HDR10_COMPATIBLE: u8 = 1;
@@ -138,6 +140,27 @@ impl Demuxer {
 
     pub fn input(&mut self) -> &mut Input {
         &mut self.input
+    }
+
+    pub fn keyframes(&self) -> Vec<Duration> {
+        let Some(stream) = self.input.streams().find(|stream| {
+            stream.parameters().medium() == Type::Video
+                && !stream.disposition().contains(Disposition::ATTACHED_PIC)
+        }) else {
+            return Vec::new();
+        };
+        let base = stream.time_base();
+        let offset = ffi::start_time(&self.input).unwrap_or(0);
+        let mut frames: Vec<Duration> = ffi::keyframes(&stream)
+            .into_iter()
+            .filter_map(|timestamp| {
+                let micros = timestamp.rescale(base, MICROSECONDS) - offset;
+                u64::try_from(micros).ok().map(Duration::from_micros)
+            })
+            .collect();
+        frames.sort_unstable();
+        frames.dedup();
+        frames
     }
 
     pub fn attachment(&self, index: usize) -> Option<Vec<u8>> {

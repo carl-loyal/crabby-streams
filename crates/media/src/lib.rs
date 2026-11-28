@@ -1,13 +1,17 @@
 mod decide;
 mod error;
 mod ffi;
+mod hls;
 mod info;
 mod probe;
 mod profile;
+mod session;
 mod tracks;
 
 #[cfg(test)]
 mod choice_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod synthetic;
 #[cfg(test)]
@@ -19,6 +23,7 @@ pub use decide::{
     primary_audio,
 };
 pub use error::Error;
+pub use hls::{Variant, boundaries, master_playlist, media_playlist, variant};
 pub use info::{
     Attachment, Audio, Chapter, Dovi, Kind, MediaInfo, Range, StreamInfo, Subtitle, Video,
 };
@@ -28,4 +33,5 @@ pub use profile::{
     DeviceProfile, DirectPlayProfile, ProfileCondition, ProfileType, Property, Protocol,
     SubtitleProfile, TranscodingProfile,
 };
+pub use session::{Segment, Session};
 pub use tracks::{Preference, Tracks, default_tracks, same_language};

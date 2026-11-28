@@ -1,0 +1,263 @@
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use crabby_config::Encoder;
+
+use crate::synthetic::{Spec, build};
+use crate::*;
+
+const SECOND: Duration = Duration::from_secs(1);
+const TRANSPORT_SYNC: u8 = 0x47;
+
+fn demuxer(bytes: &[u8]) -> Demuxer {
+    open(
+        Cursor::new(bytes.to_vec()),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("a demuxer")
+}
+
+fn run(
+    bytes: &[u8],
+    output: &Output,
+    starts: &[Duration],
+    first: usize,
+) -> (Option<bytes::Bytes>, Vec<Segment>) {
+    let source = demuxer(bytes);
+    let info = source.info();
+    let mut session = Session::start(
+        source,
+        &info,
+        output,
+        starts,
+        first,
+        Encoder::Software,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("a session");
+    let mut segments = Vec::new();
+    while let Some(segment) = session.next_segment().expect("a segment") {
+        segments.push(segment);
+    }
+    (session.init(), segments)
+}
+
+fn joined(init: Option<bytes::Bytes>, segments: &[Segment]) -> Vec<u8> {
+    let mut bytes = init.map(|init| init.to_vec()).unwrap_or_default();
+    for segment in segments {
+        bytes.extend_from_slice(&segment.data);
+    }
+    bytes
+}
+
+fn kinds(info: &MediaInfo) -> Vec<&str> {
+    info.streams
+        .iter()
+        .map(|stream| stream.codec.as_str())
+        .collect()
+}
+
+fn box_type(data: &[u8]) -> &[u8] {
+    &data[4..8]
+}
+
+#[test]
+fn a_remux_cuts_fmp4_segments_at_keyframes() {
+    let source = build(&Spec::h264());
+    let probed = demuxer(&source);
+    let info = probed.info();
+    let keyframes = probed.keyframes();
+    assert_eq!(keyframes, vec![Duration::ZERO, SECOND]);
+    let profile = crate::choice_tests::browser();
+    let decision = decide(&info, &Request::new(&profile)).expect("playable");
+    assert_eq!(decision.method, Method::DirectStream);
+    let output = decision.output.expect("an output");
+    let duration = info.duration.expect("a duration");
+    let starts = boundaries(duration, SECOND, Some(&keyframes));
+    assert_eq!(starts, vec![Duration::ZERO, SECOND]);
+    let (init, segments) = run(&source, &output, &starts, 0);
+    let init = init.expect("an init segment");
+    assert_eq!(box_type(&init), b"ftyp");
+    assert_eq!(
+        segments
+            .iter()
+            .map(|segment| segment.index)
+            .collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    for segment in &segments {
+        assert_eq!(box_type(&segment.data), b"moof");
+    }
+    let remuxed = demuxer(&joined(Some(init), &segments)).info();
+    assert!(remuxed.format.contains("mp4"), "{}", remuxed.format);
+    assert_eq!(kinds(&remuxed), vec!["h264", "aac"]);
+}
+
+fn encode_plan(segments: Segments, tone_map: bool, width: u32, height: u32) -> Output {
+    Output {
+        segments,
+        video: VideoPlan::Encode(VideoEncode {
+            codec: VideoCodec::H264,
+            width,
+            height,
+            bit_rate: 1_000_000,
+            max_level: Some(41),
+            max_frame_rate: None,
+            tone_map,
+        }),
+        audio: Some((
+            1,
+            AudioPlan::Encode {
+                codec: AudioCodec::Aac,
+                channels: 1,
+                bit_rate: 64_000,
+            },
+        )),
+        segment_seconds: 1,
+        min_segments: 1,
+        break_on_non_key_frames: false,
+    }
+}
+
+#[test]
+fn hdr_video_is_tone_mapped_into_transport_stream_segments() {
+    let source = build(&Spec {
+        audio: crate::synthetic::Spec::h264().audio,
+        ..Spec::hevc_hdr(None)
+    });
+    let output = encode_plan(Segments::Ts, true, 64, 64);
+    let (init, segments) = run(&source, &output, &[Duration::ZERO], 0);
+    assert!(init.is_none());
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].data[0], TRANSPORT_SYNC);
+    let encoded = demuxer(&joined(None, &segments)).info();
+    assert_eq!(encoded.format, "mpegts");
+    assert_eq!(kinds(&encoded), vec!["h264", "aac"]);
+    let Kind::Video(video) = &encoded.streams[0].kind else {
+        panic!("a video stream");
+    };
+    assert_eq!((video.width, video.height), (64, 64));
+    assert_eq!(video.range, Range::Sdr);
+    assert_eq!(video.color_transfer.as_deref(), Some("bt709"));
+    let Kind::Audio(audio) = &encoded.streams[1].kind else {
+        panic!("an audio stream");
+    };
+    assert_eq!(audio.channels, 1);
+}
+
+#[test]
+fn a_transcode_forces_keyframes_and_starts_at_a_later_segment() {
+    let spec = Spec {
+        video: crate::synthetic::VideoTrack {
+            frames: 75,
+            ..Spec::h264().video
+        },
+        ..Spec::h264()
+    };
+    let source = build(&spec);
+    let duration = demuxer(&source).info().duration.expect("a duration");
+    let starts = boundaries(duration, SECOND, None);
+    assert_eq!(starts.len(), 3);
+    let output = encode_plan(Segments::Fmp4, false, 320, 240);
+    let (_, all) = run(&source, &output, &starts, 0);
+    assert_eq!(
+        all.iter().map(|segment| segment.index).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    let (init, later) = run(&source, &output, &starts, 1);
+    assert_eq!(
+        later
+            .iter()
+            .map(|segment| segment.index)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    let encoded = demuxer(&joined(init, &later)).info();
+    assert_eq!(kinds(&encoded), vec!["h264", "aac"]);
+}
+
+#[test]
+fn a_stopped_session_reports_the_stop() {
+    let source = build(&Spec::h264());
+    let probed = demuxer(&source);
+    let info = probed.info();
+    let output = encode_plan(Segments::Ts, false, 320, 240);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut session = Session::start(
+        probed,
+        &info,
+        &output,
+        &[Duration::ZERO],
+        0,
+        Encoder::Software,
+        Arc::clone(&cancel),
+    )
+    .expect("a session");
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(session.next_segment(), Err(Error::Cancelled));
+    assert_eq!(session.encoder(), Some("libx264"));
+}
+
+#[test]
+fn playlists_list_each_segment() {
+    let duration = Duration::from_millis(14_500);
+    let keyframes = [0, 4_000, 7_000, 9_000, 13_000].map(Duration::from_millis);
+    let starts = boundaries(duration, Duration::from_secs(6), Some(&keyframes));
+    assert_eq!(
+        starts,
+        [0, 7_000, 13_000].map(Duration::from_millis).to_vec()
+    );
+    let even = boundaries(duration, Duration::from_secs(6), None);
+    assert_eq!(even, [0, 6_000].map(Duration::from_millis).to_vec());
+    let text = media_playlist(&starts, duration, Segments::Fmp4, "init.mp4", |index| {
+        format!("{index}.mp4")
+    });
+    assert_eq!(
+        text,
+        "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:7\n\
+         #EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:7.000000,\n0.mp4\n\
+         #EXTINF:6.000000,\n1.mp4\n#EXTINF:1.500000,\n2.mp4\n#EXT-X-ENDLIST\n"
+    );
+    let ts = media_playlist(&even, duration, Segments::Ts, "", |index| {
+        format!("{index}.ts")
+    });
+    assert!(ts.contains("#EXT-X-VERSION:3\n"));
+    assert!(!ts.contains("EXT-X-MAP"));
+}
+
+#[test]
+fn variants_name_the_codecs() {
+    let source = build(&Spec::h264());
+    let info = demuxer(&source).info();
+    let profile = crate::choice_tests::browser();
+    let output = decide(&info, &Request::new(&profile))
+        .expect("playable")
+        .output
+        .expect("an output");
+    let copied = variant(&info, &output).expect("a variant");
+    assert!(copied.codecs.starts_with("avc1.42"), "{}", copied.codecs);
+    assert!(copied.codecs.ends_with(",mp4a.40.2"), "{}", copied.codecs);
+    assert_eq!(
+        (copied.width, copied.height, copied.range),
+        (320, 240, None)
+    );
+    let encoded =
+        variant(&info, &encode_plan(Segments::Fmp4, false, 1920, 1080)).expect("a variant");
+    assert_eq!(encoded.codecs, "avc1.640029,mp4a.40.2");
+    assert_eq!(encoded.bandwidth, 1_064_000);
+    let text = master_playlist(&encoded, "main.m3u8");
+    assert_eq!(
+        text,
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1064000,CODECS=\"avc1.640029,mp4a.40.2\",\
+         RESOLUTION=1920x1080\nmain.m3u8\n"
+    );
+}
+
+#[test]
+fn sessions_move_to_a_worker_thread() {
+    fn sendable<T: Send>() {}
+    sendable::<Demuxer>();
+    sendable::<Session>();
+}

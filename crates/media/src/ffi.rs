@@ -4,6 +4,7 @@ use std::ffi::{CStr, c_char};
 use std::mem::size_of;
 
 use ffmpeg_next::ffi as sys;
+use ffmpeg_next::format::context::{Input, Output};
 use ffmpeg_next::format::stream::Stream;
 use ffmpeg_next::util::color::{Primaries, Space, TransferCharacteristic};
 
@@ -173,6 +174,63 @@ pub fn extradata<'a>(stream: &'a Stream<'a>) -> &'a [u8] {
         return &[];
     }
     unsafe { std::slice::from_raw_parts(parameters.extradata, size) }
+}
+
+pub fn keyframes(stream: &Stream) -> Vec<i64> {
+    let pointer = unsafe { stream.as_ptr() }.cast_mut();
+    let count = unsafe { sys::avformat_index_get_entries_count(pointer) };
+    (0..count)
+        .filter_map(|index| {
+            let entry = unsafe { sys::avformat_index_get_entry(pointer, index).as_ref() }?;
+            (entry.flags() & sys::AVINDEX_KEYFRAME != 0).then_some(entry.timestamp)
+        })
+        .collect()
+}
+
+pub fn start_time(input: &Input) -> Option<i64> {
+    let start = unsafe { (*input.as_ptr()).start_time };
+    (start != sys::AV_NOPTS_VALUE).then_some(start)
+}
+
+pub fn flush(output: &mut Output) -> Result<(), ffmpeg_next::Error> {
+    let context = unsafe { output.as_mut_ptr() };
+    let result = unsafe { sys::av_write_frame(context, std::ptr::null_mut()) };
+    if result < 0 {
+        return Err(ffmpeg_next::Error::from(result));
+    }
+    unsafe {
+        let io = (*context).pb;
+        if !io.is_null() {
+            sys::avio_flush(io);
+        }
+    }
+    Ok(())
+}
+
+pub fn resend_headers(output: &mut Output) {
+    unsafe {
+        let context = output.as_mut_ptr();
+        let private = (*context).priv_data;
+        if !private.is_null() {
+            sys::av_opt_set(
+                private,
+                c"mpegts_flags".as_ptr(),
+                c"+resend_headers".as_ptr(),
+                0,
+            );
+        }
+    }
+}
+
+pub fn set_codec_tag(output: &mut Output, index: usize, tag: [u8; 4]) {
+    unsafe {
+        let context = output.as_mut_ptr();
+        let count = usize::try_from((*context).nb_streams).unwrap_or(0);
+        if index < count {
+            let stream = *(*context).streams.add(index);
+            (*(*stream).codecpar).codec_tag = u32::from_le_bytes(tag);
+        }
+    }
 }
 
 #[cfg(test)]

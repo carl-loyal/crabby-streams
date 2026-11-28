@@ -306,6 +306,7 @@ dependencies = [
 name = "crabby-media"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "crabby-config",
  "ffmpeg-next",
  "serde",
