@@ -41,6 +41,8 @@ const BROKEN_HASH: &str = "1111111111111111111111111111111111111111";
 const WORKING_HASH: &str = "2222222222222222222222222222222222222222";
 const BUSY: &str = "Busy.Release.2016.1080p.WEB-DL-GRP";
 const BUSY_HASH: &str = "4444444444444444444444444444444444444444";
+const EXPIRING: &str = "Expiring.Release.2016.1080p.WEB-DL-GRP";
+const EXPIRING_HASH: &str = "5555555555555555555555555555555555555555";
 const REQUIRED_STREAM_FIELDS: [&str; 10] = [
     "IsOriginal",
     "IsTextSubtitleStream",
@@ -71,9 +73,16 @@ const SESSION_DIGITS: usize = 32;
 const EPISODE_MINUTES: u32 = 50;
 const EMPTY_MOVIE: &str = "Brave Test";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    Dead,
+    Passing,
+    Expired,
+}
+
 pub struct Clip {
     available: usize,
-    passing: bool,
+    failure: Failure,
 }
 
 impl Upstream for Clip {
@@ -88,10 +97,14 @@ impl Upstream for Clip {
             && at < end
         {
             if at >= self.available {
-                return Err(if self.passing {
-                    crabby_pipeline::Error::Upstream("a busy server".to_owned())
-                } else {
-                    crabby_pipeline::Error::Dead("missing articles".to_owned())
+                return Err(match self.failure {
+                    Failure::Dead => crabby_pipeline::Error::Dead("missing articles".to_owned()),
+                    Failure::Passing => {
+                        crabby_pipeline::Error::Upstream("a busy server".to_owned())
+                    }
+                    Failure::Expired => {
+                        crabby_pipeline::Error::Expired("an expired link".to_owned())
+                    }
                 });
             }
             let stop = (at + CHUNK_BYTES).min(end).min(self.available);
@@ -108,6 +121,8 @@ pub struct Clips {
     flaky: AtomicBool,
     uncached: AtomicBool,
     busy: AtomicBool,
+    expiring: AtomicBool,
+    expired: AtomicBool,
     kept: Arc<AtomicUsize>,
 }
 
@@ -154,6 +169,9 @@ impl Releases for Clips {
         if self.busy.load(Ordering::SeqCst) {
             ranked.insert(0, found(BUSY, BUSY_HASH));
         }
+        if self.expiring.load(Ordering::SeqCst) {
+            ranked.insert(0, found(EXPIRING, EXPIRING_HASH));
+        }
         ranked
     }
 
@@ -169,15 +187,19 @@ impl Releases for Clips {
             CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
         } else if found.title == BUSY {
             0
+        } else if found.title == EXPIRING && !self.expired.swap(true, Ordering::SeqCst) {
+            CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
         } else {
             CLIP.len()
         };
+        let failure = match found.title.as_str() {
+            BUSY => Failure::Passing,
+            EXPIRING => Failure::Expired,
+            _ => Failure::Dead,
+        };
         let kept = Arc::clone(&self.kept);
         Ok(Opening {
-            media: Clip {
-                available,
-                passing: found.title == BUSY,
-            },
+            media: Clip { available, failure },
             expires: None,
             lease: Some(Lease::new(
                 move |_| {
@@ -1109,6 +1131,35 @@ async fn a_failed_release_changes_to_the_next_candidate_during_a_transcode() {
     assert!(eventually(|| client.marked(movie, FLAKY_HASH)).await);
     let (_, again) = client.session(movie, &encoded).await;
     assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_link_of_a_remux_reopens_the_same_release() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.expiring.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert_eq!(source["Name"], json!(EXPIRING));
+    let url = source["TranscodingUrl"]
+        .as_str()
+        .expect("a transcoding URL");
+    let master = text(client.fetch("GET", url, None).await).await;
+    let main = lines(&master)[0].to_owned();
+    let base = format!("/videos/{}/", id(movie));
+    let playlist = text(client.fetch("GET", &format!("{base}{main}"), None).await).await;
+    let segments = lines(&playlist);
+    assert!(!segments.is_empty());
+    let opens = releases.opens.load(Ordering::SeqCst);
+    for (index, segment) in segments.iter().enumerate() {
+        let response = client.fetch("GET", &format!("{base}{segment}"), None).await;
+        assert_eq!(response.status(), StatusCode::OK, "segment {index}");
+        let body = data(response).await;
+        assert_eq!(body.first(), Some(&TRANSPORT_SYNC), "segment {index}");
+    }
+    assert_eq!(releases.opens.load(Ordering::SeqCst), opens + 1);
+    assert!(!client.marked(movie, EXPIRING_HASH));
     assert_eq!(releases.searched().len(), 1);
 }
 

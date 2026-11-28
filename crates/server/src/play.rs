@@ -18,7 +18,7 @@ use crabby_pipeline::{
     Cause, Cdn, Fault, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans, Stop, Timeline,
     Transcode, Transcoders, Upstream,
 };
-use crabby_sources::{Found, Http, Query, Resolved, Resolver, Taste, Title, Wanted};
+use crabby_sources::{Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted};
 use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
@@ -426,19 +426,34 @@ fn same_audio(
     }
 }
 
-fn alternatives<M>(active: &Opened<M>, fault: Fault) -> Vec<Found> {
+fn alternatives<M>(
+    active: &Opened<M>,
+    fault: Fault,
+    encoded: bool,
+    refused: &[Identity],
+) -> Vec<Found> {
     let mut known = Vec::with_capacity(active.candidates.len() + 1);
     if fault == Fault::Expired {
         known.push(active.release.clone());
     }
-    known.extend(
-        active
-            .candidates
-            .iter()
-            .filter(|candidate| candidate.cached && candidate.identity != active.release.identity)
-            .cloned(),
-    );
+    if encoded {
+        known.extend(
+            active
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    candidate.cached
+                        && candidate.identity != active.release.identity
+                        && !refused.contains(&candidate.identity)
+                })
+                .cloned(),
+        );
+    }
     known
+}
+
+fn same_file<M>(old: &Opened<M>, new: &Opened<M>) -> bool {
+    old.release.identity == new.release.identity && old.info == new.info
 }
 
 fn interchangeable(old: (&MediaInfo, &Output), new: (&MediaInfo, &Output)) -> bool {
@@ -503,6 +518,7 @@ pub struct Play<M> {
     choice: Choice,
     switch: Mutex<Option<Switch<M>>>,
     failing: Mutex<Option<Fault>>,
+    refused: Mutex<Vec<Identity>>,
     reopens: Flights<usize, Arc<Opened<M>>, String>,
     cause: Arc<Cause>,
     stop: Arc<Stop>,
@@ -1250,6 +1266,13 @@ impl<R: Releases> Playback<R> {
         next: &Arc<Opened<R::Media>>,
     ) -> Option<Switch<R::Media>> {
         let (active, old, old_burn) = play.playing()?;
+        if same_file(&active, next) {
+            return Some(Switch {
+                opened: Arc::clone(next),
+                output: old,
+                burn: old_burn,
+            });
+        }
         let choice = play.choice;
         let defaults = default_tracks(
             &next.info,
@@ -1326,7 +1349,7 @@ impl<R: Releases> Playback<R> {
         let now = crate::web::now();
         let flight_key = Arc::as_ptr(&active).addr();
         let mut flight = play.reopens.get(&flight_key).unwrap_or_else(|| {
-            let known = alternatives(&active, fault);
+            let known = alternatives(&active, fault, play.encoded(), &lock(&play.refused));
             play.reopens.start(
                 flight_key,
                 open_release(
@@ -1357,6 +1380,10 @@ impl<R: Releases> Playback<R> {
         let switch = self.switched(play, &next);
         *lock(&play.failing) = None;
         let Some(switch) = switch else {
+            if next.release.identity != active.release.identity {
+                lock(&play.refused).push(next.release.identity.clone());
+            }
+            play.reopens.cancel(&flight_key);
             return false;
         };
         eprintln!(
@@ -1376,7 +1403,7 @@ impl<R: Releases> Playback<R> {
         if fault == Fault::Dead {
             self.fail(&play.active(), &error.to_string());
         }
-        if !play.encoded() {
+        if !play.encoded() && fault != Fault::Expired {
             return false;
         }
         eprintln!("{}: the transcode failed: {error}", crate::NAME);
@@ -1398,6 +1425,7 @@ impl<R: Releases> Playback<R> {
             choice: request.choice,
             switch: Mutex::new(None),
             failing: Mutex::new(None),
+            refused: Mutex::new(Vec::new()),
             reopens: Flights::new(MAX_REOPENS),
             cause: Arc::new(Cause::default()),
             stop: Stop::new(),
