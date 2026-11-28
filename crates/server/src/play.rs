@@ -1452,11 +1452,18 @@ impl<R: Releases> Playback<R> {
         let active = play.active();
         let now = crate::web::now();
         let flight_key = Arc::as_ptr(&active).addr();
-        let mut flight = play.reopens.get(&flight_key).unwrap_or_else(|| {
+        let mut flight = if let Some(flight) = play.reopens.get(&flight_key) {
+            flight
+        } else {
+            let known = alternatives(&active, fault, play.encoded(), &lock(&play.refused));
+            if known.is_empty() {
+                eprintln!("{}: no failover: no release is left to try", crate::NAME);
+                *lock(&play.failing) = None;
+                return false;
+            }
             if fault == Fault::Expired {
                 self.releases.forget(&active.release, active.wanted);
             }
-            let known = alternatives(&active, fault, play.encoded(), &lock(&play.refused));
             play.reopens.start(
                 flight_key,
                 open_release(
@@ -1467,7 +1474,7 @@ impl<R: Releases> Playback<R> {
                     now,
                 ),
             )
-        });
+        };
         let next = match tokio::time::timeout(FAILOVER_WAIT, flight.wait()).await {
             Err(_) => {
                 eprintln!("{}: {NOT_READY} yet", crate::NAME);
