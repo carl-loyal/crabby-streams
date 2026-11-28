@@ -9,6 +9,8 @@ use crate::schema::{Addon, Indexer, ProfileSet, Settings};
 use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
 const MAX_CODE_LIFETIME_SECONDS: u64 = 600;
+const MEDIA_SERVER_PRODUCT: &str = "Jellyfin-Server";
+const INDEXER_MANAGER_PRODUCT: &str = "Prowlarr";
 const MOVIE_GUIDE: &str = "radarr";
 const SERIES_GUIDE: &str = "sonarr";
 const PROFILE_DIRECTORY: &str = "quality-profiles";
@@ -94,7 +96,7 @@ impl Problems {
         }
     }
 
-    fn user_agent(&mut self, key: &str, value: &str) {
+    fn user_agent(&mut self, key: &str, value: &str, product: &str) {
         let visible = value
             .bytes()
             .all(|byte| byte == b' ' || byte.is_ascii_graphic());
@@ -102,6 +104,20 @@ impl Problems {
             !value.is_empty() && visible && value.trim() == value,
             key,
             "must be visible ASCII text without spaces at the ends",
+        );
+        let version = value
+            .strip_prefix(product)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .map(|rest| rest.split_once(' ').map_or(rest, |(version, _)| version));
+        let numbered = version.is_some_and(|version| {
+            version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+        self.require(
+            numbered,
+            key,
+            "must start with the product name, a slash and a version of numbers and dots",
         );
     }
 
@@ -295,10 +311,12 @@ fn check_server(problems: &mut Problems, settings: &Settings) {
     problems.user_agent(
         "user-agents.media-server",
         &settings.user_agents.media_server,
+        MEDIA_SERVER_PRODUCT,
     );
     problems.user_agent(
         "user-agents.indexer-manager",
         &settings.user_agents.indexer_manager,
+        INDEXER_MANAGER_PRODUCT,
     );
 
     problems.bounded("max-connections", settings.max_connections, MAX_CONNECTIONS);

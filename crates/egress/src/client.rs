@@ -12,10 +12,13 @@ use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
 use wreq::header::{
     ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE,
-    HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, RANGE,
+    HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, OrigHeaderMap, RANGE,
+    USER_AGENT,
 };
+use wreq::http2::{Http2Options, PseudoId, PseudoOrder, SettingId, SettingsOrder};
 use wreq::redirect::{Action, Attempt, Policy};
 use wreq::tls::trust::CertStore;
+use wreq::tls::{AlpnProtocol, KeyShare, TlsOptions, TlsVersion};
 use wreq::{Method, StatusCode};
 
 include!(concat!(env!("OUT_DIR"), "/profile.rs"));
@@ -28,6 +31,35 @@ const ROOT_PATH: &str = "/";
 const JSON: &str = "application/json";
 const FORM: &str = "application/x-www-form-urlencoded";
 const IDENTITY: &str = "identity";
+const DOTNET_CIPHERS: &str = concat!(
+    "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:",
+    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384:TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256:",
+    "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+);
+const DOTNET_GROUPS: &str = "X25519MLKEM768:X25519:P-256:P-384:P-521";
+const DOTNET_KEY_SHARES: &[KeyShare] = &[KeyShare::X25519_MLKEM768, KeyShare::X25519];
+const DOTNET_SIGNATURES: &str = concat!(
+    "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:ed25519:",
+    "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:",
+    "rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512:ecdsa_sha1:rsa_pkcs1_sha1",
+);
+const DOTNET_STREAM_WINDOW: u32 = 65_535;
+const DOTNET_CONNECTION_WINDOW: u32 = 64 * 1024 * 1024;
+const DOTNET_HEADER_ORDER: [&str; 9] = [
+    "Host",
+    "User-Agent",
+    "Accept",
+    "Accept-Language",
+    "Authorization",
+    "Range",
+    "Accept-Encoding",
+    "Content-Type",
+    "Content-Length",
+];
+const ALL_DECODERS: &str = "gzip, deflate, br";
+const GZIP_AND_BROTLI: &str = "gzip, br";
 const ALLOWED_HEADERS: [HeaderName; 6] = [
     ACCEPT,
     ACCEPT_LANGUAGE,
@@ -102,40 +134,124 @@ impl std::error::Error for Error {}
 pub enum Persona {
     Browser,
     MediaServer,
+    MetadataLibrary,
     IndexerManager,
 }
 
 impl Persona {
     pub fn user_agent(self) -> Option<&'static str> {
         match self {
-            Self::Browser => None,
+            Self::Browser | Self::MetadataLibrary => None,
             Self::MediaServer => Some(user_agents::MEDIA_SERVER),
             Self::IndexerManager => Some(user_agents::INDEXER_MANAGER),
         }
     }
+
+    fn multiplexed(self) -> bool {
+        self == Self::IndexerManager
+    }
+}
+
+fn dotnet_tls(multiplexed: bool) -> TlsOptions {
+    let mut options = TlsOptions::builder()
+        .cipher_list(DOTNET_CIPHERS)
+        .preserve_tls13_cipher_list(true)
+        .curves_list(DOTNET_GROUPS)
+        .key_shares(DOTNET_KEY_SHARES)
+        .sigalgs_list(DOTNET_SIGNATURES)
+        .min_tls_version(TlsVersion::TLS_1_2)
+        .max_tls_version(TlsVersion::TLS_1_3)
+        .grease_enabled(false)
+        .permute_extensions(false)
+        .enable_ech_grease(false)
+        .renegotiation(false)
+        .alpn_protocols([AlpnProtocol::HTTP2, AlpnProtocol::HTTP1])
+        .build();
+    if !multiplexed {
+        options.alpn_protocols = None;
+    }
+    options
+}
+
+fn dotnet_http2() -> Http2Options {
+    Http2Options::builder()
+        .enable_push(false)
+        .initial_window_size(DOTNET_STREAM_WINDOW)
+        .initial_connection_window_size(DOTNET_CONNECTION_WINDOW)
+        .max_frame_size(None)
+        .settings_order(
+            SettingsOrder::builder()
+                .extend([SettingId::EnablePush, SettingId::InitialWindowSize])
+                .build(),
+        )
+        .headers_pseudo_order(
+            PseudoOrder::builder()
+                .extend([
+                    PseudoId::Method,
+                    PseudoId::Scheme,
+                    PseudoId::Authority,
+                    PseudoId::Path,
+                ])
+                .build(),
+        )
+        .build()
+}
+
+fn dotnet(persona: Persona) -> wreq::ClientBuilder {
+    let multiplexed = persona.multiplexed();
+    let mut headers = HeaderMap::new();
+    if let Some(agent) = persona.user_agent() {
+        headers.insert(USER_AGENT, HeaderValue::from_static(agent));
+    }
+    let encodings = if multiplexed {
+        GZIP_AND_BROTLI
+    } else {
+        ALL_DECODERS
+    };
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static(encodings));
+    let mut order = OrigHeaderMap::new();
+    for name in DOTNET_HEADER_ORDER {
+        order.insert(name);
+    }
+    let builder = wreq::Client::builder()
+        .tls_options(dotnet_tls(multiplexed))
+        .default_headers(headers)
+        .orig_headers(order)
+        .gzip(true)
+        .deflate(!multiplexed)
+        .brotli(true)
+        .zstd(false);
+    if multiplexed {
+        builder.http2_options(dotnet_http2())
+    } else {
+        builder
+    }
 }
 
 fn builder(persona: Persona) -> wreq::ClientBuilder {
-    let browser = persona == Persona::Browser;
-    let emulation = wreq_util::Emulation::builder()
-        .profile(PROFILE)
-        .headers(browser)
-        .http2(browser)
-        .build();
-    let builder = wreq::Client::builder().emulation(emulation);
-    let builder = match persona.user_agent() {
-        Some(agent) => builder.user_agent(agent).http1_only(),
-        None => builder,
+    let builder = match persona {
+        Persona::Browser => {
+            let emulation = wreq_util::Emulation::builder()
+                .profile(PROFILE)
+                .headers(true)
+                .http2(true)
+                .build();
+            wreq::Client::builder()
+                .emulation(emulation)
+                .gzip(true)
+                .deflate(true)
+                .brotli(true)
+                .zstd(true)
+        }
+        Persona::MediaServer | Persona::MetadataLibrary | Persona::IndexerManager => {
+            dotnet(persona)
+        }
     };
     builder
         .connect_timeout(timeouts::CONNECT)
         .read_timeout(timeouts::REQUEST)
         .referer(false)
         .no_proxy()
-        .gzip(true)
-        .deflate(true)
-        .brotli(true)
-        .zstd(true)
 }
 
 static ROOTS: LazyLock<Option<Result<CertStore, String>>> = LazyLock::new(|| {
@@ -579,6 +695,15 @@ impl Anonymous {
     }
 
     #[cfg(test)]
+    pub(crate) fn for_prior_knowledge_tests(persona: Persona) -> Result<Self, Error> {
+        let client = build(builder(persona).http2_only())?;
+        Ok(Self {
+            client,
+            public_only: false,
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn for_plain_http_tests(persona: Persona) -> Result<Self, Error> {
         let client = build(builder(persona).redirect(Policy::custom(follow_public_https)))?;
         Ok(Self {
@@ -589,8 +714,8 @@ impl Anonymous {
 }
 
 pub struct Credentialed {
-    client: wreq::Client,
-    origins: Vec<Origin>,
+    clients: Vec<(Persona, wreq::Client)>,
+    origins: Vec<(Origin, Persona)>,
     secret: Secret,
     placement: Placement,
 }
@@ -608,22 +733,27 @@ impl fmt::Debug for Credentialed {
 
 impl Credentialed {
     fn new(
-        origins: Vec<Origin>,
+        origins: Vec<(Origin, Persona)>,
         secret: Secret,
         placement: Placement,
-        persona: Persona,
     ) -> Result<Self, Error> {
-        if origins.iter().any(|origin| origin.scheme != HTTPS) {
+        if origins.iter().any(|(origin, _)| origin.scheme != HTTPS) {
             return Err(Error::InsecureScheme);
         }
-        let client = build(
-            builder(persona)
-                .redirect(Policy::none())
-                .https_only(true)
-                .timeout(timeouts::REQUEST),
-        )?;
+        let mut clients: Vec<(Persona, wreq::Client)> = Vec::new();
+        for &(_, persona) in &origins {
+            if clients.iter().all(|(known, _)| *known != persona) {
+                let client = build(
+                    builder(persona)
+                        .redirect(Policy::none())
+                        .https_only(true)
+                        .timeout(timeouts::REQUEST),
+                )?;
+                clients.push((persona, client));
+            }
+        }
         Ok(Self {
-            client,
+            clients,
             origins,
             secret,
             placement,
@@ -631,28 +761,34 @@ impl Credentialed {
     }
 
     pub fn torbox(api_key: Secret) -> Result<Self, Error> {
+        let search = Origin::of_base(torbox::SEARCH_URL)?.host;
         let origins = torbox::CREDENTIAL_HOSTS
             .iter()
-            .map(|host| Origin::of_host(host))
+            .map(|host| {
+                let persona = if *host == search {
+                    Persona::IndexerManager
+                } else {
+                    Persona::Browser
+                };
+                (Origin::of_host(host), persona)
+            })
             .collect();
-        Self::new(origins, api_key, Placement::Bearer, Persona::Browser)
+        Self::new(origins, api_key, Placement::Bearer)
     }
 
     pub fn tmdb(read_token: Secret) -> Result<Self, Error> {
         Self::new(
-            vec![Origin::of_base(tmdb::API_URL)?],
+            vec![(Origin::of_base(tmdb::API_URL)?, Persona::MetadataLibrary)],
             read_token,
             Placement::Bearer,
-            Persona::MediaServer,
         )
     }
 
     pub fn indexer(key: IndexerKey) -> Result<Self, Error> {
         Self::new(
-            vec![Origin::of_base(key.indexer.url)?],
+            vec![(Origin::of_base(key.indexer.url)?, Persona::IndexerManager)],
             key.key,
             Placement::Query(INDEXER_KEY_PARAMETER),
-            Persona::IndexerManager,
         )
     }
 
@@ -660,42 +796,59 @@ impl Credentialed {
         let mut origin = Origin::of_base(oidc::ISSUER)?;
         ROOT_PATH.clone_into(&mut origin.path_prefix);
         Self::new(
-            vec![origin],
+            vec![(origin, Persona::MediaServer)],
             client_secret,
             Placement::Basic(oidc::CLIENT_ID),
-            Persona::MediaServer,
         )
     }
 
-    fn checked(&self, url: &str) -> Result<Url, Error> {
+    fn persona_for(&self, url: &Url) -> Option<Persona> {
+        self.origins
+            .iter()
+            .find(|(origin, _)| origin.allows(url))
+            .map(|&(_, persona)| persona)
+    }
+
+    fn checked(&self, url: &str) -> Result<(Url, &wreq::Client), Error> {
         let url = parse(url)?;
         if !self
             .origins
             .iter()
-            .any(|origin| origin.scheme == url.scheme())
+            .any(|(origin, _)| origin.scheme == url.scheme())
         {
             return Err(Error::InsecureScheme);
         }
-        if !self.origins.iter().any(|origin| origin.allows(&url)) {
-            return Err(Error::ForbiddenHost(
+        let client = self.persona_for(&url).and_then(|persona| {
+            self.clients
+                .iter()
+                .find(|(known, _)| *known == persona)
+                .map(|(_, client)| client)
+        });
+        match client {
+            Some(client) => Ok((url, client)),
+            None => Err(Error::ForbiddenHost(
                 url.host_str().unwrap_or_default().to_owned(),
-            ));
+            )),
         }
-        Ok(url)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn persona(&self, url: &str) -> Option<Persona> {
+        self.persona_for(&parse(url).ok()?)
     }
 
     pub fn request(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
-        let url = self.checked(url)?;
+        let (url, client) = self.checked(url)?;
         let credential = Credential {
             secret: &self.secret,
             placement: self.placement,
         };
-        Ok(Request::new(&self.client, method, url, Some(credential)))
+        Ok(Request::new(client, method, url, Some(credential)))
     }
 
     pub fn public(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
-        let url = self.checked(url)?;
-        Ok(Request::new(&self.client, method, url, None))
+        let (url, client) = self.checked(url)?;
+        Ok(Request::new(client, method, url, None))
     }
 
     pub fn with_bearer<'a>(
@@ -704,12 +857,12 @@ impl Credentialed {
         url: &str,
         token: &'a Secret,
     ) -> Result<Request<'a>, Error> {
-        let url = self.checked(url)?;
+        let (url, client) = self.checked(url)?;
         let credential = Credential {
             secret: token,
             placement: Placement::Bearer,
         };
-        Ok(Request::new(&self.client, method, url, Some(credential)))
+        Ok(Request::new(client, method, url, Some(credential)))
     }
 
     pub fn with_key_in_query(
@@ -718,12 +871,12 @@ impl Credentialed {
         url: &str,
         parameter: &'static str,
     ) -> Result<Request<'_>, Error> {
-        let url = self.checked(url)?;
+        let (url, client) = self.checked(url)?;
         let credential = Credential {
             secret: &self.secret,
             placement: Placement::Query(parameter),
         };
-        Ok(Request::new(&self.client, method, url, Some(credential)))
+        Ok(Request::new(client, method, url, Some(credential)))
     }
 
     pub fn get(&self, url: &str) -> Result<Request<'_>, Error> {
@@ -743,10 +896,10 @@ impl Credentialed {
         let client = build(builder(Persona::Browser).redirect(Policy::none()))?;
         let origins = bases
             .iter()
-            .map(|base| Origin::of_base(base))
+            .map(|base| Origin::of_base(base).map(|origin| (origin, Persona::Browser)))
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            client,
+            clients: vec![(Persona::Browser, client)],
             origins,
             secret,
             placement,

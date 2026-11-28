@@ -613,3 +613,269 @@ fn the_media_server_persona_names_a_jellyfin_server() {
     assert!(agent.starts_with("Jellyfin-Server/"), "{agent}");
     assert_eq!(Persona::Browser.user_agent(), None);
 }
+
+const DOTNET_PERSONAS: [Persona; 3] = [
+    Persona::MediaServer,
+    Persona::MetadataLibrary,
+    Persona::IndexerManager,
+];
+const RECORD_HEADER_BYTES: usize = 5;
+const HANDSHAKE_HEADER_BYTES: usize = 4;
+const RANDOM_BYTES: usize = 32;
+const VERSION_BYTES: usize = 2;
+const ALPN_EXTENSION: u16 = 16;
+const COMPRESS_CERTIFICATE_EXTENSION: u16 = 27;
+const OLD_ALPS_EXTENSION: u16 = 0x4469;
+const NEW_ALPS_EXTENSION: u16 = 0x44cd;
+const ECH_EXTENSION: u16 = 0xfe0d;
+const GREASE_MASK: u16 = 0x0f0f;
+const GREASE_PATTERN: u16 = 0x0a0a;
+const OPENSSL_TLS13_CIPHERS: [u16; 3] = [0x1302, 0x1303, 0x1301];
+const H2_AND_HTTP1: &[u8] = b"\x00\x0c\x02h2\x08http/1.1";
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const FRAME_HEADER_BYTES: usize = 9;
+const SETTING_BYTES: usize = 6;
+const SETTINGS_FRAME: u8 = 4;
+const WINDOW_UPDATE_FRAME: u8 = 8;
+const ENABLE_PUSH: u16 = 2;
+const INITIAL_WINDOW_SIZE: u16 = 4;
+const DOTNET_STREAM_WINDOW: u32 = 65_535;
+const DOTNET_WINDOW_INCREMENT: u32 = 64 * 1024 * 1024 - 65_535;
+
+struct Hello {
+    ciphers: Vec<u16>,
+    extensions: Vec<(u16, Vec<u8>)>,
+}
+
+fn number(bytes: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn parse_hello(record: &[u8]) -> Hello {
+    let mut at = RECORD_HEADER_BYTES + HANDSHAKE_HEADER_BYTES + VERSION_BYTES + RANDOM_BYTES;
+    at += 1 + usize::from(record[at]);
+    let cipher_bytes = usize::from(number(record, at));
+    let ciphers = record[at + 2..at + 2 + cipher_bytes]
+        .chunks(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
+    at += 2 + cipher_bytes;
+    at += 1 + usize::from(record[at]);
+    let end = at + 2 + usize::from(number(record, at));
+    at += 2;
+    let mut extensions = Vec::new();
+    while at < end {
+        let kind = number(record, at);
+        let length = usize::from(number(record, at + 2));
+        extensions.push((kind, record[at + 4..at + 4 + length].to_vec()));
+        at += 4 + length;
+    }
+    Hello {
+        ciphers,
+        extensions,
+    }
+}
+
+async fn read_exactly(stream: &mut tokio::net::TcpStream, wanted: usize) -> Vec<u8> {
+    let mut bytes = vec![0; wanted];
+    stream.read_exact(&mut bytes).await.expect("read the bytes");
+    bytes
+}
+
+async fn client_hello(persona: Persona) -> Hello {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let capture = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept the connection");
+        let mut record = read_exactly(&mut stream, RECORD_HEADER_BYTES).await;
+        let length = usize::from(number(&record, 3));
+        record.extend(read_exactly(&mut stream, length).await);
+        record
+    });
+    let client = Anonymous::for_plain_http_tests(persona).expect("make the client");
+    let request = client
+        .get(&format!("https://{address}/"))
+        .expect("valid")
+        .send();
+    let _ = tokio::time::timeout(NO_CONNECTION_WAIT, request).await;
+    parse_hello(&capture.await.expect("capture the hello"))
+}
+
+fn kinds(hello: &Hello) -> Vec<u16> {
+    hello.extensions.iter().map(|(kind, _)| *kind).collect()
+}
+
+fn grease(value: u16) -> bool {
+    value & GREASE_MASK == GREASE_PATTERN
+}
+
+#[tokio::test]
+async fn the_service_personas_send_a_plain_client_hello_without_browser_extensions() {
+    for persona in DOTNET_PERSONAS {
+        let hello = client_hello(persona).await;
+        let kinds = kinds(&hello);
+        assert!(
+            !kinds.iter().any(|kind| grease(*kind)),
+            "{persona:?} {kinds:?}"
+        );
+        assert!(!hello.ciphers.iter().any(|cipher| grease(*cipher)));
+        for browser_only in [
+            COMPRESS_CERTIFICATE_EXTENSION,
+            OLD_ALPS_EXTENSION,
+            NEW_ALPS_EXTENSION,
+            ECH_EXTENSION,
+        ] {
+            assert!(!kinds.contains(&browser_only), "{persona:?} {kinds:?}");
+        }
+        assert_eq!(hello.ciphers[..3], OPENSSL_TLS13_CIPHERS, "{persona:?}");
+        let alpn = hello
+            .extensions
+            .iter()
+            .find(|(kind, _)| *kind == ALPN_EXTENSION)
+            .map(|(_, data)| data.as_slice());
+        if persona == Persona::IndexerManager {
+            assert_eq!(alpn, Some(H2_AND_HTTP1));
+        } else {
+            assert_eq!(alpn, None, "{persona:?}");
+        }
+        assert_eq!(self::kinds(&client_hello(persona).await), kinds);
+    }
+    let browser = kinds(&client_hello(Persona::Browser).await);
+    assert!(browser.iter().any(|kind| grease(*kind)));
+    assert!(browser.contains(&NEW_ALPS_EXTENSION) || browser.contains(&OLD_ALPS_EXTENSION));
+}
+
+async fn raw_head(persona: Persona) -> String {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let capture = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept the request");
+        let mut head = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+            let count = stream.read(&mut buffer).await.expect("read the request");
+            if count == 0 {
+                break;
+            }
+            head.extend_from_slice(&buffer[..count]);
+        }
+        stream
+            .write_all(ok_response().as_bytes())
+            .await
+            .expect("write the response");
+        String::from_utf8(head).expect("an ASCII head")
+    });
+    let client = Anonymous::for_plain_http_tests(persona).expect("make the client");
+    let response = client
+        .get(&format!("http://{address}/"))
+        .expect("valid")
+        .send()
+        .await
+        .expect("get the response");
+    assert_eq!(response.status(), 200);
+    capture.await.expect("capture the head")
+}
+
+#[tokio::test]
+async fn the_service_personas_write_the_header_names_and_encodings_of_dotnet() {
+    let media = raw_head(Persona::MediaServer).await;
+    assert!(media.starts_with("GET / HTTP/1.1\r\nHost: "), "{media}");
+    let agent = Persona::MediaServer.user_agent().expect("a user agent");
+    assert!(
+        media.contains(&format!("\r\nUser-Agent: {agent}\r\n")),
+        "{media}"
+    );
+    assert!(
+        media.contains("\r\nAccept-Encoding: gzip, deflate, br\r\n"),
+        "{media}"
+    );
+    let library = raw_head(Persona::MetadataLibrary).await;
+    assert!(library.starts_with("GET / HTTP/1.1\r\nHost: "), "{library}");
+    assert!(!library.to_lowercase().contains("user-agent"), "{library}");
+    assert!(
+        library.contains("\r\nAccept-Encoding: gzip, deflate, br\r\n"),
+        "{library}"
+    );
+    let indexer = raw_head(Persona::IndexerManager).await;
+    assert!(
+        indexer.contains("\r\nAccept-Encoding: gzip, br\r\n"),
+        "{indexer}"
+    );
+    for head in [media, library, indexer] {
+        assert!(!head.contains("zstd"), "{head}");
+        assert!(!head.to_lowercase().contains("\r\naccept: "), "{head}");
+    }
+}
+
+#[tokio::test]
+async fn the_indexer_persona_opens_http2_with_the_settings_of_dotnet() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let capture = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept the connection");
+        let preface = read_exactly(&mut stream, H2_PREFACE.len()).await;
+        let settings_header = read_exactly(&mut stream, FRAME_HEADER_BYTES).await;
+        let length = usize::from(number(&settings_header, 1));
+        let settings = read_exactly(&mut stream, length).await;
+        let update_header = read_exactly(&mut stream, FRAME_HEADER_BYTES).await;
+        let update = read_exactly(&mut stream, usize::from(number(&update_header, 1))).await;
+        (preface, settings_header, settings, update_header, update)
+    });
+    let client =
+        Anonymous::for_prior_knowledge_tests(Persona::IndexerManager).expect("make the client");
+    let request = client
+        .get(&format!("http://{address}/"))
+        .expect("valid")
+        .send();
+    let _ = tokio::time::timeout(NO_CONNECTION_WAIT, request).await;
+    let (preface, settings_header, settings, update_header, update) =
+        capture.await.expect("capture the preface");
+    assert_eq!(preface, H2_PREFACE);
+    assert_eq!(settings_header[3], SETTINGS_FRAME);
+    let entries: Vec<(u16, u32)> = settings
+        .chunks(SETTING_BYTES)
+        .map(|entry| {
+            (
+                number(entry, 0),
+                u32::from_be_bytes([entry[2], entry[3], entry[4], entry[5]]),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        vec![
+            (ENABLE_PUSH, 0),
+            (INITIAL_WINDOW_SIZE, DOTNET_STREAM_WINDOW)
+        ]
+    );
+    assert_eq!(update_header[3], WINDOW_UPDATE_FRAME);
+    assert_eq!(
+        u32::from_be_bytes([update[0], update[1], update[2], update[3]]),
+        DOTNET_WINDOW_INCREMENT
+    );
+}
+
+#[test]
+fn each_service_uses_the_persona_of_its_usual_client() {
+    let torbox = Credentialed::torbox(Secret::from(SECRET.to_owned())).expect("make the client");
+    assert_eq!(
+        torbox.persona(&format!("{}/torrents/mylist", torbox::API_URL)),
+        Some(Persona::Browser)
+    );
+    assert_eq!(
+        torbox.persona(&format!("{}/torznab/api", torbox::SEARCH_URL)),
+        Some(Persona::IndexerManager)
+    );
+    let tmdb = Credentialed::tmdb(Secret::from(SECRET.to_owned())).expect("make the client");
+    assert_eq!(
+        tmdb.persona(&format!("{}movie/1", crabby_config::tmdb::API_URL)),
+        Some(Persona::MetadataLibrary)
+    );
+    let indexer = indexer_client("https://indexer.example.org/api");
+    assert_eq!(
+        indexer.persona("https://indexer.example.org/api?t=search"),
+        Some(Persona::IndexerManager)
+    );
+    let oidc = Credentialed::oidc(Secret::from(SECRET.to_owned())).expect("make the client");
+    assert_eq!(
+        oidc.persona(crabby_config::oidc::ISSUER),
+        Some(Persona::MediaServer)
+    );
+}
