@@ -335,6 +335,9 @@ impl<S: Source> Meta<S> {
         now: i64,
     ) -> Result<Option<Arc<SeriesResponse>>, Error> {
         let shared = ItemKey::Show(show);
+        if self.series_errors.get(&show, now).is_some() && self.series.get(&show, now).is_none() {
+            return Err(Error::RecentlyFailed);
+        }
         let claim = Running::claim(&self.series_running, shared);
         if claim.is_none() {
             self.series_running.released(shared).await;

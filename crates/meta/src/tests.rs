@@ -1416,3 +1416,22 @@ async fn the_episodes_of_a_show_whose_lookup_fails_send_no_more_lookups() {
     }
     assert_eq!(source.count("skipme shows"), 1);
 }
+
+#[tokio::test]
+async fn later_episodes_of_a_show_whose_lookup_failed_send_no_more_lookups() {
+    let source = Mock::new(|path, _| (path == "skipme/shows").then(|| json!("not a list")));
+    let meta = Meta::new(Arc::clone(&source));
+    for number in 1..=4 {
+        let episode = ItemKey::Episode {
+            show: 7,
+            season: 1,
+            episode: number,
+        };
+        assert!(
+            meta.skips(episode, local(), Language::En, NOW)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(source.count("skipme shows"), 1);
+}
