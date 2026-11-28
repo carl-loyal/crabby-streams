@@ -462,7 +462,8 @@ async fn a_locked_database_is_not_healthy_until_a_write_works_again() {
             row.get(0)
         })
         .expect("the probe row");
-    assert_eq!(writes, 1);
+    let one_probe = 1;
+    assert_eq!(writes, one_probe);
 }
 
 #[tokio::test]
