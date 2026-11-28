@@ -3,6 +3,7 @@ mod error;
 mod ffi;
 mod hls;
 mod info;
+mod marks;
 mod overlay;
 mod probe;
 mod profile;
@@ -31,6 +32,7 @@ pub use hls::{Variant, boundaries, copy_boundaries, master_playlist, media_playl
 pub use info::{
     Attachment, Audio, Chapter, Dovi, Kind, MediaInfo, Range, StreamInfo, Subtitle, Video,
 };
+pub use marks::{MediaSegment, SegmentType, chapter_segments};
 pub use overlay::Burn;
 pub use probe::{Demuxer, init, open};
 pub use profile::{
