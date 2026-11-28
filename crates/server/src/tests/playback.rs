@@ -1,5 +1,5 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode, header};
@@ -12,11 +12,12 @@ use serde_json::{Value, json};
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKIP_INTRO};
 use super::{Harness, body_json, signed, text, web_header};
 use crate::items::{TICKS_PER_SECOND, id};
-use crate::play::{Opening, Refusal, Releases};
+use crate::play::{Lease, Opening, Refusal, Releases};
 use crate::web;
 
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
 const CLIP_SECONDS: i64 = 6;
+const LEASE_AGE_SECONDS: i64 = 11 * 60;
 const CLIP_WIDTH: u32 = 64;
 const CLIP_SEGMENTS: usize = 6;
 const SUBTITLE_INDEX: usize = 2;
@@ -99,6 +100,7 @@ pub struct Clips {
     opens: AtomicUsize,
     flaky: AtomicBool,
     uncached: AtomicBool,
+    kept: Arc<AtomicUsize>,
 }
 
 impl Clips {
@@ -157,9 +159,16 @@ impl Releases for Clips {
         } else {
             CLIP.len()
         };
+        let kept = Arc::clone(&self.kept);
         Ok(Opening {
             media: Clip { available },
             expires: None,
+            lease: Some(Lease::new(
+                move |_| {
+                    kept.fetch_add(1, Ordering::SeqCst);
+                },
+                web::now() - LEASE_AGE_SECONDS,
+            )),
         })
     }
 }
@@ -912,6 +921,23 @@ async fn playback_reports_update_the_watch_state_and_end_the_session() {
         client.report("/Sessions/Playing/Progress", &hidden).await,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transcode_session_keeps_its_download() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, _) = client.session(movie, &transcode_profile()).await;
+    let ping = client
+        .fetch(
+            "POST",
+            &format!("/Sessions/Playing/Ping?playSessionId={session}"),
+            None,
+        )
+        .await;
+    assert_eq!(ping.status(), StatusCode::NO_CONTENT);
+    let kept = &client.harness.releases.kept;
+    assert!(kept.load(Ordering::SeqCst) >= 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

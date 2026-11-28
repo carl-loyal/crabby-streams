@@ -28,6 +28,7 @@ const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
 const MAX_SESSIONS: usize = 64;
 const MAX_OPENED: usize = 16;
+const LEASE_INTERVAL_SECONDS: i64 = 10 * 60;
 const DEFAULT_EPISODE_MINUTES: u32 = 45;
 const YEAR_DIGITS: usize = 4;
 const SEARCH_LANGUAGE: Language = Language::En;
@@ -86,6 +87,33 @@ pub trait Releases: Send + Sync + 'static {
 pub struct Opening<M> {
     pub media: M,
     pub expires: Option<i64>,
+    pub lease: Option<Lease>,
+}
+
+pub struct Lease {
+    keep: Box<dyn Fn(i64) + Send + Sync>,
+    kept: AtomicI64,
+}
+
+impl Lease {
+    pub fn new(keep: impl Fn(i64) + Send + Sync + 'static, now: i64) -> Self {
+        Self {
+            keep: Box::new(keep),
+            kept: AtomicI64::new(now),
+        }
+    }
+
+    fn renew(&self, now: i64) {
+        let last = self.kept.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= LEASE_INTERVAL_SECONDS
+            && self
+                .kept
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            (self.keep)(now);
+        }
+    }
 }
 
 pub struct Refusal {
@@ -209,15 +237,36 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
                 dead: dead_source(&error),
                 reason: error.to_string(),
             })? {
-            Resolved::Link(link) => Ok(Opening {
-                media: Media::Cdn(Cdn::new(self.client.clone(), link.url, link.size)),
-                expires: Some(link.expires),
-            }),
+            Resolved::Link(link) => {
+                let resolver = Arc::clone(&self.resolver);
+                let kept = link.clone();
+                let lease = Lease::new(
+                    move |now| {
+                        let Ok(runtime) = Handle::try_current() else {
+                            return;
+                        };
+                        let resolver = Arc::clone(&resolver);
+                        let link = kept.clone();
+                        drop(runtime.spawn(async move {
+                            if let Err(error) = resolver.keep(&link, now).await {
+                                eprintln!("{}: a download cannot be kept: {error}", crate::NAME);
+                            }
+                        }));
+                    },
+                    now,
+                );
+                Ok(Opening {
+                    media: Media::Cdn(Cdn::new(self.client.clone(), link.url, link.size)),
+                    expires: Some(link.expires),
+                    lease: Some(lease),
+                })
+            }
             Resolved::Direct(direct) => {
                 let (pool, media) = direct.into_parts();
                 Ok(Opening {
                     media: Media::Nntp(Nntp::new(pool, media)),
                     expires: None,
+                    lease: None,
                 })
             }
         }
@@ -253,6 +302,7 @@ pub struct Opened<M> {
     candidates: Vec<Found>,
     failed: AtomicBool,
     link_expires: Option<i64>,
+    lease: Option<Lease>,
     used: AtomicI64,
     scripts: Flights<usize, Arc<Script>, String>,
     pictures: Flights<usize, Bytes, String>,
@@ -272,6 +322,9 @@ impl<M> Opened<M> {
 
     pub fn touch(&self, now: i64) {
         self.used.fetch_max(now, Ordering::Relaxed);
+        if let Some(lease) = &self.lease {
+            lease.renew(now);
+        }
     }
 
     pub fn failed(&self) -> bool {
@@ -899,8 +952,8 @@ async fn open_release<R: Releases>(
         let Some(release) = ranked.pop_front() else {
             break;
         };
-        let (upstream, link_expires) = match releases.open(&release, wanted, now).await {
-            Ok(opening) => (Arc::new(opening.media), opening.expires),
+        let (upstream, link_expires, lease) = match releases.open(&release, wanted, now).await {
+            Ok(opening) => (Arc::new(opening.media), opening.expires, opening.lease),
             Err(refusal) => {
                 eprintln!(
                     "{}: a release cannot be opened: {}",
@@ -934,6 +987,7 @@ async fn open_release<R: Releases>(
                     candidates: ranked.into(),
                     failed: AtomicBool::new(false),
                     link_expires,
+                    lease,
                     used: AtomicI64::new(crate::web::now()),
                     scripts: Flights::new(MAX_SCRIPTS),
                     pictures: Flights::new(MAX_PICTURES),
