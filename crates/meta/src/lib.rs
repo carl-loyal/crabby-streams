@@ -125,29 +125,60 @@ pub struct Meta<S> {
     skips: skips::Skips,
     series: Cache<u32, Option<Arc<SeriesResponse>>>,
     skip_errors: Cache<ItemKey, ()>,
-    skips_running: Mutex<HashSet<ItemKey>>,
+    skips_running: Claims,
+}
+
+#[derive(Default)]
+struct Claims {
+    keys: Mutex<HashSet<ItemKey>>,
+    done: tokio::sync::Notify,
+}
+
+impl Claims {
+    fn held(&self, key: ItemKey) -> bool {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&key)
+    }
+
+    async fn released(&self, key: ItemKey) {
+        loop {
+            let done = self.done.notified();
+            tokio::pin!(done);
+            done.as_mut().enable();
+            if !self.held(key) {
+                return;
+            }
+            done.await;
+        }
+    }
 }
 
 struct Running<'a> {
-    keys: &'a Mutex<HashSet<ItemKey>>,
+    claims: &'a Claims,
     key: ItemKey,
 }
 
 impl<'a> Running<'a> {
-    fn claim(keys: &'a Mutex<HashSet<ItemKey>>, key: ItemKey) -> Option<Self> {
-        keys.lock()
+    fn claim(claims: &'a Claims, key: ItemKey) -> Option<Self> {
+        claims
+            .keys
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key)
-            .then_some(Self { keys, key })
+            .then(|| Self { claims, key })
     }
 }
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        self.keys
+        self.claims
+            .keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.key);
+        self.claims.done.notify_waiters();
     }
 }
 
@@ -207,7 +238,7 @@ impl<S: Source> Meta<S> {
             skips: skips::Skips::default(),
             series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
             skip_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
-            skips_running: Mutex::new(HashSet::new()),
+            skips_running: Claims::default(),
         }
     }
 
@@ -222,14 +253,18 @@ impl<S: Source> Meta<S> {
             return Err(Error::RecentlyFailed);
         }
         let Some(_running) = Running::claim(&self.skips_running, key) else {
+            self.skips_running.released(key).await;
             return Err(Error::Pending);
         };
+        let started = std::time::Instant::now();
         let result = self.look_up_skips(key, duration, language, now).await;
         if result
             .as_ref()
             .is_err_and(|error| !matches!(error, Error::Limited(_)))
         {
-            self.skip_errors.insert(key, (), now);
+            let elapsed = i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX);
+            self.skip_errors
+                .insert(key, (), now.saturating_add(elapsed));
         }
         result
     }

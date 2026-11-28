@@ -1238,3 +1238,141 @@ async fn a_short_skipme_answer_is_an_error_and_null_lists_are_empty() {
         .expect("the marks");
     assert_eq!(marks, vec![mark(Skip::Credits, 55_000, LOCAL_MILLISECONDS)]);
 }
+
+const SLOW_SEND: std::time::Duration = std::time::Duration::from_millis(200);
+const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+fn movie_lookup(id: u32) -> crate::skips::MovieLookup {
+    crate::skips::MovieLookup {
+        tmdb_id: Some(id),
+        ..crate::skips::MovieLookup::default()
+    }
+}
+
+#[tokio::test]
+async fn a_batch_sends_each_lookup_once_and_a_bad_item_fails_only_itself() {
+    const FIRST: u32 = 1;
+    const BAD: u32 = 2;
+    let skips = Arc::new(crate::skips::Skips::default());
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let start = |id: u32| {
+        let skips = Arc::clone(&skips);
+        let sizes = Arc::clone(&sizes);
+        tokio::spawn(async move {
+            skips
+                .lookup(&skips.movies, movie_lookup(id), NOW, |body: Value| {
+                    let sizes = Arc::clone(&sizes);
+                    async move {
+                        let items = body.as_array().cloned().unwrap_or_default();
+                        sizes.lock().expect("the sizes").push(items.len());
+                        tokio::time::sleep(SLOW_SEND).await;
+                        Ok(Value::Array(
+                            items
+                                .iter()
+                                .map(|item| {
+                                    if item["tmdb_id"] == json!(BAD) {
+                                        json!({"credits": "bad"})
+                                    } else {
+                                        json!({"intro": null})
+                                    }
+                                })
+                                .collect(),
+                        ))
+                    }
+                })
+                .await
+                .map(|_| ())
+        })
+    };
+    let first = start(FIRST);
+    tokio::time::sleep(QUEUE_WAIT).await;
+    let same = start(FIRST);
+    let bad = start(BAD);
+    let again = start(FIRST);
+    assert_eq!(first.await.expect("the first"), Ok(()));
+    assert_eq!(same.await.expect("the same"), Ok(()));
+    assert_eq!(again.await.expect("again"), Ok(()));
+    assert_eq!(
+        bad.await.expect("the bad"),
+        Err(Error::Malformed("an answer item is not valid"))
+    );
+    assert_eq!(*sizes.lock().expect("the sizes"), vec![1, 2]);
+}
+
+#[tokio::test]
+async fn a_pause_from_the_other_lane_answers_the_waiters_with_the_limit() {
+    let skips = Arc::new(crate::skips::Skips::default());
+    let movie = |id: u32| {
+        let skips = Arc::clone(&skips);
+        tokio::spawn(async move {
+            skips
+                .lookup(&skips.movies, movie_lookup(id), NOW, |_: Value| async {
+                    tokio::time::sleep(SLOW_SEND).await;
+                    Ok(json!([{}]))
+                })
+                .await
+                .map(|_| ())
+        })
+    };
+    let first = movie(1);
+    tokio::time::sleep(QUEUE_WAIT).await;
+    let second = movie(2);
+    let third = movie(3);
+    tokio::time::sleep(QUEUE_WAIT).await;
+    let limit = Some(std::time::Duration::from_secs(5));
+    let show = skips
+        .lookup(
+            &skips.shows,
+            crate::skips::ShowLookup::default(),
+            NOW,
+            |_: Value| async move { Err(Error::Limited(limit)) },
+        )
+        .await;
+    assert_eq!(show.map(|_| ()), Err(Error::Limited(limit)));
+    assert_eq!(first.await.expect("the first"), Ok(()));
+    assert_eq!(second.await.expect("the second"), Err(Error::Limited(None)));
+    assert_eq!(third.await.expect("the third"), Err(Error::Limited(None)));
+}
+
+#[tokio::test]
+async fn a_zero_or_huge_retry_after_gives_a_short_or_bounded_pause() {
+    const ONE_SECOND: i64 = 1;
+    const SIX_HOURS: i64 = 6 * 60 * 60;
+    let pause = |wait: std::time::Duration| async move {
+        let skips = crate::skips::Skips::default();
+        let sent = skips
+            .lookup(&skips.movies, movie_lookup(1), NOW, |_: Value| async move {
+                Err(Error::Limited(Some(wait)))
+            })
+            .await;
+        assert_eq!(sent.map(|_| ()), Err(Error::Limited(Some(wait))));
+        skips
+    };
+    let zero = pause(std::time::Duration::ZERO).await;
+    assert!(zero.paused(NOW));
+    assert!(!zero.paused(NOW + ONE_SECOND));
+    let huge = pause(std::time::Duration::MAX).await;
+    assert!(huge.paused(NOW + SIX_HOURS - 1));
+    assert!(!huge.paused(NOW + SIX_HOURS));
+}
+
+#[tokio::test]
+async fn a_second_lookup_of_an_item_waits_until_the_first_ends() {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let claims = Claims::default();
+    let key = ItemKey::Movie(5);
+    let running = Running::claim(&claims, key).expect("the first claim");
+    assert!(Running::claim(&claims, key).is_none());
+    assert!(Running::claim(&claims, ItemKey::Movie(6)).is_some());
+    let early = tokio::time::timeout(QUEUE_WAIT, claims.released(key)).await;
+    assert!(early.is_err());
+    let ((), waited) = tokio::join!(
+        async {
+            tokio::time::sleep(QUEUE_WAIT).await;
+            drop(running);
+        },
+        tokio::time::timeout(WAIT, claims.released(key))
+    );
+    assert!(waited.is_ok());
+    assert!(Running::claim(&claims, key).is_some());
+}

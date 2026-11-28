@@ -28,7 +28,7 @@ pub struct MediaSegment {
     pub end: Duration,
 }
 
-const NAMES: [(&str, SegmentType); 28] = [
+const NAMES: [(&str, SegmentType); 29] = [
     ("intro", SegmentType::Intro),
     ("introduction", SegmentType::Intro),
     ("opening", SegmentType::Intro),
@@ -42,6 +42,7 @@ const NAMES: [(&str, SegmentType); 28] = [
     ("previously", SegmentType::Recap),
     ("previously on", SegmentType::Recap),
     ("r\u{fc}ckblick", SegmentType::Recap),
+    ("ruckblick", SegmentType::Recap),
     ("outro", SegmentType::Outro),
     ("ending", SegmentType::Outro),
     ("ending credits", SegmentType::Outro),
@@ -62,7 +63,21 @@ const NAMES: [(&str, SegmentType); 28] = [
 const SEPARATORS: [char; 6] = ['-', ':', '|', '(', '[', '/'];
 const BRACKETS: [(char, char); 2] = [('[', ']'), ('(', ')')];
 const RECAP_PREFIX: &str = "previously on ";
-const SCENE_WORDS: [&str; 5] = ["scene", "post", "mid", "stinger", "bonus"];
+const SCENE_WORDS: [&str; 10] = [
+    "scene",
+    "post",
+    "mid",
+    "stinger",
+    "bonus",
+    "after",
+    "teaser",
+    "epilogue",
+    "postscript",
+    "extra",
+];
+const OPUS_PREFIX: &str = "op.";
+const MAX_NUMBER_DIGITS: usize = 2;
+const COMBINING_MARKS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{36f}';
 const MAX_SHARE_PERCENT: u128 = 50;
 const HALF_PERCENT: u128 = 50;
 const PERCENT: u128 = 100;
@@ -70,19 +85,28 @@ const PERCENT: u128 = 100;
 fn words(title: &str) -> String {
     let mut normal = String::with_capacity(title.len());
     for part in title
-        .split(|character: char| !character.is_alphanumeric())
+        .split(|character: char| {
+            !character.is_alphanumeric() && !COMBINING_MARKS.contains(&character)
+        })
         .filter(|part| !part.is_empty())
     {
         if !normal.is_empty() {
             normal.push(' ');
         }
-        normal.push_str(&part.to_lowercase());
+        normal.extend(
+            part.chars()
+                .filter(|character| !COMBINING_MARKS.contains(character))
+                .flat_map(char::to_lowercase),
+        );
     }
     normal
 }
 
 fn unnumbered(normal: &str) -> &str {
     let trimmed = normal.trim_end_matches(|character: char| character.is_ascii_digit());
+    if normal.len() - trimmed.len() > MAX_NUMBER_DIGITS {
+        return normal;
+    }
     trimmed.trim_end()
 }
 
@@ -94,27 +118,31 @@ fn named(normal: &str) -> Option<SegmentType> {
         .map(|(_, kind)| *kind)
 }
 
-fn bracketed(title: &str) -> Option<SegmentType> {
+fn bracketed(title: &str) -> Option<(&str, &str)> {
     let trimmed = title.trim_start();
-    BRACKETS.iter().find_map(|(open, close)| {
-        let (head, _) = trimmed.strip_prefix(*open)?.split_once(*close)?;
-        named(&words(head))
-    })
+    BRACKETS
+        .iter()
+        .find_map(|(open, close)| trimmed.strip_prefix(*open)?.split_once(*close))
 }
 
 fn kind(title: &str) -> Option<SegmentType> {
+    if title.trim_start().to_lowercase().starts_with(OPUS_PREFIX) {
+        return None;
+    }
     let normal = words(title);
     if normal.starts_with(RECAP_PREFIX) {
         return Some(SegmentType::Recap);
     }
-    named(&normal).or_else(|| bracketed(title)).or_else(|| {
-        let (head, rest) = title.split_once(SEPARATORS)?;
-        let rest = words(rest);
-        let scene = rest.split(' ').any(|word| SCENE_WORDS.contains(&word));
-        (!rest.is_empty() && !scene)
-            .then(|| named(&words(head)))
-            .flatten()
-    })
+    if let Some(kind) = named(&normal) {
+        return Some(kind);
+    }
+    let (head, rest) = bracketed(title).or_else(|| title.split_once(SEPARATORS))?;
+    let rest = words(rest);
+    let scene = rest.split(' ').any(|word| SCENE_WORDS.contains(&word));
+    if rest.is_empty() || scene {
+        return None;
+    }
+    named(&words(head))
 }
 
 fn share(part: Duration, whole: Duration, percent: u128) -> bool {
@@ -233,6 +261,14 @@ mod tests {
             assert_eq!(kind(title), None, "{title}");
         }
         assert_eq!(kind("Credits (Post-credits scene)"), None);
+        assert_eq!(kind("(Credits) Post-credits scene"), None);
+        assert_eq!(kind("Credits - After Credits"), None);
+        assert_eq!(kind("Credits (Teaser)"), None);
+        assert_eq!(kind("Op. 1"), None);
+        assert_eq!(kind("Ending 1999"), None);
+        assert_eq!(kind("Ending 2"), Some(SegmentType::Outro));
+        assert_eq!(kind("Ru\u{308}ckblick"), Some(SegmentType::Recap));
+        assert_eq!(kind("R\u{fc}ckblick"), Some(SegmentType::Recap));
         assert_eq!(kind("[OP] Some Song"), Some(SegmentType::Intro));
         assert_eq!(kind("Previously on Lost"), Some(SegmentType::Recap));
         assert_eq!(kind("OP1"), Some(SegmentType::Intro));

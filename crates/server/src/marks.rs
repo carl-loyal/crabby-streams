@@ -19,7 +19,7 @@ const TYPES_KEY: &str = "includesegmenttypes";
 const SEGMENT_MARK: u128 = 0x5e9 << 116;
 const MILLISECONDS_PER_SECOND: i64 = 1000;
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / MILLISECONDS_PER_SECOND;
-const RULE_VERSION: u64 = 2;
+pub(crate) const RULE_VERSION: u64 = 2;
 const HEX: u32 = 16;
 const LOOKUP_WAIT: Duration = Duration::from_secs(3);
 const RECHECK_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -170,7 +170,10 @@ async fn looked_up<B: Backend>(
                 }
                 Some(segments)
             }
-            Err(Error::Pending | Error::RecentlyFailed) => None,
+            Err(Error::Pending) => stored(&app, &items::id(key))
+                .filter(|stored| close(stored.duration, Some(duration)))
+                .map(|stored| tidy(stored.segments, duration)),
+            Err(Error::RecentlyFailed) => None,
             Err(error) => {
                 eprintln!("{}: the SkipMe.db lookup failed: {error}", crate::NAME);
                 None

@@ -1524,7 +1524,7 @@ async fn media_segments_come_from_the_stored_results_of_a_file_of_the_same_lengt
     let client = &client;
     let stored = |duration: i64| {
         let value = json!({
-            "Rule": 2,
+            "Rule": crate::marks::RULE_VERSION,
             "Duration": duration / TICKS_PER_MILLISECOND,
             "Segments": [["Intro", 1000, 2000], ["Outro", 4000, 5000]],
         });
@@ -1590,7 +1590,7 @@ async fn a_failed_skipme_lookup_keeps_the_stored_segments() {
     let (_, source) = client.session(movie, &direct_profile()).await;
     let runtime = source["RunTimeTicks"].as_i64().expect("a runtime");
     let value = json!({
-        "Rule": 2,
+        "Rule": crate::marks::RULE_VERSION,
         "Duration": runtime / TICKS_PER_MILLISECOND,
         "Segments": [["Intro", 1000, 2000]],
         "Checked": 0,
