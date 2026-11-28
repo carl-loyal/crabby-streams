@@ -890,3 +890,33 @@ async fn added_downloads_become_idle_and_are_removed() {
     let reopened = open(&directory);
     assert_eq!(reopened.idle_downloads(NOW + 1000).expect("idle").len(), 1);
 }
+
+#[tokio::test]
+async fn display_preferences_are_kept_for_each_client() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let alice = user(&store, "alice").await;
+    store
+        .set_display_preferences(alice.id, "usersettings", "emby", r#"{"a":1}"#)
+        .await
+        .expect("stored");
+    store
+        .set_display_preferences(alice.id, "usersettings", "emby", r#"{"a":2}"#)
+        .await
+        .expect("replaced");
+    store.close();
+    let store = open(&directory);
+    assert_eq!(
+        store
+            .display_preferences(alice.id, "usersettings", "emby")
+            .expect("read")
+            .as_deref(),
+        Some(r#"{"a":2}"#)
+    );
+    assert_eq!(
+        store
+            .display_preferences(alice.id, "usersettings", "other")
+            .expect("read"),
+        None
+    );
+}

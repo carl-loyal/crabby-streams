@@ -152,15 +152,31 @@ fn quick_connect_dto(status: &Status) -> Value {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Device,
+    Token,
+}
+
+const DEVICE_PARAMETER: &str = "deviceid";
+
 pub fn authenticated<T: Transport>(
     auth: &Auth<T>,
     headers: &HeaderMap,
     uri: &Uri,
+    binding: Binding,
 ) -> Option<(User, Device)> {
     let (authorization, token) = web::token(headers, uri);
     let (user, device) = auth.device(&token?, now()).ok()??;
-    let claimed = &authorization.client.device_id;
-    (claimed.is_empty() || *claimed == device.device_id).then_some((user, device))
+    let claimed = Some(authorization.client.device_id)
+        .filter(|claimed| !claimed.is_empty())
+        .or_else(|| web::query(uri).remove(DEVICE_PARAMETER))
+        .filter(|claimed| !claimed.is_empty());
+    let bound = match claimed {
+        Some(claimed) => web::same_secret(&claimed, &device.device_id),
+        None => binding == Binding::Token,
+    };
+    bound.then_some((user, device))
 }
 
 pub async fn enabled() -> Json<bool> {
@@ -191,7 +207,7 @@ pub async fn authorize<T: Transport>(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let Some((user, _)) = authenticated(&auth, &headers, &uri) else {
+    let Some((user, _)) = authenticated(&auth, &headers, &uri, Binding::Device) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let code = web::query(&uri).remove("code").unwrap_or_default();

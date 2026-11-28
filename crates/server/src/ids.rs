@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crabby_store::User;
 
@@ -6,6 +7,9 @@ const ID_BYTES: usize = 16;
 const SERVER_DOMAIN: &str = "crabby-streams server";
 const USER_DOMAIN: &str = "crabby-streams user";
 const SESSION_DOMAIN: &str = "crabby-streams session";
+const MESSAGE_DOMAIN: &str = "crabby-streams message";
+
+static MESSAGES: AtomicU64 = AtomicU64::new(0);
 
 fn id(domain: &str, parts: &[&str]) -> String {
     let mut input = String::from(domain);
@@ -32,4 +36,9 @@ pub fn user(user: &User) -> String {
 
 pub fn session(user: &User, device_id: &str) -> String {
     id(SESSION_DOMAIN, &[server(), &user.subject, device_id])
+}
+
+pub fn message() -> String {
+    let number = MESSAGES.fetch_add(1, Ordering::Relaxed).to_string();
+    id(MESSAGE_DOMAIN, &[server(), &number])
 }

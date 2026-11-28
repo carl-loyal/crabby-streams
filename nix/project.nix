@@ -64,6 +64,30 @@ let
     CRABBY_TRASH_REVISION = trash.rev;
   };
 
+  jellyfinVersion = "12.4";
+
+  jellyfinOpenapi = withJobserver (
+    pkgs.fetchurl {
+      url = "https://api.jellyfin.org/openapi/stable/jellyfin-openapi-${jellyfinVersion}.json";
+      hash = "sha256-AqYGSRa34I8fHY1//B+xx2I98ON4cp/Nf9NTdmhoA24=";
+    }
+  );
+
+  jellyfinWeb =
+    assert lib.versions.majorMinor pkgs.jellyfin-web.version == jellyfinVersion;
+    pkgs.runCommand "crabby-streams-jellyfin-web" { nativeBuildInputs = [ jobserver ]; } ''
+      cp -r ${pkgs.jellyfin-web}/share/jellyfin-web $out
+      chmod -R u+w $out
+      find $out -type f \( -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.json' \
+        -o -name '*.svg' -o -name '*.txt' -o -name '*.wasm' -o -name '*.ttf' -o -name '*.ico' \) \
+        -exec gzip -9 -n {} +
+    '';
+
+  apiEnvironment = {
+    CRABBY_JELLYFIN_OPENAPI = jellyfinOpenapi;
+    CRABBY_JELLYFIN_WEB = jellyfinWeb;
+  };
+
   pname = "crabby-streams";
   version = "0.1.0";
 
@@ -92,25 +116,28 @@ let
       )
     );
 
-  crateArgs = trashEnvironment // {
-    inherit src pname version;
+  crateArgs =
+    trashEnvironment
+    // apiEnvironment
+    // {
+      inherit src pname version;
 
-    strictDeps = true;
+      strictDeps = true;
 
-    nativeBuildInputs = [
-      jobserver
-      pkgs.cmake
-      pkgs.git
-      pkgs.perl
-      pkgs.rustPlatform.bindgenHook
-    ];
+      nativeBuildInputs = [
+        jobserver
+        pkgs.cmake
+        pkgs.git
+        pkgs.perl
+        pkgs.rustPlatform.bindgenHook
+      ];
 
-    buildInputs = [ ffmpeg ];
+      buildInputs = [ ffmpeg ];
 
-    FFMPEG_DIR = ffmpegHeadersWithoutAmbiguousFormats;
+      FFMPEG_DIR = ffmpegHeadersWithoutAmbiguousFormats;
 
-    dontUseCmakeConfigure = true;
-  };
+      dontUseCmakeConfigure = true;
+    };
 
   cargoArtifacts = craneLib.buildDepsOnly crateArgs;
 
@@ -369,6 +396,7 @@ in
 
   devShell = craneLib.devShell (
     trashEnvironment
+    // apiEnvironment
     // {
       packages = crateArgs.nativeBuildInputs ++ [
         pkgs.cargo-deny

@@ -1,7 +1,12 @@
+mod app;
 mod ids;
 mod jellyfin;
 mod link;
+mod routes;
+mod socket;
+mod system;
 mod web;
+mod webui;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -10,7 +15,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::routing::{get, post};
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
 use crabby_config::{anime, credentials, library, oidc, usenet};
 use crabby_meta::{Live, Meta, Source};
@@ -21,6 +25,9 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
+
+use crate::app::{App, Backend};
+use crate::routes::Routes;
 
 const NAME: &str = env!("CARGO_PKG_NAME");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -97,34 +104,58 @@ fn database_path() -> Result<PathBuf, NoStateDirectory> {
     Ok(first.join(DATABASE_FILE))
 }
 
-fn router<T: Transport + 'static>(auth: Arc<Auth<T>>) -> Router {
-    Router::new()
-        .route("/health", get(health))
-        .route("/QuickConnect/Enabled", get(jellyfin::enabled))
-        .route(
-            "/QuickConnect/Initiate",
-            get(jellyfin::initiate::<T>).post(jellyfin::initiate::<T>),
+struct Production;
+
+impl Backend for Production {
+    type Transport = Egress;
+}
+
+fn router<B: Backend>(app: App<B>) -> Router {
+    type Transport<B> = <B as Backend>::Transport;
+    Routes::new()
+        .get("/health", health)
+        .get("/", webui::root)
+        .get("/web", webui::root)
+        .get("/web/", webui::index)
+        .get("/web/{*path}", webui::file)
+        .get("/socket", socket::socket::<B>)
+        .get("/System/Info/Public", system::info_public)
+        .get("/System/Info", system::info)
+        .get("/System/Ping", system::ping)
+        .post("/System/Ping", system::ping)
+        .get("/Branding/Configuration", system::branding)
+        .get("/Branding/Css", system::branding_css)
+        .get("/Branding/Css.css", system::branding_css)
+        .get("/Users/Me", system::me)
+        .get("/Users/{s2}", system::user)
+        .get("/DisplayPreferences/{s2}", system::display_preferences::<B>)
+        .post(
+            "/DisplayPreferences/{s2}",
+            system::set_display_preferences::<B>,
         )
-        .route("/QuickConnect/Connect", get(jellyfin::connect::<T>))
-        .route("/QuickConnect/Authorize", post(jellyfin::authorize::<T>))
-        .route(
+        .get("/QuickConnect/Enabled", jellyfin::enabled)
+        .get("/QuickConnect/Initiate", jellyfin::initiate::<Transport<B>>)
+        .post("/QuickConnect/Initiate", jellyfin::initiate::<Transport<B>>)
+        .get("/QuickConnect/Connect", jellyfin::connect::<Transport<B>>)
+        .post(
+            "/QuickConnect/Authorize",
+            jellyfin::authorize::<Transport<B>>,
+        )
+        .post(
             "/Users/AuthenticateWithQuickConnect",
-            post(jellyfin::authenticate_with_quick_connect::<T>),
+            jellyfin::authenticate_with_quick_connect::<Transport<B>>,
         )
-        .route(
-            "/Users/AuthenticateByName",
-            post(jellyfin::authenticate_by_name),
-        )
-        .route("/Users/Public", get(jellyfin::public_users))
-        .route("/Sessions/Logout", post(jellyfin::logout::<T>))
-        .route("/link", get(link::home::<T>))
-        .route("/link/style.css", get(link::style))
-        .route("/link/login", get(link::login::<T>))
-        .route("/link/callback", get(link::callback::<T>))
-        .route("/link/authorize", post(link::authorize::<T>))
-        .route("/link/revoke", post(link::revoke::<T>))
-        .route("/link/logout", post(link::logout::<T>))
-        .with_state(auth)
+        .post("/Users/AuthenticateByName", jellyfin::authenticate_by_name)
+        .get("/Users/Public", jellyfin::public_users)
+        .post("/Sessions/Logout", jellyfin::logout::<Transport<B>>)
+        .get("/link", link::home::<Transport<B>>)
+        .get("/link/style.css", link::style)
+        .get("/link/login", link::login::<Transport<B>>)
+        .get("/link/callback", link::callback::<Transport<B>>)
+        .post("/link/authorize", link::authorize::<Transport<B>>)
+        .post("/link/revoke", link::revoke::<Transport<B>>)
+        .post("/link/logout", link::logout::<Transport<B>>)
+        .finish(app)
 }
 
 async fn stopped(mut stop: watch::Receiver<bool>) {
@@ -297,17 +328,20 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (stop, stop_receiver) = watch::channel(false);
+    let app = App::<Production> {
+        auth: Arc::clone(&auth),
+        stop: stop_receiver.clone(),
+    };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));
     let maintainer = tokio::spawn(metadata_loop(Arc::clone(&meta), Arc::clone(&store)));
     let cleaner = tokio::spawn(cleanup_loop(Arc::clone(&resolver)));
-    let server =
-        axum::serve(listener, router(Arc::clone(&auth))).with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = tokio::signal::ctrl_c() => {}
-            }
-            let _ = stop.send(true);
-        });
+    let server = axum::serve(listener, router(app)).with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        let _ = stop.send(true);
+    });
     let served = tokio::select! {
         served = async { server.await } => served,
         () = async {

@@ -52,6 +52,12 @@ pub(crate) enum Durable {
         favourite: bool,
         now: i64,
     },
+    DisplayPreferences {
+        user: UserId,
+        key: String,
+        client: String,
+        data: String,
+    },
     MarkFailure {
         release: String,
         reason: String,
@@ -492,6 +498,19 @@ fn apply_durable(transaction: &Transaction<'_>, write: &Durable) -> Result<(), E
             transaction
                 .prepare_cached("DELETE FROM devices WHERE user_id = ?1")?
                 .execute(params![user.0])?;
+        }
+        Durable::DisplayPreferences {
+            user,
+            key,
+            client,
+            data,
+        } => {
+            transaction
+                .prepare_cached(
+                    "INSERT INTO display_preferences (user_id, key, client, data) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (user_id, key, client) DO UPDATE SET data = excluded.data",
+                )?
+                .execute(params![user.0, key, client, data])?;
         }
         Durable::Favourite {
             user,

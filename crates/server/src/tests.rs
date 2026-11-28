@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use crabby_auth::{Auth, Error, Reply, Transport};
+use crabby_auth::{Auth, Client, Error, Reply, Transport};
 use crabby_config::credentials::Secret;
 use crabby_store::{Store, User};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::{router, web};
+use crate::app::{App, Backend};
 
 const STORAGE_SECRET: &str = "0123456789abcdef0123456789abcdef-server-test";
 const BODY_LIMIT: usize = 1 << 20;
@@ -31,12 +33,19 @@ impl Transport for Offline {
     }
 }
 
+struct Test;
+
+impl Backend for Test {
+    type Transport = Offline;
+}
+
 struct Harness {
     directory: PathBuf,
     auth: Arc<Auth<Offline>>,
     user: User,
     session: String,
     csrf: String,
+    stop: watch::Sender<bool>,
 }
 
 impl Drop for Harness {
@@ -87,14 +96,37 @@ impl Harness {
             user,
             session,
             csrf,
+            stop: watch::channel(false).0,
         }
     }
 
     async fn send(&self, request: Request<Body>) -> Response {
-        router(Arc::clone(&self.auth))
-            .oneshot(request)
+        router(App::<Test> {
+            auth: Arc::clone(&self.auth),
+            stop: self.stop.subscribe(),
+        })
+        .oneshot(request)
+        .await
+        .expect("a response")
+    }
+
+    async fn token(&self, device_id: &str) -> String {
+        let client = Client {
+            app_name: "Jellyfin Web".to_owned(),
+            app_version: "12.4.0".to_owned(),
+            device_id: device_id.to_owned(),
+            device_name: "Firefox".to_owned(),
+        };
+        let status = self.auth.initiate(client, web::now()).expect("a code");
+        self.auth
+            .authorize(self.user.id, &status.code, web::now())
+            .expect("authorized");
+        let authenticated = self
+            .auth
+            .authenticate(&status.secret, web::now())
             .await
-            .expect("a response")
+            .expect("a token");
+        authenticated.token.expose().to_owned()
     }
 
     fn cookie(&self) -> String {
@@ -393,4 +425,465 @@ fn cookies_are_found_by_name() {
     );
     assert_eq!(web::cookie(&headers, "crabby_link_session"), Some("xyz"));
     assert_eq!(web::cookie(&headers, "c"), None);
+}
+
+fn web_header(token: &str, device_id: &str) -> String {
+    format!(
+        r#"MediaBrowser Client="Jellyfin Web", Device="Firefox", DeviceId="{device_id}", Version="12.4.0", Token="{token}""#
+    )
+}
+
+fn signed(method: &str, path: &str, header: &str, body: Body) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, header)
+        .body(body)
+        .expect("a request")
+}
+
+fn filled(template: &str) -> String {
+    let mut path = String::new();
+    let mut inside = false;
+    for letter in template.chars() {
+        match letter {
+            '{' => {
+                inside = true;
+                path.push('x');
+            }
+            '}' => inside = false,
+            _ if inside => {}
+            _ => path.push(letter),
+        }
+    }
+    path
+}
+
+#[test]
+fn paths_match_without_regard_to_case() {
+    let paths = [
+        "/System/Info/Public",
+        "/Users/Me",
+        "/Users/{s2}/Images/{s4}",
+        "/Videos/{s2}/stream.{s4}",
+        "/web/{*path}",
+    ];
+    let canonical = |path| crate::routes::canonical(&paths, path);
+    assert_eq!(
+        canonical("/system/info/PUBLIC").as_deref(),
+        Some("/System/Info/Public")
+    );
+    assert_eq!(canonical("/users/me").as_deref(), Some("/Users/Me"));
+    assert_eq!(
+        canonical("/users/AbC/images/primary").as_deref(),
+        Some("/Users/AbC/Images/primary")
+    );
+    assert_eq!(
+        canonical("/videos/Id/STREAM.MKV").as_deref(),
+        Some("/Videos/Id/stream.MKV")
+    );
+    assert_eq!(canonical("/web/Index.html"), None);
+    assert_eq!(canonical("/Users/Me"), None);
+    assert_eq!(canonical("/unknown/Path").as_deref(), None);
+}
+
+#[tokio::test]
+async fn the_server_answers_jellyfin_web_before_login() {
+    let harness = Harness::new().await;
+    let response = harness.send(get("/system/info/public")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let info = body_json(response).await;
+    assert_eq!(info["Version"], json!(crate::routes::API_VERSION));
+    assert_eq!(info["ProductName"], json!("Jellyfin Server"));
+    assert_eq!(info["StartupWizardCompleted"], json!(true));
+    assert_eq!(info["Id"], json!(crate::ids::server()));
+    let branding = body_json(harness.send(get("/Branding/Configuration")).await).await;
+    assert!(
+        branding["LoginDisclaimer"]
+            .as_str()
+            .is_some_and(|text| text.contains("/link"))
+    );
+    let ping = harness.send(get("/System/Ping")).await;
+    assert_eq!(body_json(ping).await, json!("Jellyfin Server"));
+    let private = harness.send(get("/System/Info")).await;
+    assert_eq!(private.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn other_endpoints_give_empty_answers_of_their_shape() {
+    let harness = Harness::new().await;
+    let plugins = harness.send(get("/Plugins")).await;
+    assert_eq!(plugins.status(), StatusCode::OK);
+    assert_eq!(body_json(plugins).await, json!([]));
+    let entries = body_json(harness.send(get("/System/ActivityLog/Entries")).await).await;
+    assert_eq!(entries["Items"], json!([]));
+    assert_eq!(entries["TotalRecordCount"], json!(0));
+    let task = body_json(harness.send(get("/scheduledtasks/abc")).await).await;
+    assert_eq!(task["State"], json!("Idle"));
+    assert_eq!(task["Triggers"], json!([]));
+    let themes = body_json(harness.send(get("/Items/abc/ThemeMedia")).await).await;
+    assert_eq!(themes["ThemeVideosResult"]["Items"], json!([]));
+    assert_eq!(
+        themes["SoundtrackSongsResult"]["TotalRecordCount"],
+        json!(0)
+    );
+    let capabilities = harness
+        .send(
+            Request::post("/Sessions/Capabilities/Full")
+                .body(Body::from("{}"))
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(capabilities.status(), StatusCode::NO_CONTENT);
+    let splash = harness.send(get("/Branding/Splashscreen")).await;
+    assert_eq!(splash.status(), StatusCode::NOT_FOUND);
+    let unknown = harness.send(get("/NoSuchEndpoint")).await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn no_endpoint_of_the_specification_fails() {
+    let harness = Harness::new().await;
+    let token = harness.token("web-1").await;
+    for (template, method, _) in crate::routes::ENDPOINTS {
+        let path = filled(template);
+        for header in [String::new(), web_header(&token, "web-1")] {
+            let request = Request::builder()
+                .method(*method)
+                .uri(&path)
+                .header(header::AUTHORIZATION, &header)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .expect("a request");
+            let response = harness.send(request).await;
+            assert!(
+                !response.status().is_server_error(),
+                "{method} {path} gave {}",
+                response.status()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_signed_in_device_reads_its_user_and_system() {
+    let harness = Harness::new().await;
+    let token = harness.token("web-1").await;
+    let header = web_header(&token, "web-1");
+    let me = harness
+        .send(signed("GET", "/Users/Me", &header, Body::empty()))
+        .await;
+    assert_eq!(me.status(), StatusCode::OK);
+    let me = body_json(me).await;
+    assert_eq!(me["Name"], json!("Alice <i>"));
+    let id = me["Id"].as_str().expect("an id").to_owned();
+    let dashed = format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    )
+    .to_ascii_uppercase();
+    let user = harness
+        .send(signed(
+            "GET",
+            &format!("/users/{dashed}"),
+            &header,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(body_json(user).await["Id"], json!(id));
+    let other = harness
+        .send(signed("GET", "/Users/0123", &header, Body::empty()))
+        .await;
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    let info = harness
+        .send(signed("GET", "/System/Info", &header, Body::empty()))
+        .await;
+    assert_eq!(body_json(info).await["StartupWizardCompleted"], json!(true));
+    let wrong_device = harness
+        .send(signed(
+            "GET",
+            "/Users/Me",
+            &web_header(&token, "web-2"),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(wrong_device.status(), StatusCode::UNAUTHORIZED);
+    let without_device = harness
+        .send(
+            Request::get(format!("/Users/Me?api_key={token}"))
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(without_device.status(), StatusCode::UNAUTHORIZED);
+    let with_query_device = harness
+        .send(
+            Request::get(format!("/Users/Me?api_key={token}&DeviceId=web-1"))
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(with_query_device.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn display_preferences_are_stored_for_the_user() {
+    let harness = Harness::new().await;
+    let token = harness.token("web-1").await;
+    let header = web_header(&token, "web-1");
+    let path = "/DisplayPreferences/usersettings?userId=x&client=emby";
+    let initial = body_json(
+        harness
+            .send(signed("GET", path, &header, Body::empty()))
+            .await,
+    )
+    .await;
+    assert_eq!(initial["Id"], json!("usersettings"));
+    assert_eq!(initial["Client"], json!("emby"));
+    assert_eq!(initial["CustomPrefs"], json!({}));
+    let mut changed = initial.clone();
+    changed["CustomPrefs"] = json!({ "homesection0": "resume" });
+    changed["Id"] = json!("other");
+    let stored = harness
+        .send(signed(
+            "POST",
+            path,
+            &header,
+            Body::from(changed.to_string()),
+        ))
+        .await;
+    assert_eq!(stored.status(), StatusCode::NO_CONTENT);
+    let read = body_json(
+        harness
+            .send(signed("GET", path, &header, Body::empty()))
+            .await,
+    )
+    .await;
+    assert_eq!(read["CustomPrefs"]["homesection0"], json!("resume"));
+    assert_eq!(read["Id"], json!("usersettings"));
+    let other_client = body_json(
+        harness
+            .send(signed(
+                "GET",
+                "/DisplayPreferences/usersettings?client=other",
+                &header,
+                Body::empty(),
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(other_client["CustomPrefs"], json!({}));
+    let refused = harness
+        .send(signed("POST", path, &header, Body::from("[]")))
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn jellyfin_web_is_served_with_and_without_compression() {
+    let harness = Harness::new().await;
+    let root = harness.send(get("/")).await;
+    assert!(root.status().is_redirection());
+    assert_eq!(root.headers()[header::LOCATION], "/web/");
+    let compressed = harness
+        .send(
+            Request::get("/web/")
+                .header(header::ACCEPT_ENCODING, "br, gzip;q=0.8")
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(compressed.status(), StatusCode::OK);
+    assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+    let tag = compressed.headers()[header::ETAG].clone();
+    let plain = harness
+        .send(
+            Request::get("/web/index.html")
+                .header(header::ACCEPT_ENCODING, "gzip;q=0")
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+    assert!(
+        plain.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .is_ok_and(|kind| kind.starts_with("text/html"))
+    );
+    let page = text(plain).await;
+    assert!(
+        page.to_ascii_lowercase().starts_with("<!doctype html"),
+        "{page}"
+    );
+    let cached = harness
+        .send(
+            Request::get("/web/index.html")
+                .header(header::IF_NONE_MATCH, tag)
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    let config = harness.send(get("/web/config.json")).await;
+    assert!(body_json(config).await["themes"].is_array());
+    let missing = harness.send(get("/web/no-such-file.js")).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn the_websocket_key_follows_the_standard() {
+    assert_eq!(
+        crate::socket::accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+}
+
+const MASK: [u8; 4] = [1, 2, 3, 4];
+const TEXT_FRAME: u8 = 0x1;
+const CLOSE_FRAME: u8 = 0x8;
+const PING_FRAME: u8 = 0x9;
+const PONG_FRAME: u8 = 0xa;
+const FINAL_BIT: u8 = 0x80;
+const MASK_BIT: u8 = 0x80;
+const GOING_AWAY: u16 = 1001;
+const PROTOCOL_ERROR: u16 = 1002;
+const PIPE_BYTES: usize = 4096;
+
+fn client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(payload.len()).expect("a short payload");
+    let mut frame = vec![FINAL_BIT | opcode, MASK_BIT | length];
+    frame.extend_from_slice(&MASK);
+    frame.extend(
+        payload
+            .iter()
+            .enumerate()
+            .map(|(index, byte)| byte ^ MASK[index % MASK.len()]),
+    );
+    frame
+}
+
+async fn server_frame(stream: &mut tokio::io::DuplexStream) -> (u8, Vec<u8>) {
+    use tokio::io::AsyncReadExt;
+    let mut head = [0u8; 2];
+    stream.read_exact(&mut head).await.expect("a frame head");
+    assert_eq!(head[1] & MASK_BIT, 0, "server frames have no mask");
+    let length = usize::from(head[1] & !MASK_BIT);
+    let mut payload = vec![0u8; length];
+    stream.read_exact(&mut payload).await.expect("a payload");
+    (head[0] & !FINAL_BIT, payload)
+}
+
+#[tokio::test]
+async fn the_websocket_keeps_the_connection_alive() {
+    use tokio::io::AsyncWriteExt;
+    let (mut client, server) = tokio::io::duplex(PIPE_BYTES);
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(crate::socket::serve(server, stopped));
+    let (opcode, payload) = server_frame(&mut client).await;
+    assert_eq!(opcode, TEXT_FRAME);
+    let first: Value = serde_json::from_slice(&payload).expect("JSON");
+    assert_eq!(first["MessageType"], json!("ForceKeepAlive"));
+    assert_eq!(first["Data"], json!(60));
+    client
+        .write_all(&client_frame(TEXT_FRAME, br#"{"MessageType":"KeepAlive"}"#))
+        .await
+        .expect("a write");
+    let (opcode, payload) = server_frame(&mut client).await;
+    assert_eq!(opcode, TEXT_FRAME);
+    let reply: Value = serde_json::from_slice(&payload).expect("JSON");
+    assert_eq!(reply["MessageType"], json!("KeepAlive"));
+    client
+        .write_all(&client_frame(PING_FRAME, b"ping"))
+        .await
+        .expect("a write");
+    assert_eq!(
+        server_frame(&mut client).await,
+        (PONG_FRAME, b"ping".to_vec())
+    );
+    stop.send(true).expect("a receiver");
+    let (opcode, payload) = server_frame(&mut client).await;
+    assert_eq!(opcode, CLOSE_FRAME);
+    assert_eq!(payload, GOING_AWAY.to_be_bytes());
+    task.await.expect("the task").expect("a clean end");
+}
+
+#[tokio::test]
+async fn the_websocket_refuses_frames_without_a_mask() {
+    use tokio::io::AsyncWriteExt;
+    let (mut client, server) = tokio::io::duplex(PIPE_BYTES);
+    let (_stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(crate::socket::serve(server, stopped));
+    server_frame(&mut client).await;
+    client
+        .write_all(&[FINAL_BIT | TEXT_FRAME, 2, b'h', b'i'])
+        .await
+        .expect("a write");
+    let (opcode, payload) = server_frame(&mut client).await;
+    assert_eq!(opcode, CLOSE_FRAME);
+    assert_eq!(payload, PROTOCOL_ERROR.to_be_bytes());
+    task.await.expect("the task").expect("a clean end");
+}
+
+#[tokio::test]
+async fn the_websocket_upgrade_needs_a_token_and_headers() {
+    let harness = Harness::new().await;
+    let token = harness.token("web-1").await;
+    let anonymous = harness.send(get("/socket")).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let plain = harness
+        .send(get(&format!("/socket?api_key={token}&deviceId=web-1")))
+        .await;
+    assert_eq!(plain.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_websocket_upgrades_over_a_real_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let harness = Harness::new().await;
+    let token = harness.token("web-1").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let address = listener.local_addr().expect("an address");
+    let app = router(App::<Test> {
+        auth: Arc::clone(&harness.auth),
+        stop: harness.stop.subscribe(),
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("a connection");
+    let request = format!(
+        "GET /socket?api_key={token}&deviceId=web-1 HTTP/1.1\r\nHost: {address}\r\n\
+         Upgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("a request");
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        stream.read_exact(&mut byte).await.expect("a response");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).expect("text").to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 101"), "{head}");
+    assert!(
+        head.contains("sec-websocket-accept: s3pplmbitxaq9kygzzhzrbk+xoo="),
+        "{head}"
+    );
+    let mut frame = [0u8; 2];
+    stream.read_exact(&mut frame).await.expect("a frame");
+    assert_eq!(frame[0], FINAL_BIT | TEXT_FRAME);
+    let mut payload = vec![0u8; usize::from(frame[1])];
+    stream.read_exact(&mut payload).await.expect("a payload");
+    let first: Value = serde_json::from_slice(&payload).expect("JSON");
+    assert_eq!(first["MessageType"], json!("ForceKeepAlive"));
+    server.abort();
 }

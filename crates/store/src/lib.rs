@@ -546,6 +546,37 @@ impl Store {
         .await
     }
 
+    pub async fn set_display_preferences(
+        &self,
+        user: UserId,
+        key: &str,
+        client: &str,
+        data: &str,
+    ) -> Result<(), Error> {
+        self.durable(Durable::DisplayPreferences {
+            user,
+            key: key.to_owned(),
+            client: client.to_owned(),
+            data: data.to_owned(),
+        })
+        .await
+    }
+
+    pub fn display_preferences(
+        &self,
+        user: UserId,
+        key: &str,
+        client: &str,
+    ) -> Result<Option<String>, Error> {
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT data FROM display_preferences WHERE user_id = ?1 AND key = ?2 AND client = ?3",
+            )?
+            .query_row(params![user.0, key, client], |row| row.get(0))
+            .optional()?)
+    }
+
     pub fn favourites(&self, user: UserId) -> Result<Vec<String>, Error> {
         let reader = self.reader();
         let mut statement = reader.prepare_cached(

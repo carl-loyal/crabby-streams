@@ -73,6 +73,15 @@ pub(crate) const MIGRATIONS: &[&str] = &[
 
     CREATE INDEX added_downloads_used ON added_downloads (used_at);
 ",
+    "
+    CREATE TABLE display_preferences (
+        user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        client TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (user_id, key, client)
+    ) STRICT, WITHOUT ROWID;
+",
 ];
 
 pub(crate) fn version(connection: &Connection) -> Result<usize, Error> {
