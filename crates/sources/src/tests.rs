@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crabby_config::credentials::Secret;
 use crabby_config::torbox;
-use crabby_egress::Bytes;
+use crabby_egress::{Bytes, Method};
 use crabby_store::{DownloadKind, Store};
 use crabby_usenet::{Connect, Pool};
 use serde_json::{Value, json};
@@ -1808,4 +1808,26 @@ fn movies_must_match_the_title_and_the_year() {
         &profile,
     );
     assert_eq!(titles(&ranked), ["The.Alien.1979.1080p.BluRay.x264-GRP"]);
+}
+
+#[tokio::test]
+async fn an_addon_gets_one_plain_public_request() {
+    let mock = Mock::new(|_| reply(200, addon_answer()));
+    let list = vec![Source::Addon {
+        url: "https://addon.example.org",
+        origin: "addon",
+    }];
+    let report = search(&mock, list, &episode_query(), NOW).await;
+    assert_eq!(report.found.len(), 1);
+    let calls = mock.calls();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!(call.route, Route::Public);
+    assert_eq!(call.method, Method::GET);
+    assert_eq!(
+        call.url,
+        "https://addon.example.org/stream/series/tt0944947:1:2.json"
+    );
+    assert!(call.query.is_empty());
+    assert!(call.body.is_none());
 }
