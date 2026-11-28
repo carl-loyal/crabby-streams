@@ -119,6 +119,7 @@ impl Upstream for Clip {
 #[derive(Default)]
 pub struct Clips {
     searched: Mutex<Vec<(Query, Title)>>,
+    searches_started: AtomicUsize,
     opens: AtomicUsize,
     flaky: AtomicBool,
     uncached: AtomicBool,
@@ -168,6 +169,7 @@ impl Releases for Clips {
 
     async fn find(&self, query: Query, title: Title, _: Taste, _: i64) -> Vec<Found> {
         let empty = query.title == EMPTY_MOVIE;
+        self.searches_started.fetch_add(1, Ordering::SeqCst);
         if self.slow.load(Ordering::SeqCst) {
             tokio::time::sleep(SLOW_SEARCH).await;
         }
@@ -1079,6 +1081,7 @@ async fn a_playback_that_joins_a_failed_preload_opens_the_release_itself() {
         .fetch("GET", &format!("/Items/{}", id(movie)), None)
         .await;
     assert_eq!(details.status(), StatusCode::OK);
+    assert!(eventually(|| releases.searches_started.load(Ordering::SeqCst) == 1).await);
     let (_, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
     assert_eq!(releases.searched().len(), 2);
