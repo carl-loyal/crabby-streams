@@ -63,19 +63,27 @@ const NAMES: [(&str, SegmentType); 29] = [
 const SEPARATORS: [char; 6] = ['-', ':', '|', '(', '[', '/'];
 const BRACKETS: [(char, char); 2] = [('[', ']'), ('(', ')')];
 const RECAP_PREFIX: &str = "previously on ";
-const SCENE_WORDS: [&str; 7] = [
+const SCENE_WORDS: [&str; 11] = [
     "scene",
     "post",
     "mid",
     "stinger",
+    "sting",
     "bonus",
     "epilogue",
     "postscript",
+    "omake",
+    "aftercredits",
+    "postcredits",
 ];
+const EXTRA_WORDS: [&str; 2] = ["extra", "extras"];
 const TEASER: &str = "teaser";
 const AFTER: &str = "after";
-const CREDITS: &str = "credits";
+const CREDIT_WORDS: [&str; 2] = ["credit", "credits"];
+const STORY: &str = "story";
 const ARTICLE: &str = "the";
+const END: &str = "end";
+const GERMAN_AFTER_CREDITS: [&str; 3] = ["nach", "dem", "abspann"];
 const OPUS_PREFIX: &str = "op.";
 const MAX_NUMBER_DIGITS: usize = 2;
 const COMBINING_MARKS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{36f}';
@@ -148,14 +156,29 @@ fn kind(title: &str) -> Option<SegmentType> {
     (!teaser && !scene(&rest)).then_some(kind)
 }
 
+fn after_scene(next: &[&str]) -> bool {
+    match next {
+        [] | [STORY] => true,
+        [first, ..] => {
+            CREDIT_WORDS.contains(first)
+                || ((*first == ARTICLE || *first == END)
+                    && next
+                        .get(1)
+                        .is_some_and(|second| CREDIT_WORDS.contains(second)))
+        }
+    }
+}
+
 fn scene(words: &[&str]) -> bool {
-    let after_credits = words.iter().enumerate().any(|(at, word)| {
-        let next = &words[at + 1..];
-        *word == AFTER
-            && (next.first() == Some(&CREDITS)
-                || (next.first() == Some(&ARTICLE) && next.get(1) == Some(&CREDITS)))
-    });
-    after_credits || words.iter().any(|word| SCENE_WORDS.contains(word))
+    let after = words
+        .iter()
+        .enumerate()
+        .any(|(at, word)| *word == AFTER && after_scene(&words[at + 1..]));
+    let only_extra = matches!(words, [word] if EXTRA_WORDS.contains(word));
+    let german = words
+        .windows(GERMAN_AFTER_CREDITS.len())
+        .any(|window| window == GERMAN_AFTER_CREDITS);
+    after || only_extra || german || words.iter().any(|word| SCENE_WORDS.contains(word))
 }
 
 fn share(part: Duration, whole: Duration, percent: u128) -> bool {
@@ -284,6 +307,21 @@ mod tests {
         assert_eq!(kind("End Credits - After the Credits"), None);
         assert_eq!(kind("Credits (After the credits)"), None);
         assert_eq!(kind("Opening - Scene 1"), None);
+        for title in [
+            "Credits - Extra",
+            "Credits (Extra)",
+            "Credits - After",
+            "Ending - After Story",
+            "Credits - After Credit",
+            "Credits - Aftercredits",
+            "Credits - Postcredits",
+            "Credits - After End Credits",
+            "Ending - Sting",
+            "ED - Omake",
+            "Abspann - Nach dem Abspann",
+        ] {
+            assert_eq!(kind(title), None, "{title}");
+        }
         assert_eq!(kind("Intro - Bonus Scene"), None);
         assert_eq!(kind("Preview - Post-Credits Scene"), None);
         assert_eq!(kind("ED - Extra Long Version"), Some(SegmentType::Outro));
