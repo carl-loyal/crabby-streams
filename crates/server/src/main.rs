@@ -402,7 +402,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let app = App::<Production> {
         auth: Arc::clone(&auth),
         meta: Arc::clone(&meta),
-        play: Arc::new(play::Playback::new(Arc::new(releases))),
+        play: Arc::new(play::Playback::new(Arc::new(releases), Arc::clone(&store))),
         stop: stop_receiver.clone(),
     };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));

@@ -223,9 +223,6 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
                 crate::NAME,
                 items::id(report.key)
             );
-            if let Some(play) = &play {
-                app.play.fail(&play.active());
-            }
         }
         if let (Some(id), Some(_)) = (report.session.as_deref(), &play) {
             app.play.end(id, viewer.user.id);

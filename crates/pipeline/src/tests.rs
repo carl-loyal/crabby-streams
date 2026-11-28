@@ -9,8 +9,8 @@ use tokio::runtime::Handle;
 
 use crate::upstream::ordered;
 use crate::{
-    Error, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline, Transcoders,
-    Upstream, near_end,
+    Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
+    Transcoders, Upstream, near_end,
 };
 
 const FILE_BYTES: usize = 10_000;
@@ -460,7 +460,7 @@ async fn a_feed_ends_after_its_first_error() {
     let failures = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&failures);
     let mut feed = Feed::start(Arc::new(Broken), None, 0, FILE_BYTES as u64, LARGE_WINDOW)
-        .on_failure(move || {
+        .on_failure(move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
         });
     assert!(matches!(poll_feed(&mut feed).await, Some(Ok(_))));
@@ -668,4 +668,20 @@ async fn ffmpeg_probes_through_the_reader_and_reopens_from_memory() {
         .expect("the second probe");
     assert_eq!(keyframes, CLIP_KEYFRAMES);
     assert_eq!(upstream.requests().len(), fetched);
+}
+
+#[test]
+fn errors_name_the_release_faults() {
+    let lost: Error = crabby_usenet::Error::Missing.into();
+    assert_eq!(lost.fault(), Fault::Dead);
+    let slow: Error = crabby_usenet::Error::Timeout.into();
+    assert_eq!(slow.fault(), Fault::Passing);
+    assert_eq!(Error::Stopped.fault(), Fault::Ignored);
+    assert_eq!(Error::Truncated.fault(), Fault::Passing);
+    let cause = Cause::default();
+    cause.record(&Error::Stopped);
+    assert_eq!(cause.take(), None);
+    cause.record(&lost);
+    assert_eq!(cause.take(), Some(lost));
+    assert_eq!(cause.take(), None);
 }

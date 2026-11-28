@@ -22,6 +22,19 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn lost(self) -> bool {
+        matches!(
+            self,
+            Self::Missing
+                | Self::Yenc(_)
+                | Self::Checksum
+                | Self::Archive(_)
+                | Self::Compressed
+                | Self::Encrypted
+                | Self::NoMedia
+        )
+    }
+
     pub fn keeps_connection(self) -> bool {
         matches!(
             self,

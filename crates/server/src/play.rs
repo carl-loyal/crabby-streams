@@ -15,11 +15,11 @@ use crabby_media::{
 use crabby_meta::{Details, ItemKey, Meta, SeasonSummary, Source};
 use crabby_parse::Date;
 use crabby_pipeline::{
-    Cdn, Flights, Lookup, Nntp, Reader, Sink, Spans, Stop, Timeline, Transcode, Transcoders,
-    Upstream,
+    Cause, Cdn, Fault, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans, Stop, Timeline,
+    Transcode, Transcoders, Upstream,
 };
-use crabby_sources::{Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted};
-use crabby_store::UserId;
+use crabby_sources::{Found, Http, Query, Resolved, Resolver, Taste, Title, Wanted};
+use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
@@ -54,8 +54,13 @@ const MAX_PRELOAD_FAILURES: usize = 256;
 const MAX_ENDED_SESSIONS: usize = 64;
 const MAX_CANDIDATES: usize = 8;
 const MAX_FAILOVERS: usize = 2;
-const MAX_FAILED_ITEMS: usize = 256;
-const MAX_FAILED_RELEASES: usize = 16;
+const MAX_REOPENS: usize = 4;
+const DEAD_HOLD_SECONDS: i64 = 7 * 24 * 60 * 60;
+const PROBE_HOLD_SECONDS: i64 = 60 * 60;
+const FAILOVER_WAIT: Duration = Duration::from_secs(8);
+const MIN_TAIL: Duration = Duration::from_secs(1);
+const NOT_READY: &str = "the next release is not ready";
+const BUSY: &str = "no transcode is free";
 const FRAME_RATE_TOLERANCE: f64 = 0.01;
 const DURATION_TOLERANCE_SECONDS: f64 = 5.0;
 
@@ -75,12 +80,62 @@ pub trait Releases: Send + Sync + 'static {
         found: &Found,
         wanted: Wanted,
         now: i64,
-    ) -> impl Future<Output = Result<Opening<Self::Media>, String>> + Send;
+    ) -> impl Future<Output = Result<Opening<Self::Media>, Refusal>> + Send;
 }
 
 pub struct Opening<M> {
     pub media: M,
     pub expires: Option<i64>,
+}
+
+pub struct Refusal {
+    pub reason: String,
+    pub dead: bool,
+}
+
+fn dead_source(error: &crabby_sources::Error) -> bool {
+    match error {
+        crabby_sources::Error::NoFile
+        | crabby_sources::Error::NoLink
+        | crabby_sources::Error::Incomplete(_) => true,
+        crabby_sources::Error::Status(status) => GONE_STATUSES.contains(status),
+        crabby_sources::Error::Usenet(error) => error.lost(),
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
+struct Marks(Arc<Store>);
+
+impl Marks {
+    fn name(key: ItemKey, release: &Found) -> String {
+        format!("{}:{}", crate::items::id(key), release.identity.text())
+    }
+
+    fn marked(&self, key: ItemKey, release: &Found, now: i64) -> bool {
+        match self.0.failure(&Self::name(key, release), now) {
+            Ok(mark) => mark.is_some(),
+            Err(error) => {
+                eprintln!("{}: a failure mark cannot be read: {error}", crate::NAME);
+                false
+            }
+        }
+    }
+
+    fn mark(&self, key: ItemKey, release: &Found, reason: &str, hold: i64) {
+        let Ok(runtime) = Handle::try_current() else {
+            return;
+        };
+        let store = Arc::clone(&self.0);
+        let name = Self::name(key, release);
+        let reason = reason.to_owned();
+        let until = crate::web::now().saturating_add(hold);
+        drop(runtime.spawn(async move {
+            if let Err(error) = store.mark_failure(&name, &reason, until).await {
+                eprintln!("{}: a failure mark cannot be stored: {error}", crate::NAME);
+            }
+        }));
+    }
 }
 
 pub enum Media<C: Connect> {
@@ -145,13 +200,15 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         found: &Found,
         wanted: Wanted,
         now: i64,
-    ) -> Result<Opening<Media<C>>, String> {
+    ) -> Result<Opening<Media<C>>, Refusal> {
         match self
             .resolver
             .resolve(found, wanted, now)
             .await
-            .map_err(|error| error.to_string())?
-        {
+            .map_err(|error| Refusal {
+                dead: dead_source(&error),
+                reason: error.to_string(),
+            })? {
             Resolved::Link(link) => Ok(Opening {
                 media: Media::Cdn(Cdn::new(self.client.clone(), link.url, link.size)),
                 expires: Some(link.expires),
@@ -207,8 +264,7 @@ impl<M> Opened<M> {
     }
 
     pub fn fresh(&self, now: i64) -> bool {
-        !self.failed()
-            && self.recent(now)
+        self.recent(now)
             && self
                 .link_expires
                 .is_none_or(|expires| now < expires.saturating_sub(LINK_MARGIN_SECONDS))
@@ -220,6 +276,10 @@ impl<M> Opened<M> {
 
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
+    }
+
+    fn usable(&self, now: i64) -> bool {
+        !self.failed() && self.fresh(now)
     }
 
     fn lineup(&self) -> Lineup {
@@ -264,6 +324,70 @@ fn near(first: Option<f64>, second: Option<f64>, tolerance: f64) -> bool {
     }
 }
 
+type Picture = (Option<bool>, Option<[Option<String>; 3]>);
+
+fn picture(info: &MediaInfo, tone_map: bool) -> Option<Picture> {
+    info.streams.iter().find_map(|stream| match &stream.kind {
+        Kind::Video(video) if !stream.picture() => Some((
+            video.anamorphic,
+            (!tone_map).then(|| {
+                [
+                    video.color_primaries.clone(),
+                    video.color_transfer.clone(),
+                    video.color_space.clone(),
+                ]
+            }),
+        )),
+        _ => None,
+    })
+}
+
+fn same_audio(
+    old: &MediaInfo,
+    index: usize,
+    new: &MediaInfo,
+    default: Option<usize>,
+) -> Option<usize> {
+    let stream = old.streams.iter().find(|stream| stream.index == index)?;
+    let Kind::Audio(audio) = &stream.kind else {
+        return None;
+    };
+    let matching: Vec<_> = new
+        .streams
+        .iter()
+        .filter(|candidate| {
+            matches!(candidate.kind, Kind::Audio(_)) && candidate.language == stream.language
+        })
+        .collect();
+    let found = matching
+        .iter()
+        .find(|candidate| {
+            matches!(&candidate.kind, Kind::Audio(next) if next.channels == audio.channels)
+        })
+        .or_else(|| matching.first())
+        .map(|candidate| candidate.index);
+    match (found, &stream.language) {
+        (Some(index), _) => Some(index),
+        (None, None) => default,
+        (None, Some(_)) => None,
+    }
+}
+
+fn alternatives<M>(active: &Opened<M>, fault: Fault) -> Vec<Found> {
+    let mut known = Vec::with_capacity(active.candidates.len() + 1);
+    if fault == Fault::Expired {
+        known.push(active.release.clone());
+    }
+    known.extend(
+        active
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.cached && candidate.identity != active.release.identity)
+            .cloned(),
+    );
+    known
+}
+
 fn interchangeable(old: (&MediaInfo, &Output), new: (&MediaInfo, &Output)) -> bool {
     let ((old_info, old_output), (new_info, new_output)) = (old, new);
     let (VideoPlan::Encode(before), VideoPlan::Encode(after)) =
@@ -274,7 +398,9 @@ fn interchangeable(old: (&MediaInfo, &Output), new: (&MediaInfo, &Output)) -> bo
     let video = before.codec == after.codec
         && before.width == after.width
         && before.height == after.height
-        && before.max_level == after.max_level;
+        && before.max_level == after.max_level
+        && before.tone_map == after.tone_map
+        && picture(old_info, before.tone_map) == picture(new_info, after.tone_map);
     let audio = match (old_output.audio, new_output.audio) {
         (
             Some((
@@ -323,6 +449,9 @@ pub struct Play<M> {
     pub starts: Vec<Duration>,
     choice: Choice,
     switch: Mutex<Option<Switch<M>>>,
+    failing: Mutex<Option<Fault>>,
+    reopens: Flights<usize, Arc<Opened<M>>, String>,
+    cause: Arc<Cause>,
     stop: Arc<Stop>,
     transcode: tokio::sync::Mutex<Option<Transcode>>,
     init: Arc<watch::Sender<Option<Bytes>>>,
@@ -363,14 +492,23 @@ impl<M> Play<M> {
         )
     }
 
-    fn subtitle_language(&self) -> Option<(Option<String>, bool)> {
-        let index = self.decision.subtitle.as_ref()?.index;
-        self.opened
-            .info
-            .streams
-            .iter()
-            .find(|stream| stream.index == index)
-            .map(|stream| (stream.language.clone(), stream.forced))
+    fn playing(&self) -> Option<(Arc<Opened<M>>, Output, Option<usize>)> {
+        let output = self.decision.output.as_ref()?;
+        Some(match lock(&self.switch).as_ref() {
+            Some(switch) => (
+                Arc::clone(&switch.opened),
+                switch.output.clone(),
+                switch.burn,
+            ),
+            None => (Arc::clone(&self.opened), output.clone(), self.burn()),
+        })
+    }
+
+    fn encoded(&self) -> bool {
+        matches!(
+            self.decision.output.as_ref().map(|output| &output.video),
+            Some(VideoPlan::Encode(_))
+        )
     }
 }
 
@@ -389,7 +527,10 @@ pub struct Request<M> {
 impl<M> Drop for Play<M> {
     fn drop(&mut self) {
         self.stop.stop();
-        if self.burn().is_none() {
+        let switched = lock(&self.switch)
+            .as_ref()
+            .is_some_and(|switch| switch.burn.is_some());
+        if self.burn().is_none() && !switched {
             return;
         }
         let fonts = std::mem::take(&mut self.fonts);
@@ -450,6 +591,7 @@ struct Work<M> {
     burn: Option<usize>,
     fonts: PathBuf,
     init: Arc<watch::Sender<Option<Bytes>>>,
+    cause: Arc<Cause>,
     runtime: Handle,
 }
 
@@ -465,7 +607,8 @@ impl<M: Upstream> Work<M> {
             Arc::clone(&self.opened.spans),
             stop,
             self.runtime,
-        );
+        )
+        .reporting(self.cause);
         let demuxer = crabby_media::open(reader, Arc::clone(&flag))?;
         let burn = match self.burn {
             Some(stream) => {
@@ -541,15 +684,14 @@ impl<M> Sessions<M> {
 
 type OpenKey = (ItemKey, Taste);
 
-#[derive(Default)]
-struct Failures {
-    releases: HashMap<ItemKey, Vec<Identity>>,
-    order: VecDeque<ItemKey>,
+enum Launch {
+    Busy,
+    Failed(crabby_pipeline::Error),
 }
 
 pub struct Playback<R: Releases> {
     releases: Arc<R>,
-    failures: Mutex<Failures>,
+    marks: Marks,
     preload_failures: Mutex<HashMap<(ItemKey, Taste), i64>>,
     ended: Mutex<VecDeque<String>>,
     reports: Mutex<()>,
@@ -716,9 +858,9 @@ fn open_wait() -> Duration {
 
 async fn open_release<R: Releases>(
     releases: Arc<R>,
+    marks: Marks,
     lineup: Lineup,
     pick: Pick,
-    avoid: Vec<Identity>,
     now: i64,
 ) -> Result<Arc<Opened<R::Media>>, String> {
     let timeline = Timeline::new();
@@ -740,9 +882,9 @@ async fn open_release<R: Releases>(
     };
     let (mut ranked, avoided): (VecDeque<Found>, VecDeque<Found>) = ranked
         .into_iter()
-        .take(MAX_CANDIDATES)
-        .partition(|release| !avoid.contains(&release.identity));
+        .partition(|release| !marks.marked(key, release, now));
     ranked.extend(avoided);
+    ranked.truncate(MAX_CANDIDATES + 1);
     if ranked.is_empty() {
         return Err("no release was found".to_owned());
     }
@@ -756,9 +898,16 @@ async fn open_release<R: Releases>(
         };
         let (upstream, link_expires) = match releases.open(&release, wanted, now).await {
             Ok(opening) => (Arc::new(opening.media), opening.expires),
-            Err(error) => {
-                eprintln!("{}: a release cannot be opened: {error}", crate::NAME);
-                last = error;
+            Err(refusal) => {
+                eprintln!(
+                    "{}: a release cannot be opened: {}",
+                    crate::NAME,
+                    refusal.reason
+                );
+                if refusal.dead {
+                    marks.mark(key, &release, &refusal.reason, DEAD_HOLD_SECONDS);
+                }
+                last = refusal.reason;
                 continue;
             }
         };
@@ -789,6 +938,7 @@ async fn open_release<R: Releases>(
             }
             Err(error) => {
                 eprintln!("{}: a release cannot be probed: {error}", crate::NAME);
+                marks.mark(key, &release, &error, PROBE_HOLD_SECONDS);
                 last = error;
             }
         }
@@ -797,10 +947,10 @@ async fn open_release<R: Releases>(
 }
 
 impl<R: Releases> Playback<R> {
-    pub fn new(releases: Arc<R>) -> Self {
+    pub fn new(releases: Arc<R>, store: Arc<Store>) -> Self {
         Self {
             releases,
-            failures: Mutex::new(Failures::default()),
+            marks: Marks(store),
             preload_failures: Mutex::new(HashMap::new()),
             ended: Mutex::new(VecDeque::new()),
             reports: Mutex::new(()),
@@ -905,7 +1055,7 @@ impl<R: Releases> Playback<R> {
         let mut previous = None;
         if let Some(mut flight) = self.opened.get(&flight_key) {
             match tokio::time::timeout(open_wait(), flight.wait()).await {
-                Ok(Some(Ok(opened))) if opened.fresh(now) => {
+                Ok(Some(Ok(opened))) if opened.usable(now) => {
                     opened.touch(now);
                     return Ok(opened);
                 }
@@ -950,12 +1100,11 @@ impl<R: Releases> Playback<R> {
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (lineup.key, lineup.taste);
-        let avoid = self.avoided(lineup.key);
         let releases = Arc::clone(&self.releases);
         let mut flight = self.opened.renew(
             flight_key,
-            |opened| opened.fresh(now),
-            open_release(releases, lineup, pick, avoid, now),
+            |opened| opened.usable(now),
+            open_release(releases, self.marks.clone(), lineup, pick, now),
         );
         let opened = tokio::time::timeout(open_wait(), flight.wait())
             .await
@@ -977,48 +1126,32 @@ impl<R: Releases> Playback<R> {
             .await
     }
 
-    fn avoided(&self, key: ItemKey) -> Vec<Identity> {
-        lock(&self.failures)
-            .releases
-            .get(&key)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    pub fn fail(&self, opened: &Opened<R::Media>) {
+    pub fn fail(&self, opened: &Opened<R::Media>, reason: &str) {
         if opened.failed.swap(true, Ordering::Relaxed) {
             return;
         }
         eprintln!(
-            "{}: the release {} failed during playback",
+            "{}: the release {} of {} is gone: {reason}",
             crate::NAME,
-            opened.release.title
+            opened.release.title,
+            crate::items::id(opened.key)
         );
-        let mut failures = lock(&self.failures);
-        let Failures { releases, order } = &mut *failures;
-        if !releases.contains_key(&opened.key) {
-            order.push_back(opened.key);
-            while order.len() > MAX_FAILED_ITEMS {
-                if let Some(oldest) = order.pop_front() {
-                    releases.remove(&oldest);
-                }
-            }
-        }
-        let known = releases.entry(opened.key).or_default();
-        if !known.contains(&opened.release.identity) {
-            known.push(opened.release.identity.clone());
-            if known.len() > MAX_FAILED_RELEASES {
-                known.remove(0);
-            }
+        self.marks
+            .mark(opened.key, &opened.release, reason, DEAD_HOLD_SECONDS);
+    }
+
+    pub fn note(&self, opened: &Opened<R::Media>, error: &crabby_pipeline::Error) {
+        if error.fault() == Fault::Dead {
+            self.fail(opened, &error.to_string());
         }
     }
 
     fn switched(
         &self,
         play: &Play<R::Media>,
-        next: Arc<Opened<R::Media>>,
+        next: &Arc<Opened<R::Media>>,
     ) -> Option<Switch<R::Media>> {
-        let old = play.decision.output.as_ref()?;
+        let (active, old, old_burn) = play.playing()?;
         let choice = play.choice;
         let defaults = default_tracks(
             &next.info,
@@ -1029,24 +1162,32 @@ impl<R: Releases> Playback<R> {
                 original_language: next.original_language.as_deref(),
             },
         );
-        let subtitle = play.subtitle_language().and_then(|(language, forced)| {
-            next.info
-                .streams
-                .iter()
-                .find(|stream| {
-                    matches!(stream.kind, Kind::Subtitle(_))
-                        && stream.language == language
-                        && stream.forced == forced
-                })
-                .map(|stream| stream.index)
-                .or(defaults.subtitle)
-        });
+        let audio = match old.audio {
+            Some((index, _)) => Some(same_audio(&active.info, index, &next.info, defaults.audio)?),
+            None => None,
+        };
+        let subtitle = match old_burn {
+            Some(index) => {
+                let stream = active
+                    .info
+                    .streams
+                    .iter()
+                    .find(|stream| stream.index == index)?;
+                let found = next.info.streams.iter().find(|candidate| {
+                    matches!(candidate.kind, Kind::Subtitle(_))
+                        && candidate.language == stream.language
+                        && candidate.forced == stream.forced
+                })?;
+                Some(found.index)
+            }
+            None => None,
+        };
         let mut request = crabby_media::Request::new(&play.profile);
-        request.audio = defaults.audio;
+        request.audio = audio;
         request.subtitle = subtitle;
         request.max_bitrate = play.max_bitrate;
         request.max_audio_channels = choice.max_audio_channels;
-        request.burn_in = choice.burn_in;
+        request.burn_in = choice.burn_in || old_burn.is_some();
         request.allow = Allow {
             direct_play: false,
             direct_stream: false,
@@ -1056,45 +1197,93 @@ impl<R: Releases> Playback<R> {
         };
         let decision = decide(&next.info, &request).ok()?;
         let output = decision.output?;
-        if !interchangeable((&play.opened.info, old), (&next.info, &output)) {
+        let burn = decision
+            .subtitle
+            .filter(|subtitle| subtitle.method == crabby_media::DeliveryMethod::Encode)
+            .map(|subtitle| subtitle.index);
+        let long_enough = next.info.duration.is_some_and(|duration| {
+            play.starts
+                .last()
+                .is_none_or(|last| duration >= last.saturating_add(MIN_TAIL))
+        });
+        if burn.is_some() != old_burn.is_some()
+            || !long_enough
+            || !interchangeable((&active.info, &old), (&next.info, &output))
+        {
             eprintln!(
                 "{}: the next release gives another output; no failover",
                 crate::NAME
             );
             return None;
         }
-        let burn = decision
-            .subtitle
-            .filter(|subtitle| subtitle.method == crabby_media::DeliveryMethod::Encode)
-            .map(|subtitle| subtitle.index);
         Some(Switch {
-            opened: next,
+            opened: Arc::clone(next),
             output,
             burn,
         })
     }
 
-    async fn failover(&self, play: &Play<R::Media>) -> bool {
+    async fn failover(&self, play: &Play<R::Media>, fault: Fault) -> bool {
         let active = play.active();
-        self.fail(&active);
-        if !matches!(
-            play.decision.output.as_ref().map(|output| &output.video),
-            Some(VideoPlan::Encode(_))
-        ) {
-            return false;
-        }
-        let next = match self.reopen(&active, crate::web::now()).await {
-            Ok(next) => next,
-            Err(error) => {
+        let now = crate::web::now();
+        let flight_key = Arc::as_ptr(&active).addr();
+        let mut flight = play.reopens.get(&flight_key).unwrap_or_else(|| {
+            let known = alternatives(&active, fault);
+            play.reopens.start(
+                flight_key,
+                open_release(
+                    Arc::clone(&self.releases),
+                    self.marks.clone(),
+                    active.lineup(),
+                    Pick::Known(known),
+                    now,
+                ),
+            )
+        });
+        let next = match tokio::time::timeout(FAILOVER_WAIT, flight.wait()).await {
+            Err(_) => {
+                eprintln!("{}: {NOT_READY} yet", crate::NAME);
+                return false;
+            }
+            Ok(Some(Ok(next))) => next,
+            Ok(Some(Err(error))) => {
                 eprintln!("{}: no failover: {error}", crate::NAME);
+                *lock(&play.failing) = None;
+                return false;
+            }
+            Ok(None) => {
+                *lock(&play.failing) = None;
                 return false;
             }
         };
-        let Some(switch) = self.switched(play, next) else {
+        let switch = self.switched(play, &next);
+        *lock(&play.failing) = None;
+        let Some(switch) = switch else {
             return false;
         };
+        eprintln!(
+            "{}: the playback changes to the release {}",
+            crate::NAME,
+            next.release.title
+        );
         *lock(&play.switch) = Some(switch);
         true
+    }
+
+    async fn recover(&self, play: &Play<R::Media>, error: &crabby_pipeline::Error) -> bool {
+        let fault = error.fault();
+        if fault == Fault::Ignored {
+            return false;
+        }
+        if fault == Fault::Dead {
+            self.fail(&play.active(), &error.to_string());
+        }
+        if !play.encoded() {
+            return false;
+        }
+        eprintln!("{}: the transcode failed: {error}", crate::NAME);
+        *lock(&play.failing) = Some(fault);
+        self.failover(play, fault).await
     }
 
     pub fn remember(&self, request: Request<R::Media>) {
@@ -1110,6 +1299,9 @@ impl<R: Releases> Playback<R> {
             starts,
             choice: request.choice,
             switch: Mutex::new(None),
+            failing: Mutex::new(None),
+            reopens: Flights::new(MAX_REOPENS),
+            cause: Arc::new(Cause::default()),
             stop: Stop::new(),
             transcode: tokio::sync::Mutex::new(None),
             init: Arc::new(watch::Sender::new(None)),
@@ -1195,14 +1387,9 @@ impl<R: Releases> Playback<R> {
     }
 
     fn work(&self, play: &Play<R::Media>, output: Output) -> Work<R::Media> {
-        let (opened, output, burn) = match lock(&play.switch).as_ref() {
-            Some(switch) => (
-                Arc::clone(&switch.opened),
-                switch.output.clone(),
-                switch.burn,
-            ),
-            None => (Arc::clone(&play.opened), output, play.burn()),
-        };
+        let (opened, output, burn) = play
+            .playing()
+            .unwrap_or_else(|| (Arc::clone(&play.opened), output, play.burn()));
         Work {
             opened,
             output,
@@ -1210,6 +1397,7 @@ impl<R: Releases> Playback<R> {
             burn,
             fonts: play.fonts.clone(),
             init: Arc::clone(&play.init),
+            cause: Arc::clone(&play.cause),
             runtime: Handle::current(),
         }
     }
@@ -1219,18 +1407,50 @@ impl<R: Releases> Playback<R> {
         play: &Play<R::Media>,
         output: Output,
         index: usize,
-    ) -> Result<Transcode, String> {
+    ) -> Result<Transcode, Launch> {
         self.release_idle(crate::web::now());
+        play.cause.take();
         let work = self.work(play, output);
         let started = self.transcoders.start(
             move |stop| work.start(index, stop),
             index,
             Arc::clone(&play.stop),
         );
-        tokio::time::timeout(PERMIT_WAIT, started)
-            .await
-            .map_err(|_| "no transcode is free".to_owned())?
-            .map_err(|error| error.to_string())
+        match tokio::time::timeout(PERMIT_WAIT, started).await {
+            Err(_) => Err(Launch::Busy),
+            Ok(Ok(transcode)) => Ok(transcode),
+            Ok(Err(error)) => Err(Launch::Failed(play.cause.take().unwrap_or(error))),
+        }
+    }
+
+    async fn begin(
+        &self,
+        play: &Play<R::Media>,
+        output: &Output,
+        index: usize,
+        failovers: &mut usize,
+    ) -> Result<Transcode, String> {
+        loop {
+            let pending = *lock(&play.failing);
+            if let Some(fault) = pending {
+                let switched = self.failover(play, fault).await;
+                let waiting = lock(&play.failing).is_some();
+                if !switched && waiting {
+                    return Err(NOT_READY.to_owned());
+                }
+            }
+            match self.launch(play, output.clone(), index).await {
+                Ok(transcode) => return Ok(transcode),
+                Err(Launch::Busy) => return Err(BUSY.to_owned()),
+                Err(Launch::Failed(error)) => {
+                    if *failovers < MAX_FAILOVERS && self.recover(play, &error).await {
+                        *failovers += 1;
+                        continue;
+                    }
+                    return Err(error.to_string());
+                }
+            }
+        }
     }
 
     async fn reach(
@@ -1249,7 +1469,7 @@ impl<R: Releases> Playback<R> {
         for _ in 0..MAX_RESTARTS + MAX_FAILOVERS {
             let transcode = match current {
                 Some(transcode) => transcode,
-                None => current.insert(self.launch(play, output.clone(), index).await?),
+                None => current.insert(self.begin(play, &output, index, &mut failovers).await?),
             };
             match transcode.segment(index).await {
                 Ok(Lookup::Ready(segment)) => return Ok(Some(segment.data)),
@@ -1261,7 +1481,8 @@ impl<R: Releases> Playback<R> {
                 }
                 Err(error) => {
                     *current = None;
-                    if failovers < MAX_FAILOVERS && self.failover(play).await {
+                    let error = play.cause.take().unwrap_or(error);
+                    if failovers < MAX_FAILOVERS && self.recover(play, &error).await {
                         failovers += 1;
                         continue;
                     }
@@ -1293,10 +1514,13 @@ impl<R: Releases> Playback<R> {
         play.streamed();
         {
             let first = 0;
+            let mut failovers = 0;
             let mut current = play.transcode.lock().await;
             if ready.borrow().is_none() {
                 match current.as_ref() {
-                    None => *current = Some(self.launch(play, output, first).await?),
+                    None => {
+                        *current = Some(self.begin(play, &output, first, &mut failovers).await?);
+                    }
                     Some(transcode) if transcode.ended() => {
                         self.reach(play, &mut current, first).await?;
                     }

@@ -95,7 +95,7 @@ impl Sink {
     }
 }
 
-struct Notice(Box<dyn FnOnce() + Send>);
+struct Notice(Box<dyn FnOnce(&Error) + Send>);
 
 impl std::fmt::Debug for Notice {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -151,7 +151,7 @@ impl Feed {
     }
 
     #[must_use]
-    pub fn on_failure(mut self, notice: impl FnOnce() + Send + 'static) -> Self {
+    pub fn on_failure(mut self, notice: impl FnOnce(&Error) + Send + 'static) -> Self {
         self.failure = Some(Notice(Box::new(notice)));
         self
     }
@@ -181,10 +181,11 @@ impl Feed {
             self.ended = true;
             self.receiver.close();
         }
-        if matches!(&accepted, Some(Err(error)) if !matches!(error, Error::Stopped))
+        if let Some(Err(error)) = &accepted
+            && !matches!(error, Error::Stopped)
             && let Some(Notice(notice)) = self.failure.take()
         {
-            notice();
+            notice(error);
         }
         accepted
     }

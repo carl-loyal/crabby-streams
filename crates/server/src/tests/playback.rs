@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE};
 use super::{Harness, body_json, signed, text, web_header};
 use crate::items::{TICKS_PER_SECOND, id};
-use crate::play::{Opening, Releases};
+use crate::play::{Opening, Refusal, Releases};
 use crate::web;
 
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
@@ -58,6 +58,7 @@ const TENTHS: i64 = 10;
 const SECONDS_PER_MINUTE: i64 = 60;
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1000;
 const LONGER_FILE_SECONDS: i64 = 60;
+const MARK_SECONDS: i64 = 60;
 const SHIFT_SECONDS: i64 = 3;
 const LATER_SEGMENT: usize = 3;
 const FIRST_CUE_TICKS: i64 = TICKS_PER_SECOND;
@@ -83,9 +84,7 @@ impl Upstream for Clip {
             && at < end
         {
             if at >= self.available {
-                return Err(crabby_pipeline::Error::Upstream(
-                    "missing articles".to_owned(),
-                ));
+                return Err(crabby_pipeline::Error::Dead("missing articles".to_owned()));
             }
             let stop = (at + CHUNK_BYTES).min(end).min(self.available);
             sink.push(data.slice(at..stop)).await?;
@@ -142,10 +141,13 @@ impl Releases for Clips {
         ranked
     }
 
-    async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Opening<Clip>, String> {
+    async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Opening<Clip>, Refusal> {
         self.opens.fetch_add(1, Ordering::SeqCst);
         if found.title == BROKEN {
-            return Err("a dead link".to_owned());
+            return Err(Refusal {
+                reason: "a dead link".to_owned(),
+                dead: true,
+            });
         }
         let available = if found.title == FLAKY {
             CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
@@ -1000,40 +1002,63 @@ async fn a_failed_release_changes_to_the_next_candidate_during_a_transcode() {
     }
     let releases = &client.harness.releases;
     assert_eq!(releases.searched().len(), 1);
+    assert!(eventually(|| client.marked(movie, FLAKY_HASH)).await);
     let (_, again) = client.session(movie, &encoded).await;
     assert_eq!(again["Name"], json!(WORKING));
     assert_eq!(releases.searched().len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_direct_play_records_the_failure_for_the_next_open() {
-    let client = flaky_client().await;
-    let movie = ItemKey::Movie(ARRIVAL);
-    let (session, source) = client.session(movie, &direct_profile()).await;
-    assert_eq!(source["Name"], json!(FLAKY));
-    let response = client
-        .fetch(
+fn mark(movie: ItemKey, hash: &str) -> String {
+    format!("{}:{hash}", id(movie))
+}
+
+impl Client {
+    fn marked(&self, movie: ItemKey, hash: &str) -> bool {
+        self.harness
+            .app()
+            .store()
+            .failure(&mark(movie, hash), web::now())
+            .expect("the failure marks")
+            .is_some()
+    }
+
+    async fn direct(&self, movie: ItemKey) -> Response {
+        self.fetch(
             "GET",
-            &format!(
-                "/Videos/{}/stream?static=true&PlaySessionId={session}",
-                id(movie)
-            ),
+            &format!("/Videos/{}/stream?static=true", id(movie)),
             None,
         )
-        .await;
+        .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_direct_play_keeps_its_release_and_records_the_failure_for_the_next_open() {
+    let client = flaky_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(FLAKY));
+    let releases = &client.harness.releases;
+    let opens = releases.opens.load(Ordering::SeqCst);
+    let response = client.direct(movie).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         axum::body::to_bytes(response.into_body(), BODY_LIMIT)
             .await
             .is_err()
     );
-    let (_, again) = client.session(movie, &direct_profile()).await;
-    assert_eq!(again["Name"], json!(WORKING));
-    assert_eq!(client.harness.releases.searched().len(), 1);
+    assert!(eventually(|| client.marked(movie, FLAKY_HASH)).await);
+    let again = client.direct(movie).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    drop(again);
+    assert_eq!(releases.opens.load(Ordering::SeqCst), opens);
+    let (_, next) = client.session(movie, &direct_profile()).await;
+    assert_eq!(next["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failure_reported_by_the_client_searches_again_and_tries_the_failed_release_last() {
+async fn a_failure_reported_by_the_client_does_not_mark_the_release() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
     let (session, source) = client.session(movie, &direct_profile()).await;
@@ -1050,7 +1075,28 @@ async fn a_failure_reported_by_the_client_searches_again_and_tries_the_failed_re
     );
     let (_, again) = client.session(movie, &direct_profile()).await;
     assert_eq!(again["Name"], json!(WORKING));
-    assert_eq!(client.harness.releases.searched().len(), 2);
+    assert_eq!(client.harness.releases.searched().len(), 1);
+    assert!(!client.marked(movie, WORKING_HASH));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marked_release_is_tried_last_and_a_dead_link_is_marked() {
+    let client = flaky_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client
+        .harness
+        .app()
+        .store()
+        .mark_failure(
+            &mark(movie, FLAKY_HASH),
+            "a test",
+            web::now() + MARK_SECONDS,
+        )
+        .await
+        .expect("a failure mark");
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert!(eventually(|| client.marked(movie, BROKEN_HASH)).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

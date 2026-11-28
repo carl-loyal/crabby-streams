@@ -13,7 +13,7 @@ mod tests;
 
 use std::time::Duration;
 
-pub use error::Error;
+pub use error::{Cause, EXPIRED_STATUSES, Error, Fault, GONE_STATUSES};
 pub use flight::{Flight, Flights};
 pub use reader::Reader;
 pub use spans::Spans;

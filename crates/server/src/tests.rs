@@ -96,7 +96,7 @@ impl Harness {
             )
             .await
             .expect("a refresh token");
-        let auth = Arc::new(Auth::new(store, Offline));
+        let auth = Arc::new(Auth::new(Arc::clone(&store), Offline));
         let session = auth
             .sessions()
             .create(user.id, web::now())
@@ -115,7 +115,7 @@ impl Harness {
             directory,
             auth,
             meta,
-            play: Arc::new(Playback::new(Arc::clone(&releases))),
+            play: Arc::new(Playback::new(Arc::clone(&releases), store)),
             releases,
             user,
             session,

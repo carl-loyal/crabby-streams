@@ -5,10 +5,10 @@ use bytes::{Buf, Bytes};
 use crabby_config::media;
 use tokio::runtime::Handle;
 
-use crate::Error;
 use crate::spans::Spans;
 use crate::stop::Stop;
 use crate::window::{Chunk, Feed, Upstream};
+use crate::{Cause, Error};
 
 const SKIP_BYTES: u64 = 1024 * 1024;
 
@@ -22,6 +22,7 @@ pub struct Reader<U: Upstream> {
     position: u64,
     current: Bytes,
     feed: Option<Feed>,
+    cause: Option<Arc<Cause>>,
 }
 
 impl<U: Upstream> Reader<U> {
@@ -37,7 +38,13 @@ impl<U: Upstream> Reader<U> {
             position: 0,
             current: Bytes::new(),
             feed: None,
+            cause: None,
         }
+    }
+
+    pub fn reporting(mut self, cause: Arc<Cause>) -> Self {
+        self.cause = Some(cause);
+        self
     }
 
     pub fn recording(mut self) -> Self {
@@ -79,6 +86,9 @@ impl<U: Upstream> Reader<U> {
             Some(Ok(chunk)) => Ok(chunk),
             Some(Err(error)) => {
                 self.feed = None;
+                if let Some(cause) = &self.cause {
+                    cause.record(&error);
+                }
                 Err(error)
             }
             None => {

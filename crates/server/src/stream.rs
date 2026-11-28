@@ -282,7 +282,7 @@ pub async fn direct<B: Backend>(
                 end,
                 media::READ_AHEAD_BYTES,
             )
-            .on_failure(move || playback.fail(&failed)),
+            .on_failure(move |error| playback.note(&failed, error)),
         )
     };
     let mut response = Response::new(body);
