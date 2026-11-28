@@ -430,6 +430,9 @@ impl Writer {
         let mut database_broken = false;
         for (write, reply) in batch {
             let result = self.single(|transaction| apply_durable(transaction, &write));
+            if result.is_ok() {
+                self.statistics.commits.fetch_add(1, Ordering::Release);
+            }
             database_broken |= result.as_ref().is_err_and(broken);
             replies.push((reply, result));
         }
@@ -437,8 +440,8 @@ impl Writer {
         let mut failure = None;
         for entry in deferred {
             let (key, _, value) = &entry;
-            match self.single(|transaction| apply_deferred(transaction, key, value)) {
-                Ok(()) => {}
+            let applied = match self.single(|transaction| apply_deferred(transaction, key, value)) {
+                Ok(()) => true,
                 Err(error) if transient(&error) => {
                     database_broken = true;
                     failure.get_or_insert_with(|| unavailable(&error));
@@ -447,9 +450,13 @@ impl Writer {
                 Err(error) => {
                     database_broken |= broken(&error);
                     dropped += 1;
+                    false
                 }
-            }
+            };
             self.settle(std::slice::from_ref(&entry));
+            if applied {
+                self.statistics.commits.fetch_add(1, Ordering::Release);
+            }
         }
         self.statistics
             .dropped
@@ -474,7 +481,6 @@ impl Writer {
         let transaction = self.connection.transaction()?;
         apply(&transaction)?;
         transaction.commit()?;
-        self.statistics.commits.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 }
