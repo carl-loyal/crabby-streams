@@ -126,12 +126,16 @@ pub struct Clips {
     expiring: AtomicBool,
     expired: AtomicBool,
     slow: AtomicBool,
-    kept: Arc<AtomicUsize>,
+    kept: Arc<Mutex<Vec<String>>>,
 }
 
 impl Clips {
     fn searched(&self) -> Vec<(Query, Title)> {
         self.searched.lock().expect("the searches").clone()
+    }
+
+    fn take_kept(&self) -> Vec<String> {
+        std::mem::take(&mut *self.kept.lock().expect("the leases"))
     }
 }
 
@@ -204,12 +208,13 @@ impl Releases for Clips {
             _ => Failure::Dead,
         };
         let kept = Arc::clone(&self.kept);
+        let title = found.title.clone();
         Ok(Opening {
             media: Clip { available, failure },
             expires: None,
             lease: Some(Lease::new(
                 move |_| {
-                    kept.fetch_add(1, Ordering::SeqCst);
+                    kept.lock().expect("the leases").push(title.clone());
                 },
                 web::now() - LEASE_AGE_SECONDS,
             )),
@@ -983,17 +988,15 @@ async fn a_probe_that_fails_for_a_passing_reason_does_not_mark_the_release() {
 async fn a_transcode_session_keeps_its_download() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
-    let (session, _) = client.session(movie, &transcode_profile()).await;
-    let ping = client
-        .fetch(
-            "POST",
-            &format!("/Sessions/Playing/Ping?playSessionId={session}"),
-            None,
-        )
-        .await;
-    assert_eq!(ping.status(), StatusCode::NO_CONTENT);
-    let kept = &client.harness.releases.kept;
-    assert!(kept.load(Ordering::SeqCst) >= 1);
+    let (session, source) = client.session(movie, &transcode_profile()).await;
+    let releases = &client.harness.releases;
+    assert!(!releases.take_kept().is_empty());
+    client.age_leases(&session);
+    client.ping(&session).await;
+    assert_eq!(
+        releases.take_kept(),
+        [source["Name"].as_str().expect("a name")]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1131,7 +1134,7 @@ async fn a_failed_release_changes_to_the_next_candidate_during_a_transcode() {
     let mut encoded = segment_profile("ts");
     encoded["AllowVideoStreamCopy"] = json!(false);
     encoded["AllowAudioStreamCopy"] = json!(false);
-    let (_, source) = client.session(movie, &encoded).await;
+    let (session, source) = client.session(movie, &encoded).await;
     assert_eq!(source["Name"], json!(FLAKY));
     let url = source["TranscodingUrl"]
         .as_str()
@@ -1151,6 +1154,10 @@ async fn a_failed_release_changes_to_the_next_candidate_during_a_transcode() {
     let releases = &client.harness.releases;
     assert_eq!(releases.searched().len(), 1);
     assert!(eventually(|| client.marked(movie, FLAKY_HASH)).await);
+    releases.take_kept();
+    client.age_leases(&session);
+    client.ping(&session).await;
+    assert!(releases.take_kept().iter().any(|title| title == WORKING));
     let (_, again) = client.session(movie, &encoded).await;
     assert_eq!(again["Name"], json!(WORKING));
     assert_eq!(releases.searched().len(), 1);
@@ -1190,6 +1197,27 @@ fn mark(movie: ItemKey, hash: &str) -> String {
 }
 
 impl Client {
+    fn age_leases(&self, session: &str) {
+        let harness = &self.harness;
+        let play = harness
+            .play
+            .session(session, harness.user.id, web::now())
+            .expect("the session");
+        play.opened.age_lease();
+        play.active().age_lease();
+    }
+
+    async fn ping(&self, session: &str) {
+        let ping = self
+            .fetch(
+                "POST",
+                &format!("/Sessions/Playing/Ping?playSessionId={session}"),
+                None,
+            )
+            .await;
+        assert_eq!(ping.status(), StatusCode::NO_CONTENT);
+    }
+
     fn marked(&self, movie: ItemKey, hash: &str) -> bool {
         self.harness
             .app()

@@ -333,6 +333,15 @@ impl<M> Opened<M> {
         }
     }
 
+    #[cfg(test)]
+    pub fn age_lease(&self) {
+        if let Some(lease) = &self.lease {
+            lease
+                .kept
+                .fetch_sub(LEASE_INTERVAL_SECONDS, Ordering::Relaxed);
+        }
+    }
+
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
@@ -1512,13 +1521,17 @@ impl<R: Releases> Playback<R> {
             .cloned()?;
         sessions.touch(id);
         drop(sessions);
-        self.used(&play.opened, now);
+        self.used(&play, now);
         Some(play)
     }
 
-    pub fn used(&self, opened: &Opened<R::Media>, now: i64) {
-        opened.touch(now);
-        self.opened.get(&(opened.key, opened.taste));
+    pub fn used(&self, play: &Play<R::Media>, now: i64) {
+        play.opened.touch(now);
+        let active = play.active();
+        if !Arc::ptr_eq(&active, &play.opened) {
+            active.touch(now);
+        }
+        self.opened.get(&(play.opened.key, play.opened.taste));
     }
 
     pub fn latest(&self, user: UserId, key: ItemKey) -> Option<Arc<Play<R::Media>>> {

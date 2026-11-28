@@ -188,7 +188,7 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
             .play
             .session_of(id, viewer.user.id, Some(report.key), now),
         None => app.play.latest(viewer.user.id, report.key).inspect(|play| {
-            app.play.used(&play.opened, now);
+            app.play.used(play, now);
         }),
     };
     if play.is_none() && !crate::stream::visible(app, viewer, report.key, now).await {
