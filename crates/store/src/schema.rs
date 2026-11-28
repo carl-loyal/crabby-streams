@@ -82,6 +82,12 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (user_id, key, client)
     ) STRICT, WITHOUT ROWID;
 ",
+    "
+    CREATE TABLE write_checks (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        writes INTEGER NOT NULL
+    ) STRICT;
+",
 ];
 
 pub(crate) fn version(connection: &Connection) -> Result<usize, Error> {

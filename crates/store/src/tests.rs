@@ -457,6 +457,12 @@ async fn a_locked_database_is_not_healthy_until_a_write_works_again() {
     other.execute_batch("ROLLBACK").expect("the lock ends");
     store.flush().await.expect("the flush");
     assert!(store.healthy());
+    let writes: i64 = other
+        .query_row("SELECT writes FROM write_checks WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .expect("the probe row");
+    assert_eq!(writes, 1);
 }
 
 #[tokio::test]

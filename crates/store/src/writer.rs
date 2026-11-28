@@ -354,7 +354,14 @@ impl Writer {
         let writable = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .and_then(Transaction::commit)
+            .and_then(|transaction| {
+                transaction.execute(
+                    "INSERT INTO write_checks (id, writes) VALUES (1, 1)
+                     ON CONFLICT (id) DO UPDATE SET writes = writes + 1",
+                    [],
+                )?;
+                transaction.commit()
+            })
             .is_ok();
         if writable {
             self.statistics.failing.store(false, Ordering::Relaxed);
