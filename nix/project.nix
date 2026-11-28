@@ -139,7 +139,9 @@ let
       dontUseCmakeConfigure = true;
     };
 
-  cargoArtifacts = craneLib.buildDepsOnly crateArgs;
+  cargoArtifacts = craneLib.buildDepsOnly (
+    removeAttrs crateArgs (builtins.attrNames (trashEnvironment // apiEnvironment))
+  );
 
   packageWithSettings =
     settings:

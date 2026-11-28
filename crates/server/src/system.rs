@@ -12,6 +12,7 @@ use crate::{ids, jellyfin, web};
 const PRODUCT_NAME: &str = "Jellyfin Server";
 const DEFAULT_CLIENT: &str = "emby";
 const MAX_PREFERENCES: usize = 64 * 1024;
+const MAX_PREFERENCE_NAME: usize = 128;
 const NO_INSTALLATIONS: [Value; 0] = [];
 
 fn public_info() -> Value {
@@ -153,6 +154,10 @@ pub async fn set_display_preferences<B: Backend>(
     if body.len() > MAX_PREFERENCES {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
+    let client = client(&uri);
+    if id.len() > MAX_PREFERENCE_NAME || client.len() > MAX_PREFERENCE_NAME {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let Ok(Value::Object(mut preferences)) = serde_json::from_slice(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -161,7 +166,7 @@ pub async fn set_display_preferences<B: Backend>(
     let data = Value::Object(preferences).to_string();
     match app
         .store()
-        .set_display_preferences(viewer.user.id, &id, &client(&uri), &data)
+        .set_display_preferences(viewer.user.id, &id, &client, &data)
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

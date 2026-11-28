@@ -707,7 +707,7 @@ async fn jellyfin_web_is_served_with_and_without_compression() {
     let harness = Harness::new().await;
     let root = harness.send(get("/")).await;
     assert!(root.status().is_redirection());
-    assert_eq!(root.headers()[header::LOCATION], "/web/");
+    assert_eq!(root.headers()[header::LOCATION], "web/");
     let compressed = harness
         .send(
             Request::get("/web/")
@@ -738,15 +738,20 @@ async fn jellyfin_web_is_served_with_and_without_compression() {
         page.to_ascii_lowercase().starts_with("<!doctype html"),
         "{page}"
     );
-    let cached = harness
-        .send(
-            Request::get("/web/index.html")
-                .header(header::IF_NONE_MATCH, tag)
-                .body(Body::empty())
-                .expect("a request"),
-        )
-        .await;
+    let revalidate = |tag: String, encoding: &'static str| {
+        Request::get("/web/index.html")
+            .header(header::IF_NONE_MATCH, tag)
+            .header(header::ACCEPT_ENCODING, encoding)
+            .body(Body::empty())
+            .expect("a request")
+    };
+    let tag = tag.to_str().expect("a tag").to_owned();
+    let cached = harness.send(revalidate(tag.clone(), "gzip")).await;
     assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    let weak = harness.send(revalidate(format!("W/{tag}"), "gzip")).await;
+    assert_eq!(weak.status(), StatusCode::NOT_MODIFIED);
+    let other_encoding = harness.send(revalidate(tag, "identity")).await;
+    assert_eq!(other_encoding.status(), StatusCode::OK);
     let config = harness.send(get("/web/config.json")).await;
     assert!(body_json(config).await["themes"].is_array());
     let missing = harness.send(get("/web/no-such-file.js")).await;
@@ -773,8 +778,12 @@ const PROTOCOL_ERROR: u16 = 1002;
 const PIPE_BYTES: usize = 4096;
 
 fn client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    masked_frame(FINAL_BIT | opcode, payload)
+}
+
+fn masked_frame(first: u8, payload: &[u8]) -> Vec<u8> {
     let length = u8::try_from(payload.len()).expect("a short payload");
-    let mut frame = vec![FINAL_BIT | opcode, MASK_BIT | length];
+    let mut frame = vec![first, MASK_BIT | length];
     frame.extend_from_slice(&MASK);
     frame.extend(
         payload
@@ -827,6 +836,7 @@ async fn the_websocket_keeps_the_connection_alive() {
     let (opcode, payload) = server_frame(&mut client).await;
     assert_eq!(opcode, CLOSE_FRAME);
     assert_eq!(payload, GOING_AWAY.to_be_bytes());
+    drop(client);
     task.await.expect("the task").expect("a clean end");
 }
 
@@ -844,7 +854,69 @@ async fn the_websocket_refuses_frames_without_a_mask() {
     let (opcode, payload) = server_frame(&mut client).await;
     assert_eq!(opcode, CLOSE_FRAME);
     assert_eq!(payload, PROTOCOL_ERROR.to_be_bytes());
+    drop(client);
     task.await.expect("the task").expect("a clean end");
+}
+
+const CONTINUATION_FRAME: u8 = 0x0;
+const NORMAL_CLOSE: u16 = 1000;
+const LONG_CONTROL: usize = 126;
+
+#[tokio::test]
+async fn the_websocket_joins_fragments_around_a_ping() {
+    use tokio::io::AsyncWriteExt;
+    let (mut client, server) = tokio::io::duplex(PIPE_BYTES);
+    let (_stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(crate::socket::serve(server, stopped));
+    server_frame(&mut client).await;
+    let mut frames = masked_frame(TEXT_FRAME, br#"{"MessageType":"#);
+    frames.extend(client_frame(PING_FRAME, b"p"));
+    frames.extend(masked_frame(
+        FINAL_BIT | CONTINUATION_FRAME,
+        br#""KeepAlive"}"#,
+    ));
+    frames.extend(client_frame(CLOSE_FRAME, &NORMAL_CLOSE.to_be_bytes()));
+    client.write_all(&frames).await.expect("a write");
+    assert_eq!(server_frame(&mut client).await, (PONG_FRAME, b"p".to_vec()));
+    let (opcode, payload) = server_frame(&mut client).await;
+    assert_eq!(opcode, TEXT_FRAME);
+    let reply: Value = serde_json::from_slice(&payload).expect("JSON");
+    assert_eq!(reply["MessageType"], json!("KeepAlive"));
+    assert_eq!(
+        server_frame(&mut client).await,
+        (CLOSE_FRAME, NORMAL_CLOSE.to_be_bytes().to_vec())
+    );
+    drop(client);
+    task.await.expect("the task").expect("a clean end");
+}
+
+#[tokio::test]
+async fn the_websocket_refuses_long_control_frames_and_bad_text() {
+    use tokio::io::AsyncWriteExt;
+    for frame in [
+        {
+            let mut frame = vec![FINAL_BIT | PING_FRAME, MASK_BIT | 126];
+            frame.extend_from_slice(&u16::try_from(LONG_CONTROL).expect("a length").to_be_bytes());
+            frame.extend_from_slice(&MASK);
+            frame.extend(std::iter::repeat_n(0u8, LONG_CONTROL));
+            (frame, PROTOCOL_ERROR)
+        },
+        (client_frame(CLOSE_FRAME, &[3]), PROTOCOL_ERROR),
+        (client_frame(TEXT_FRAME, &[0xff, 0xfe]), 1007),
+    ] {
+        let (bytes, code) = frame;
+        let (mut client, server) = tokio::io::duplex(PIPE_BYTES);
+        let (_stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(crate::socket::serve(server, stopped));
+        server_frame(&mut client).await;
+        client.write_all(&bytes).await.expect("a write");
+        assert_eq!(
+            server_frame(&mut client).await,
+            (CLOSE_FRAME, code.to_be_bytes().to_vec())
+        );
+        drop(client);
+        task.await.expect("the task").expect("a clean end");
+    }
 }
 
 #[tokio::test]

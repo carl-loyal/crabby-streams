@@ -14,6 +14,7 @@ pub(crate) const MAX_PENDING: usize = 1024;
 pub(crate) const MAX_PENDING_ENTRIES: usize = 8 * MAX_PENDING;
 pub(crate) const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BATCH: usize = 256;
+const MAX_DISPLAY_PREFERENCES: i64 = 256;
 
 pub(crate) enum Durable {
     UpsertUser {
@@ -505,12 +506,20 @@ fn apply_durable(transaction: &Transaction<'_>, write: &Durable) -> Result<(), E
             client,
             data,
         } => {
-            transaction
+            let updated = transaction
                 .prepare_cached(
-                    "INSERT INTO display_preferences (user_id, key, client, data) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT (user_id, key, client) DO UPDATE SET data = excluded.data",
+                    "UPDATE display_preferences SET data = ?4 WHERE user_id = ?1 AND key = ?2 AND client = ?3",
                 )?
                 .execute(params![user.0, key, client, data])?;
+            if updated == 0 {
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO display_preferences (user_id, key, client, data)
+                         SELECT ?1, ?2, ?3, ?4
+                         WHERE (SELECT COUNT(*) FROM display_preferences WHERE user_id = ?1) < ?5",
+                    )?
+                    .execute(params![user.0, key, client, data, MAX_DISPLAY_PREFERENCES])?;
+            }
         }
         Durable::Favourite {
             user,

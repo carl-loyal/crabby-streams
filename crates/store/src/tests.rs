@@ -920,3 +920,29 @@ async fn display_preferences_are_kept_for_each_client() {
         None
     );
 }
+
+#[tokio::test]
+async fn display_preferences_have_a_limit_for_each_user() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    let alice = user(&store, "alice").await;
+    let limit = 256;
+    for index in 0..=limit {
+        store
+            .set_display_preferences(alice.id, &format!("key{index}"), "emby", "{}")
+            .await
+            .expect("stored");
+    }
+    let read = |key: &str| {
+        store
+            .display_preferences(alice.id, key, "emby")
+            .expect("read")
+    };
+    assert_eq!(read("key0").as_deref(), Some("{}"));
+    assert_eq!(read(&format!("key{limit}")), None);
+    store
+        .set_display_preferences(alice.id, "key0", "emby", r#"{"a":1}"#)
+        .await
+        .expect("replaced");
+    assert_eq!(read("key0").as_deref(), Some(r#"{"a":1}"#));
+}
