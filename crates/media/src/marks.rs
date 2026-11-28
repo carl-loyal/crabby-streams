@@ -77,7 +77,22 @@ const SCENE_WORDS: [&str; 11] = [
     "postcredits",
 ];
 const EXTRA_WORDS: [&str; 2] = ["extra", "extras"];
-const INTRO_STING_WORDS: [&str; 2] = ["sting", "stinger"];
+const INTRO_STING: &str = "sting";
+const AFTER_FILLERS: [&str; 13] = [
+    "right",
+    "just",
+    "then",
+    "stay",
+    "tuned",
+    "what",
+    "happens",
+    "and",
+    "extra",
+    "scene",
+    "straight",
+    "shortly",
+    "immediately",
+];
 const TEASER: &str = "teaser";
 const AFTER: &str = "after";
 const CREDIT_WORDS: [&str; 2] = ["credit", "credits"];
@@ -157,9 +172,9 @@ fn kind(title: &str) -> Option<SegmentType> {
     (!teaser && !scene(&rest, kind)).then_some(kind)
 }
 
-fn after_scene(at: usize, next: &[&str]) -> bool {
+fn after_scene(before: &[&str], next: &[&str]) -> bool {
     match next {
-        [] => at == 0,
+        [] => before.iter().all(|word| AFTER_FILLERS.contains(word)),
         [STORY] => true,
         [first, ..] => {
             CREDIT_WORDS.contains(first)
@@ -175,7 +190,7 @@ fn scene(words: &[&str], kind: SegmentType) -> bool {
     let after = words
         .iter()
         .enumerate()
-        .any(|(at, word)| *word == AFTER && after_scene(at, &words[at + 1..]));
+        .any(|(at, word)| *word == AFTER && after_scene(&words[..at], &words[at + 1..]));
     let intro = kind == SegmentType::Intro;
     let only_extra = matches!(words, [word] if EXTRA_WORDS.contains(word));
     let german = words
@@ -186,7 +201,7 @@ fn scene(words: &[&str], kind: SegmentType) -> bool {
         || german
         || words
             .iter()
-            .any(|word| SCENE_WORDS.contains(word) && !(intro && INTRO_STING_WORDS.contains(word)))
+            .any(|word| SCENE_WORDS.contains(word) && !(intro && *word == INTRO_STING))
 }
 
 fn share(part: Duration, whole: Duration, percent: u128) -> bool {
@@ -326,6 +341,15 @@ mod tests {
             "Credits - After End Credits",
             "Ending - Sting",
             "ED - Omake",
+            "Credits - Right After",
+            "Credits - Just After",
+            "Credits - Then After",
+            "Credits - Stay After",
+            "Credits - Stay Tuned After",
+            "Credits - What Happens After",
+            "Credits - And After",
+            "Credits - Extra After",
+            "Intro - Stinger",
             "Abspann - Nach dem Abspann",
         ] {
             assert_eq!(kind(title), None, "{title}");
@@ -336,6 +360,9 @@ mod tests {
             ("OP - Happily Ever After", SegmentType::Intro),
             ("Ending - Morning After", SegmentType::Outro),
             ("Intro (Sting)", SegmentType::Intro),
+            ("Opening - Sting", SegmentType::Intro),
+            ("OP - Sting - Shape of My Heart", SegmentType::Intro),
+            ("ED - Ever After", SegmentType::Outro),
         ] {
             assert_eq!(kind(kept.0), Some(kept.1), "{}", kept.0);
         }
