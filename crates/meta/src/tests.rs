@@ -81,6 +81,14 @@ impl Source for Mock {
     async fn mapping(&self) -> Result<Bytes, Error> {
         Ok(Bytes::from(self.mapping.clone()))
     }
+
+    async fn image(&self, size: &str, file: &str) -> Result<Option<Bytes>, Error> {
+        self.requests
+            .lock()
+            .expect("the requests")
+            .push(format!("image {size} {file}"));
+        Ok(Some(Bytes::from(format!("{size}/{file}"))))
+    }
 }
 
 fn german(query: &HashMap<String, String>) -> bool {
@@ -1000,4 +1008,46 @@ fn dates_are_civil_dates() {
     assert_eq!(date(0), "1970-01-01");
     assert_eq!(date(1_800_000_000), "2027-01-15");
     assert_eq!(date(951_782_400), "2000-02-29");
+}
+
+#[test]
+fn image_sizes_follow_the_requested_width() {
+    assert_eq!(ImageKind::Poster.size(None), "w500");
+    assert_eq!(ImageKind::Poster.size(Some(300)), "w342");
+    assert_eq!(ImageKind::Poster.size(Some(342)), "w342");
+    assert_eq!(ImageKind::Poster.size(Some(2000)), "original");
+    assert_eq!(ImageKind::Backdrop.size(Some(1920)), "original");
+    assert_eq!(ImageKind::Still.size(Some(1)), "w92");
+    assert_eq!(ImageKind::Profile.size(Some(0)), "w185");
+}
+
+#[test]
+fn image_files_are_checked() {
+    assert_eq!(content_type("abcXYZ09.jpg"), Some("image/jpeg"));
+    assert_eq!(content_type("logo.svg"), Some("image/svg+xml"));
+    for bad in ["../x.jpg", "a/b.jpg", "x.gif", ".jpg", "x.jpg?y", "", "x"] {
+        assert_eq!(content_type(bad), None, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn small_images_are_cached() {
+    let mock = Mock::new(|_, _| None);
+    let meta = Meta::new(Arc::clone(&mock));
+    let first = meta
+        .image(ImageKind::Poster, "abc.jpg", Some(200), NOW)
+        .await
+        .expect("an image");
+    assert_eq!(first, Some(Bytes::from("w342/abc.jpg")));
+    meta.image(ImageKind::Poster, "abc.jpg", Some(250), NOW)
+        .await
+        .expect("an image");
+    assert_eq!(mock.count("image"), 1);
+    assert_eq!(
+        meta.image(ImageKind::Poster, "../abc.jpg", None, NOW)
+            .await
+            .expect("no image"),
+        None
+    );
+    assert_eq!(mock.count("image"), 1);
 }

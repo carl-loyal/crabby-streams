@@ -18,6 +18,7 @@ use crate::app::{App, Backend};
 
 mod browse;
 mod catalog;
+mod images;
 
 use catalog::Catalog;
 

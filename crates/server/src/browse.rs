@@ -610,6 +610,50 @@ pub async fn item<B: Backend>(
     }
 }
 
+const IMAGE_SLOTS: [(&str, &str); 2] = [("Primary", "Primary"), ("Logo", "Logo")];
+
+pub async fn image_list<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    Path(id): Path<String>,
+) -> Response {
+    let context = Context::load(&app, &viewer).await;
+    let Some(item) = items::key(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(found) = context.resolve(item, true).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let info = |kind: &str, index: Option<usize>, tag: &Value| {
+        json!({
+            "ImageType": kind,
+            "ImageIndex": index,
+            "ImageTag": tag,
+            "Path": null,
+            "BlurHash": null,
+            "Height": null,
+            "Width": null,
+            "Size": 0,
+        })
+    };
+    let mut images: Vec<Value> = IMAGE_SLOTS
+        .iter()
+        .filter_map(|(field, kind)| {
+            let tag = found["ImageTags"].get(field)?;
+            Some(info(kind, None, tag))
+        })
+        .collect();
+    if let Some(backdrops) = found["BackdropImageTags"].as_array() {
+        images.extend(
+            backdrops
+                .iter()
+                .enumerate()
+                .map(|(index, tag)| info("Backdrop", Some(index), tag)),
+        );
+    }
+    Json(images).into_response()
+}
+
 pub async fn latest<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: Uri) -> Response {
     let params = Params::new(&uri);
     let context = Context::load(&app, &viewer).await;

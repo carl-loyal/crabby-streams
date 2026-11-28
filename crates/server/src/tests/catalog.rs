@@ -22,6 +22,13 @@ impl Source for Catalog {
             "the test catalog has no mapping".to_owned(),
         ))
     }
+
+    async fn image(&self, size: &str, file: &str) -> Result<Option<Bytes>, Error> {
+        if file.starts_with("missing") {
+            return Ok(None);
+        }
+        Ok(Some(Bytes::from(format!("{size}/{file}"))))
+    }
 }
 
 fn movie(id: u32, title: &str, genres: &[u32], date: &str) -> Value {
@@ -34,8 +41,8 @@ fn movie(id: u32, title: &str, genres: &[u32], date: &str) -> Value {
         "release_date": date,
         "genre_ids": genres,
         "original_language": "en",
-        "poster_path": format!("/{id}-poster.jpg"),
-        "backdrop_path": format!("/{id}-backdrop.jpg"),
+        "poster_path": format!("/{id}poster.jpg"),
+        "backdrop_path": format!("/{id}backdrop.jpg"),
         "vote_average": 7.5,
         "vote_count": 100,
         "popularity": f64::from(id),
@@ -52,7 +59,7 @@ fn show(id: u32, name: &str, genres: &[u32], language: &str, date: &str) -> Valu
         "first_air_date": date,
         "genre_ids": genres,
         "original_language": language,
-        "poster_path": format!("/{id}-poster.jpg"),
+        "poster_path": format!("/{id}poster.jpg"),
         "popularity": f64::from(id),
     })
 }

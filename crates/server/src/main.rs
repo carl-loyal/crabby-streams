@@ -1,6 +1,7 @@
 mod app;
 mod browse;
 mod ids;
+mod images;
 mod items;
 mod jellyfin;
 mod link;
@@ -142,6 +143,13 @@ fn router<B: Backend>(app: App<B>) -> Router {
         .get("/Items/Latest", browse::latest::<B>)
         .get("/Items/{s2}", browse::item::<B>)
         .get("/Items/{s2}/Similar", browse::similar::<B>)
+        .get("/Items/{s2}/Images", browse::image_list::<B>)
+        .get("/Items/{s2}/Images/{s4}", images::primary::<B>)
+        .get("/Items/{s2}/Images/{s4}/{s5}", images::indexed::<B>)
+        .get(
+            "/Items/{s2}/Images/{s4}/{s5}/{s6}/{s7}/{s8}/{s9}/{s10}/{s11}",
+            images::long::<B>,
+        )
         .get("/UserItems/Resume", browse::resume::<B>)
         .get("/Shows/NextUp", browse::next_up::<B>)
         .get("/Shows/{s2}/Seasons", browse::seasons::<B>)

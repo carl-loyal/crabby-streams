@@ -1,5 +1,6 @@
 mod anime;
 mod cache;
+mod image;
 mod join;
 mod key;
 mod library;
@@ -12,11 +13,14 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use crabby_config::Language;
+use crabby_config::cache::IMAGE_ENTRIES;
 use crabby_config::library::{ANIME, ITEM_CAP, MOVIES, REFRESH, SHOWS};
+use crabby_egress::Bytes;
 use crabby_store::WatchState;
 use serde_json::Value;
 
 pub use anime::{AnimeEpisode, AnimeIds, Mapping, Numbering, Verdict, verdict};
+pub use image::{ImageKind, content_type};
 pub use key::{Guid, ItemKey, Kind, LibraryKind};
 pub use library::{Libraries, Library, Localized, Page, Query, Sort, sort_name};
 pub use model::{
@@ -35,6 +39,7 @@ const PEOPLE_CAPACITY: usize = 1024;
 const GENRES_CAPACITY: usize = 16;
 const FLAGS_CAPACITY: usize = 65_536;
 const ERRORS_CAPACITY: usize = 4096;
+const MAX_CACHED_IMAGE: usize = 64 * 1024;
 const ERROR_LIFETIME_SECONDS: i64 = 300;
 const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
@@ -95,6 +100,7 @@ pub struct Meta<S> {
     genres: Cache<(Kind, Language), Arc<[Genre]>>,
     anime_flags: Cache<ItemKey, bool>,
     anime_errors: Cache<ItemKey, ()>,
+    images: Cache<(&'static str, String), Bytes>,
 }
 
 type Index = HashMap<ItemKey, Arc<Localized>>;
@@ -146,7 +152,32 @@ impl<S: Source> Meta<S> {
             genres: Cache::new(GENRES_CAPACITY, lifetime),
             anime_flags: Cache::new(FLAGS_CAPACITY, lifetime),
             anime_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
+            images: Cache::new(IMAGE_ENTRIES, lifetime),
         }
+    }
+
+    pub async fn image(
+        &self,
+        kind: ImageKind,
+        file: &str,
+        width: Option<u32>,
+        now: i64,
+    ) -> Result<Option<Bytes>, Error> {
+        if content_type(file).is_none() {
+            return Ok(None);
+        }
+        let size = kind.size(width);
+        let cache_key = (size, file.to_owned());
+        if let Some(bytes) = self.images.get(&cache_key, now) {
+            return Ok(Some(bytes));
+        }
+        let found = self.source.image(size, file).await?;
+        if let Some(bytes) = &found
+            && bytes.len() <= MAX_CACHED_IMAGE
+        {
+            self.images.insert(cache_key, bytes.clone(), now);
+        }
+        Ok(found)
     }
 
     pub fn mapping(&self) -> Arc<Mapping> {

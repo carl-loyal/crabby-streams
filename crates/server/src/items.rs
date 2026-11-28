@@ -17,8 +17,6 @@ const POSTER_RATIO: f64 = 2.0 / 3.0;
 const STILL_RATIO: f64 = 16.0 / 9.0;
 const PERCENT: f64 = 100.0;
 const RATING_STEPS: f64 = 10.0;
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 const NO_ID: &str = "00000000000000000000000000000000";
 const ENDED_STATES: [&str; 2] = ["Ended", "Canceled"];
 const TMDB_SITE: &str = "https://www.themoviedb.org";
@@ -34,10 +32,7 @@ pub fn key(text: &str) -> Option<ItemKey> {
 }
 
 pub fn tag(path: &str) -> String {
-    let digest = path.bytes().fold(FNV_OFFSET, |state, byte| {
-        (state ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
-    });
-    format!("{digest:016x}")
+    path.trim_start_matches('/').to_owned()
 }
 
 pub fn ticks(minutes: u32) -> i64 {

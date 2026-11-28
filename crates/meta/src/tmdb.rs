@@ -20,6 +20,7 @@ use crate::model::{
 const SECOND: Duration = Duration::from_secs(1);
 const MAX_MAPPING_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CAST: usize = 30;
 const MAX_KNOWN_FOR: usize = 40;
 const PLACEHOLDER_PREFIXES: [&str; 2] = ["Episode ", "Folge "];
@@ -35,6 +36,12 @@ pub trait Source: Send + Sync {
     ) -> impl Future<Output = Result<Option<Value>, Error>> + Send;
 
     fn mapping(&self) -> impl Future<Output = Result<Bytes, Error>> + Send;
+
+    fn image(
+        &self,
+        size: &str,
+        file: &str,
+    ) -> impl Future<Output = Result<Option<Bytes>, Error>> + Send;
 }
 
 impl<T: Source> Source for Arc<T> {
@@ -48,6 +55,14 @@ impl<T: Source> Source for Arc<T> {
 
     fn mapping(&self) -> impl Future<Output = Result<Bytes, Error>> + Send {
         self.as_ref().mapping()
+    }
+
+    fn image(
+        &self,
+        size: &str,
+        file: &str,
+    ) -> impl Future<Output = Result<Option<Bytes>, Error>> + Send {
+        self.as_ref().image(size, file)
     }
 }
 
@@ -110,6 +125,34 @@ impl Source for Live {
         response
             .bytes_limited(MAX_MAPPING_BYTES)
             .await
+            .map_err(transport)
+    }
+
+    async fn image(&self, size: &str, file: &str) -> Result<Option<Bytes>, Error> {
+        let url = format!("{}/{size}/{file}", tmdb::IMAGE_URL);
+        let response = self
+            .anonymous
+            .get(&url)
+            .map_err(transport)?
+            .send()
+            .await
+            .map_err(transport)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response = response.success().map_err(transport)?;
+        let is_image = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("image/"));
+        if !is_image {
+            return Err(Error::Malformed("the image response is not an image"));
+        }
+        response
+            .bytes_limited(MAX_IMAGE_BYTES)
+            .await
+            .map(Some)
             .map_err(transport)
     }
 }
