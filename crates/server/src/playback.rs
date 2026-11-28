@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 
 use axum::Json;
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use crabby_media::{
     Allow, AudioPlan, Decision, DeliveryMethod, DeviceProfile, Kind, MediaInfo, Method, Preference,
-    Request, StreamInfo, SubtitleDelivery, Unplayable, VideoPlan, container_names, decide,
-    default_tracks,
+    ProfileType, Request, StreamInfo, SubtitleDelivery, Unplayable, VideoPlan, container_names,
+    decide, default_tracks, same_language,
 };
 use crabby_meta::ItemKey;
 use crabby_pipeline::Upstream;
@@ -26,6 +26,10 @@ const NO_COMPATIBLE_STREAM: &str = "NoCompatibleStream";
 const MAX_SUBTITLE_CHOICES: usize = 32;
 const PREFERRED_MP4: &str = "mp4";
 const HLS: &str = "hls";
+const HTTP: &str = "http";
+const FFMPEG_TS: &str = "mpegts";
+const UNKNOWN_RANGE: &str = "Unknown";
+const NO_SPATIAL_FORMAT: &str = "None";
 const TS_CONTAINER: &str = "ts";
 const MP4_CONTAINER: &str = "mp4";
 const COPY: &str = "copy";
@@ -86,7 +90,16 @@ fn track(value: Option<Value>) -> Option<Option<usize>> {
 
 fn asked(body: &Value, query: &HashMap<String, String>) -> Asked {
     let profile: Option<DeviceProfile> =
-        field(body, query, "DeviceProfile").and_then(|value| serde_json::from_value(value).ok());
+        field(body, query, "DeviceProfile").and_then(|value| match serde_json::from_value(value) {
+            Ok(profile) => Some(profile),
+            Err(error) => {
+                eprintln!(
+                    "{}: the device profile cannot be read: {error}",
+                    crate::NAME
+                );
+                None
+            }
+        });
     let profiled = profile.is_some();
     let profile = profile.unwrap_or_default();
     let get = |name: &str| field(body, query, name);
@@ -125,7 +138,14 @@ fn container(info: &MediaInfo) -> String {
     if names.contains(&PREFERRED_MP4) {
         return PREFERRED_MP4.to_owned();
     }
-    names.first().copied().unwrap_or_default().to_owned()
+    match names.first().copied().unwrap_or_default() {
+        FFMPEG_TS => TS_CONTAINER.to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+fn int32(value: Option<u64>) -> Option<i32> {
+    value.map(|value| i32::try_from(value).unwrap_or(i32::MAX))
 }
 
 fn ticks(seconds: f64) -> i64 {
@@ -135,6 +155,7 @@ fn ticks(seconds: f64) -> i64 {
 
 fn stream_type(stream: &StreamInfo) -> Option<&'static str> {
     match stream.kind {
+        Kind::Video(_) if stream.picture() => Some("EmbeddedImage"),
         Kind::Video(_) => Some("Video"),
         Kind::Audio(_) => Some("Audio"),
         Kind::Subtitle(_) => Some("Subtitle"),
@@ -164,6 +185,17 @@ struct Links<'a> {
     item: &'a str,
     token: &'a str,
     device: &'a str,
+    original: Option<&'a str>,
+}
+
+impl Links<'_> {
+    fn query(&self) -> String {
+        format!(
+            "DeviceId={}&api_key={}",
+            encoded(self.device),
+            encoded(self.token)
+        )
+    }
 }
 
 fn stream_dto(
@@ -172,6 +204,10 @@ fn stream_dto(
     delivery: Option<&(DeliveryMethod, String)>,
 ) -> Option<Value> {
     let kind = stream_type(stream)?;
+    let original = matches!(stream.kind, Kind::Audio(_))
+        && links
+            .original
+            .is_some_and(|code| same_language(stream.language.as_deref(), code));
     let mut dto = json!({
         "Codec": stream.codec,
         "Language": stream.language,
@@ -180,11 +216,17 @@ fn stream_dto(
         "IsDefault": stream.default,
         "IsForced": stream.forced,
         "IsHearingImpaired": stream.hearing_impaired,
+        "IsOriginal": original,
         "IsExternal": false,
         "IsInterlaced": false,
+        "IsTextSubtitleStream": false,
+        "SupportsExternalStream": false,
+        "VideoRange": UNKNOWN_RANGE,
+        "VideoRangeType": UNKNOWN_RANGE,
+        "AudioSpatialFormat": NO_SPATIAL_FORMAT,
         "Type": kind,
         "Index": stream.index,
-        "BitRate": stream.bit_rate,
+        "BitRate": int32(stream.bit_rate),
         "Profile": stream.profile,
     });
     match &stream.kind {
@@ -218,11 +260,10 @@ fn stream_dto(
                 dto["DeliveryMethod"] = json!(method.name());
                 if *method == DeliveryMethod::External {
                     dto["DeliveryUrl"] = json!(format!(
-                        "/Videos/{item}/{item}/Subtitles/{index}/0/Stream.{format}?DeviceId={device}&api_key={token}",
+                        "/Videos/{item}/{item}/Subtitles/{index}/0/Stream.{format}?{query}",
                         item = links.item,
                         index = stream.index,
-                        device = encoded(links.device),
-                        token = encoded(links.token),
+                        query = links.query(),
                     ));
                     dto["IsExternalUrl"] = json!(false);
                 }
@@ -233,7 +274,7 @@ fn stream_dto(
     Some(dto)
 }
 
-fn attachments(info: &MediaInfo, item: &str) -> Vec<Value> {
+fn attachments(info: &MediaInfo, links: &Links<'_>) -> Vec<Value> {
     info.streams
         .iter()
         .filter_map(|stream| {
@@ -245,7 +286,12 @@ fn attachments(info: &MediaInfo, item: &str) -> Vec<Value> {
                 "Index": stream.index,
                 "FileName": attachment.file_name,
                 "MimeType": attachment.mime_type,
-                "DeliveryUrl": format!("/Videos/{item}/{item}/Attachments/{}", stream.index),
+                "DeliveryUrl": format!(
+                    "/Videos/{item}/{item}/Attachments/{index}?{query}",
+                    item = links.item,
+                    index = stream.index,
+                    query = links.query(),
+                ),
             }))
         })
         .collect()
@@ -302,10 +348,15 @@ fn chosen(info: &MediaInfo, request: &Request<'_>, profiled: bool) -> Result<Dec
                 format: stream.codec.clone(),
             })
     });
+    let audio = request.audio.filter(|index| {
+        info.streams
+            .iter()
+            .any(|stream| stream.index == *index && matches!(stream.kind, Kind::Audio(_)))
+    });
     Ok(Decision {
         method: Method::DirectPlay,
         reasons: Vec::new(),
-        audio: request.audio,
+        audio,
         output: None,
         subtitle,
     })
@@ -326,7 +377,7 @@ fn codec_names(info: &MediaInfo, decision: &Decision) -> (String, String) {
         VideoPlan::Copy => info
             .streams
             .iter()
-            .find(|stream| matches!(stream.kind, Kind::Video(_)))
+            .find(|stream| matches!(stream.kind, Kind::Video(_)) && !stream.picture())
             .map(|stream| stream.codec.clone())
             .unwrap_or_else(|| COPY.to_owned()),
         VideoPlan::Encode(encode) => encode.codec.name().to_owned(),
@@ -347,6 +398,7 @@ struct Answer<'a, M> {
     token: &'a str,
     device: &'a str,
     session: &'a str,
+    transcodable: bool,
 }
 
 fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
@@ -356,6 +408,7 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
         item: answer.item,
         token: answer.token,
         device: answer.device,
+        original: answer.opened.original_language.as_deref(),
     };
     let streams: Vec<Value> = info
         .streams
@@ -378,7 +431,7 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
         "IgnoreDts": false,
         "IgnoreIndex": false,
         "GenPtsInput": false,
-        "SupportsTranscoding": decision.output.is_some(),
+        "SupportsTranscoding": answer.transcodable,
         "SupportsDirectStream": direct,
         "SupportsDirectPlay": direct,
         "IsInfiniteStream": false,
@@ -389,9 +442,9 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
         "SupportsProbing": true,
         "VideoType": "VideoFile",
         "MediaStreams": streams,
-        "MediaAttachments": attachments(info, answer.item),
+        "MediaAttachments": attachments(info, &links),
         "Formats": [],
-        "Bitrate": info.bit_rate,
+        "Bitrate": int32(info.bit_rate),
         "RequiredHttpHeaders": {},
         "DefaultAudioStreamIndex": decision.audio,
         "DefaultSubtitleStreamIndex": decision
@@ -399,6 +452,7 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
             .as_ref()
             .map_or(NO_STREAM, |subtitle| i64::try_from(subtitle.index).unwrap_or(NO_STREAM)),
         "HasSegments": false,
+        "TranscodingSubProtocol": HTTP,
     });
     if let Some(output) = &decision.output {
         let (video, audio) = codec_names(info, decision);
@@ -440,16 +494,16 @@ pub async fn playback_info<B: Backend>(
     Path(id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let Some(key) =
         items::key(&id).filter(|key| matches!(key, ItemKey::Movie(_) | ItemKey::Episode { .. }))
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if body.len() > MAX_BODY {
+    let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
+    };
     let body: Value = if body.is_empty() {
         Value::Object(Map::new())
     } else {
@@ -464,6 +518,16 @@ pub async fn playback_info<B: Backend>(
     }
     let query = web::query(&uri);
     let asked = asked(&body, &query);
+    if !asked.profiled && !asked.allow.direct_play {
+        return failure(NO_COMPATIBLE_STREAM);
+    }
+    let transcodable = asked.allow.transcode
+        && (!asked.profiled
+            || asked
+                .profile
+                .transcoding_profiles
+                .iter()
+                .any(|profile| profile.kind == ProfileType::Video));
     let opened = match app.play.open(&app.meta, key, viewer.taste(), now).await {
         Ok(opened) => opened,
         Err(error) => {
@@ -522,6 +586,7 @@ pub async fn playback_info<B: Backend>(
         token: &token,
         device: &authorization.client.device_id,
         session: &session,
+        transcodable,
     });
     let (audio, subtitle, max_bitrate) = (request.audio, request.subtitle, request.max_bitrate);
     app.play.remember(Remembered {

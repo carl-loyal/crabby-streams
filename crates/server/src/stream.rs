@@ -56,10 +56,22 @@ pub async fn visible<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey, no
         ItemKey::Episode { show, .. } => ItemKey::Show(show),
         _ => key,
     };
-    matches!(
+    let shown = matches!(
         app.meta.summary(title, viewer.language, now).await,
         Ok(summary) if !summary.anime || viewer.anime
-    )
+    );
+    match key {
+        ItemKey::Episode {
+            show,
+            season,
+            episode,
+        } if shown => app
+            .meta
+            .episode(show, season, episode, viewer.language, now)
+            .await
+            .is_ok(),
+        _ => shown,
+    }
 }
 
 fn own_session<B: Backend>(
@@ -70,8 +82,8 @@ fn own_session<B: Backend>(
 ) -> Option<Arc<Play<Media<B>>>> {
     let id = query.get(SESSION_KEY)?;
     app.play
-        .session(id)
-        .filter(|play| play.user == viewer.user.id && play.opened.key == key)
+        .session(id, viewer.user.id, web::now())
+        .filter(|play| play.opened.key == key)
 }
 
 async fn opened<B: Backend>(

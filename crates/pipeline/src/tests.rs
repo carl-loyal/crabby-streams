@@ -382,6 +382,21 @@ async fn flights_evict_only_finished_entries() {
 }
 
 #[tokio::test]
+async fn renew_replaces_only_a_stale_value() {
+    let flights: Flights<u32, u32, String> = Flights::new(4);
+    let mut first = flights.start(1, async { Ok(1) });
+    assert_eq!(first.wait().await, Some(Ok(1)));
+    let mut kept = flights.renew(1, |value| *value == 1, async { Ok(2) });
+    assert_eq!(kept.wait().await, Some(Ok(1)));
+    let mut renewed = flights.renew(1, |value| *value == 2, async { Ok(3) });
+    assert_eq!(renewed.wait().await, Some(Ok(3)));
+    let running = flights.start(2, std::future::pending());
+    let joined = flights.renew(2, |_| false, async { Ok(4) });
+    assert_eq!(running.peek(), None);
+    assert_eq!(joined.peek(), None);
+}
+
+#[tokio::test]
 async fn a_panicked_flight_runs_again() {
     let flights: Flights<u32, u32, String> = Flights::new(2);
     let mut broken = flights.start(1, async { panic!("the work failed") });

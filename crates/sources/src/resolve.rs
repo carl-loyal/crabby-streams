@@ -21,6 +21,7 @@ use crate::torbox::{Download, TorBox};
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const CACHED_WAIT: Duration = Duration::from_secs(60);
 const LINK_LIFETIME_SECONDS: i64 = 50 * 60;
+const LINK_RESERVE_SECONDS: i64 = 30 * 60;
 const MAX_NZB_BYTES: u64 = 64 * 1024 * 1024;
 const HTTP_OK: u16 = 200;
 
@@ -125,7 +126,10 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         now: i64,
     ) -> Result<Resolved<C>, Error> {
         let key = (found.identity.clone(), wanted);
-        if let Some(link) = self.links.get(&key, now) {
+        if let Some(link) = self
+            .links
+            .get(&key, now.saturating_add(LINK_RESERVE_SECONDS))
+        {
             self.store
                 .use_download(link.kind, link.download, now)
                 .await?;

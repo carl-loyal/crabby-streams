@@ -23,8 +23,12 @@ impl<V, E> Entry<V, E> {
         self.receiver.borrow().is_some() || self.abandoned()
     }
 
-    fn failed(&self) -> bool {
-        matches!(&*self.receiver.borrow(), Some(Err(_))) || self.abandoned()
+    fn kept<S: FnOnce(&V) -> bool>(&self, keep: S) -> bool {
+        match &*self.receiver.borrow() {
+            Some(Ok(value)) => keep(value),
+            Some(Err(_)) => false,
+            None => !self.abandoned(),
+        }
     }
 }
 
@@ -101,9 +105,17 @@ where
     where
         F: Future<Output = Result<V, E>> + Send + 'static,
     {
+        self.renew(key, |_| true, work)
+    }
+
+    pub fn renew<F, S>(&self, key: K, keep: S, work: F) -> Flight<V, E>
+    where
+        F: Future<Output = Result<V, E>> + Send + 'static,
+        S: FnOnce(&V) -> bool,
+    {
         let mut inner = lock(&self.inner);
         if let Some(entry) = inner.entries.get(&key)
-            && !entry.failed()
+            && entry.kept(keep)
         {
             return Flight(entry.receiver.clone());
         }

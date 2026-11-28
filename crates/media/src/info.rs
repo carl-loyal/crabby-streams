@@ -23,6 +23,13 @@ pub struct StreamInfo {
     pub kind: Kind,
 }
 
+impl StreamInfo {
+    pub fn picture(&self) -> bool {
+        matches!(self.kind, Kind::Video(_))
+            && crate::decide::IMAGE_CODECS.contains(&self.codec.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Video(Video),

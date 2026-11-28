@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE};
 use super::{Harness, body_json, signed, text, web_header};
 use crate::items::{TICKS_PER_SECOND, id};
-use crate::play::Releases;
+use crate::play::{Opening, Releases};
+use crate::web;
 
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
 const CLIP_SECONDS: i64 = 6;
@@ -33,6 +34,21 @@ const BROKEN: &str = "Broken.Release.2016.1080p.WEB-DL-GRP";
 const WORKING: &str = "Working.Release.2016.1080p.WEB-DL-GRP";
 const BROKEN_HASH: &str = "1111111111111111111111111111111111111111";
 const WORKING_HASH: &str = "2222222222222222222222222222222222222222";
+const REQUIRED_STREAM_FIELDS: [&str; 10] = [
+    "IsOriginal",
+    "IsTextSubtitleStream",
+    "SupportsExternalStream",
+    "VideoRange",
+    "VideoRangeType",
+    "AudioSpatialFormat",
+    "IsInterlaced",
+    "IsExternal",
+    "IsDefault",
+    "Index",
+];
+const MISSING_MOVIE: u32 = 999_999;
+const USER_SESSIONS: usize = 16;
+const MISSING_EPISODE: u16 = 99;
 const SESSION_DIGITS: usize = 32;
 const EPISODE_MINUTES: u32 = 50;
 const EMPTY_MOVIE: &str = "Brave Test";
@@ -100,12 +116,15 @@ impl Releases for Clips {
         vec![found(BROKEN, BROKEN_HASH), found(WORKING, WORKING_HASH)]
     }
 
-    async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Clip, String> {
+    async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Opening<Clip>, String> {
         self.opens.fetch_add(1, Ordering::SeqCst);
         if found.title == BROKEN {
             return Err("a dead link".to_owned());
         }
-        Ok(Clip)
+        Ok(Opening {
+            media: Clip,
+            expires: None,
+        })
     }
 }
 
@@ -250,6 +269,23 @@ async fn playback_info_probes_the_first_working_release_and_reuses_it() {
     assert_eq!(video["Width"], json!(CLIP_WIDTH));
     assert_eq!(video["VideoRangeType"], json!("SDR"));
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(-1));
+    assert_eq!(source["SupportsTranscoding"], json!(true));
+    assert_eq!(source["TranscodingSubProtocol"], json!("http"));
+    for stream in source["MediaStreams"].as_array().expect("the streams") {
+        for name in REQUIRED_STREAM_FIELDS {
+            assert!(!stream[name].is_null(), "{name} is missing");
+        }
+    }
+    let audio = &source["MediaStreams"][1];
+    assert_eq!(audio["Type"], json!("Audio"));
+    assert_eq!(audio["IsOriginal"], json!(true));
+    assert_eq!(audio["VideoRange"], json!("Unknown"));
+    assert_eq!(video["IsOriginal"], json!(false));
+    let attachment = source["MediaAttachments"][0]["DeliveryUrl"]
+        .as_str()
+        .expect("an attachment URL");
+    assert!(attachment.contains(&format!("api_key={}", client.token)));
+    assert!(attachment.contains("DeviceId=web-1"));
 
     let searched = client.harness.releases.searched();
     assert_eq!(searched.len(), 1);
@@ -279,7 +315,14 @@ async fn playback_info_probes_the_first_working_release_and_reuses_it() {
     assert!(url.contains(&format!("PlaySessionId={other}")));
     assert!(url.contains(&format!("api_key={}", client.token)));
     assert!(url.contains("DeviceId=web-1"));
-    assert!(client.harness.play.session(other).is_some());
+    let user = client.harness.user.id;
+    assert!(
+        client
+            .harness
+            .play
+            .session(other, user, web::now())
+            .is_some()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -292,7 +335,13 @@ async fn playback_info_searches_an_episode_with_its_numbers_and_air_date() {
     };
     let (status, value) = client.info(episode, &json!({})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["MediaSources"][0]["Id"], json!(id(episode)));
+    let source = &value["MediaSources"][0];
+    assert_eq!(source["Id"], json!(id(episode)));
+    assert_eq!(source["SupportsDirectPlay"], json!(true));
+    assert_eq!(source["SupportsTranscoding"], json!(true));
+    assert_eq!(source["DefaultAudioStreamIndex"], json!(1));
+    assert_eq!(source["MediaStreams"][2]["DeliveryMethod"], json!("Embed"));
+    assert!(source.get("TranscodingUrl").is_none());
     let searched = client.harness.releases.searched();
     let (query, title) = &searched[0];
     let wanted = Wanted::Episode {
@@ -332,6 +381,22 @@ async fn playback_info_refuses_missing_hidden_and_unplayable_items() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = client.info(ItemKey::Show(COASTLINE), &json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = client
+        .info(ItemKey::Movie(MISSING_MOVIE), &direct_profile())
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let missing = ItemKey::Episode {
+        show: COASTLINE,
+        season: 1,
+        episode: MISSING_EPISODE,
+    };
+    let (status, _) = client.info(missing, &direct_profile()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, value) = client
+        .info(ItemKey::Movie(ARRIVAL), &json!({"EnableDirectPlay": false}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["ErrorCode"], json!("NoCompatibleStream"));
 
     let response = client
         .harness
@@ -648,4 +713,26 @@ async fn subtitles_and_attachments_come_from_the_file() {
     assert_eq!(attachment.status(), StatusCode::OK);
     assert_eq!(header_text(&attachment, header::CONTENT_TYPE), "text/plain");
     assert_eq!(text(attachment).await, ATTACHMENT_TEXT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_keeps_only_the_most_recently_used_sessions() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let user = client.harness.user.id;
+    let (first, _) = client.session(movie, &transcode_profile()).await;
+    let (second, _) = client.session(movie, &transcode_profile()).await;
+    for _ in 0..USER_SESSIONS - 1 {
+        assert!(
+            client
+                .harness
+                .play
+                .session(&first, user, web::now())
+                .is_some()
+        );
+        client.session(movie, &transcode_profile()).await;
+    }
+    let play = &client.harness.play;
+    assert!(play.session(&first, user, web::now()).is_some());
+    assert!(play.session(&second, user, web::now()).is_none());
 }
