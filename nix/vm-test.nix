@@ -27,8 +27,10 @@ let
           -out $out/server.pem
       '';
 
-  secretFiles = builtins.mapAttrs (
-    name: value: pkgs.writeText "crabby-streams-${name}" value
+  secretDirectory = "/run/crabby-streams-test-secrets";
+  secretFiles = builtins.mapAttrs (name: _: "${secretDirectory}/${name}") secrets;
+  secretRules = pkgs.lib.mapAttrsToList (
+    name: value: "f ${secretDirectory}/${name} 0400 root root - ${value}"
   ) secrets;
 
   mock =
@@ -102,6 +104,8 @@ in
 
     networking.hosts."127.0.0.1" = hosts;
 
+    systemd.tmpfiles.rules = [ "d ${secretDirectory} 0700 root root -" ] ++ secretRules;
+
     systemd.services.mock = {
       wantedBy = [ "multi-user.target" ];
       before = [ "crabby-streams.service" ];
@@ -139,9 +143,14 @@ in
 
     security = machine.succeed("systemd-analyze security crabby-streams.service")
     level = re.search(r"Overall exposure level for crabby-streams.service: ([0-9.]+)", security)
-    assert level and float(level.group(1)) <= 2.0, security
+    assert level and float(level.group(1)) <= 1.5, security
 
-    machine.succeed("systemctl restart crabby-streams.service")
+    first = machine.succeed("systemctl show -P MainPID crabby-streams.service").strip()
+    machine.succeed("systemctl kill -s KILL crabby-streams.service")
+    machine.wait_until_succeeds(
+        f"test $(systemctl show -P MainPID crabby-streams.service) -ne {first}"
+        " && test $(systemctl show -P MainPID crabby-streams.service) -ne 0"
+    )
     machine.wait_for_open_port(8096)
     machine.succeed("curl -sf http://127.0.0.1:8096/health")
 

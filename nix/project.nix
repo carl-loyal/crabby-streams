@@ -193,7 +193,7 @@ let
         sed 's/^M/M%/' $out/authority.pem > $out/broken.pem
       '';
 
-  module = import ./module.nix {
+  module = lib.modules.importApply ./module.nix {
     packages.${pkgs.stdenv.hostPlatform.system}.default = package;
   };
 
@@ -301,6 +301,16 @@ in
     inherit package;
 
     vm = vmTest;
+
+    module = import ./module-checks.nix {
+      inherit
+        pkgs
+        lib
+        jobserver
+        module
+        packageWithSettings
+        ;
+    };
 
     clippy = craneLib.cargoClippy (
       crateArgs

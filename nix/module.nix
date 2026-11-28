@@ -9,13 +9,46 @@ let
   cfg = config.services.crabby-streams;
   inherit (cfg.package) settings;
   hardware = settings.media.encoder != "software";
+  jobserver = pkgs.callPackage ./jobserver { };
+  withJobserver =
+    derivation:
+    derivation.overrideAttrs (previous: {
+      nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
+    });
+  indexers = (settings.sources.torznab or [ ]) ++ (settings.sources.newznab or [ ]);
+  indexerNames = map (indexer: "indexer-${indexer.name}") (
+    lib.filter (indexer: indexer."api-key") indexers
+  );
+  nntpNames = [
+    "torbox-nntp-username"
+    "torbox-nntp-password"
+  ];
   required = [
     "torbox-api-key"
     "tmdb-read-token"
     "oidc-client-secret"
     "storage-key"
-  ];
+  ]
+  ++ indexerNames
+  ++ lib.optionals settings.usenet."direct-streaming" nntpNames;
+  known = required ++ nntpNames;
   missing = lib.filter (name: !(cfg.credentials ? ${name})) required;
+  unknown = lib.filter (name: !(lib.elem name known)) (lib.attrNames cfg.credentials);
+  filesPerConnection = 8;
+  reservedFiles = 4096;
+  restartDelay = "5s";
+  fontCache = withJobserver (pkgs.makeFontsCache { fontDirectories = cfg.fonts; });
+  fontConfig = withJobserver (
+    pkgs.writeText "crabby-streams-fonts.conf" ''
+      <?xml version="1.0"?>
+      <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+      <fontconfig>
+        <include ignore_missing="yes">${pkgs.fontconfig.out}/etc/fonts/conf.d</include>
+        ${lib.concatMapStrings (font: "<dir>${font}</dir>") cfg.fonts}
+        <cachedir>${fontCache}</cachedir>
+      </fontconfig>
+    ''
+  );
 in
 {
   options.services.crabby-streams = {
@@ -32,7 +65,7 @@ in
     };
 
     credentials = lib.mkOption {
-      type = lib.types.attrsOf lib.types.path;
+      type = lib.types.attrsOf lib.types.externalPath;
       default = { };
       example = lib.literalExpression ''
         {
@@ -42,7 +75,8 @@ in
       '';
       description = ''
         The secret files of the server. Each name is the fixed name of one
-        secret. The service gets the files with LoadCredential.
+        secret. The service gets the files with LoadCredential. Each path
+        must be an absolute path outside the Nix store.
       '';
     };
 
@@ -63,6 +97,10 @@ in
         assertion = missing == [ ];
         message = "services.crabby-streams.credentials needs ${lib.concatStringsSep ", " missing}";
       }
+      {
+        assertion = unknown == [ ];
+        message = "services.crabby-streams.credentials has unknown names: ${lib.concatStringsSep ", " unknown}";
+      }
     ];
 
     systemd.services.crabby-streams = {
@@ -71,11 +109,12 @@ in
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
 
-      environment.FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = cfg.fonts; };
+      environment.FONTCONFIG_FILE = fontConfig;
 
       serviceConfig = {
         ExecStart = lib.getExe cfg.package;
         Restart = "on-failure";
+        RestartSec = restartDelay;
         DynamicUser = true;
         User = "crabby-streams";
         Group = "crabby-streams";
@@ -83,11 +122,11 @@ in
         StateDirectoryMode = "0700";
         LoadCredential = lib.mapAttrsToList (name: path: "${name}:${path}") cfg.credentials;
         UMask = "0077";
-        LimitNOFILE = 16384;
+        LimitNOFILE = filesPerConnection * settings."max-connections" + reservedFiles;
 
         SupplementaryGroups = lib.optional hardware "render";
         DevicePolicy = "closed";
-        DeviceAllow = lib.optional hardware "${settings."render-node"} rw";
+        DeviceAllow = lib.optional hardware "char-drm rw";
         PrivateDevices = !hardware;
 
         CapabilityBoundingSet = "";

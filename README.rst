@@ -22,7 +22,7 @@ has the default settings. To change a setting, build the package with
 
 .. code-block:: nix
 
-   crabby-streams.withSettings {
+   crabby-streams.packages.x86_64-linux.default.withSettings {
      listen = "[::]:8096";
      public-url = "https://media.example.org";
    }
@@ -55,6 +55,44 @@ the key, the users must log in again:
 .. code-block:: console
 
    openssl rand -base64 48 > storage-key
+
+NixOS module
+============
+
+The flake has the module ``nixosModules.default``. The module makes the
+service ``crabby-streams`` with its own user and the systemd hardening:
+
+.. code-block:: nix
+
+   services.crabby-streams = {
+     enable = true;
+     package = crabby-streams.packages.x86_64-linux.default.withSettings {
+       public-url = "https://media.example.org";
+     };
+     credentials = {
+       torbox-api-key = "/run/secrets/torbox-api-key";
+       tmdb-read-token = "/run/secrets/tmdb-read-token";
+       oidc-client-secret = "/run/secrets/oidc-client-secret";
+       storage-key = "/run/secrets/storage-key";
+     };
+   };
+
+Each credential is the path of a secret file outside the Nix store. The
+module stops the build if a necessary secret is missing or if a name is not
+known.
+
+The encoder ``qsv`` needs the Intel media driver. Add the driver to the
+graphics settings of the host:
+
+.. code-block:: nix
+
+   hardware.graphics = {
+     enable = true;
+     extraPackages = [ pkgs.intel-media-driver pkgs.vpl-gpu-rt ];
+   };
+
+``services.crabby-streams.fonts`` gives the fallback fonts for the subtitles
+that the server renders.
 
 State
 =====

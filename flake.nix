@@ -72,7 +72,7 @@
 
       checks = forAllSystems (system: project.${system}.checks);
 
-      nixosModules.default = import ./nix/module.nix { inherit (self) packages; };
+      nixosModules.default = lib.modules.importApply ./nix/module.nix { inherit (self) packages; };
 
       devShells = forAllSystems (system: {
         default = project.${system}.devShell;
