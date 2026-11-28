@@ -78,20 +78,23 @@ impl HttpBody for Timed {
 }
 
 pub fn body_status(error: &axum::Error) -> axum::http::StatusCode {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(current) = cause {
-        if current
+    let chain = || {
+        std::iter::successors(
+            Some(error as &(dyn std::error::Error + 'static)),
+            |current| current.source(),
+        )
+    };
+    if chain().any(|current| {
+        current
             .downcast_ref::<io::Error>()
             .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
-        {
-            return axum::http::StatusCode::REQUEST_TIMEOUT;
-        }
-        if current.downcast_ref::<hyper::Error>().is_some() {
-            return axum::http::StatusCode::BAD_REQUEST;
-        }
-        cause = current.source();
+    }) {
+        axum::http::StatusCode::REQUEST_TIMEOUT
+    } else if chain().any(|current| current.downcast_ref::<hyper::Error>().is_some()) {
+        axum::http::StatusCode::BAD_REQUEST
+    } else {
+        axum::http::StatusCode::PAYLOAD_TOO_LARGE
     }
-    axum::http::StatusCode::PAYLOAD_TOO_LARGE
 }
 
 fn dropped(error: &io::Error) -> bool {
