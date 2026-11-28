@@ -1,4 +1,8 @@
-use axum::body::Body;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use axum::body::{Body, Bytes};
 use axum::http::StatusCode;
 use crabby_meta::{ItemKey, Kind, LibraryKind};
 use serde_json::{Value, json};
@@ -596,4 +600,41 @@ async fn the_bitrate_test_sends_the_asked_number_of_zero_bytes() {
         .send(super::get("/Playback/BitrateTest"))
         .await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+}
+
+struct StalledBody {
+    started: bool,
+}
+
+impl futures_core::Stream for StalledBody {
+    type Item = Result<Bytes, io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.started {
+            return Poll::Ready(Some(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "a slow body",
+            ))));
+        }
+        self.started = true;
+        Poll::Ready(Some(Ok(Bytes::from_static(b"{"))))
+    }
+}
+
+#[tokio::test]
+async fn each_route_that_reads_a_body_answers_a_slow_body_with_a_request_timeout() {
+    let client = Client::new().await;
+    let arrival = id(ItemKey::Movie(ARRIVAL));
+    for path in [
+        format!("/UserItems/{arrival}/UserData"),
+        "/DisplayPreferences/usersettings?client=emby".to_owned(),
+        "/Users/AuthenticateWithQuickConnect".to_owned(),
+        format!("/Items/{arrival}/PlaybackInfo"),
+        "/Sessions/Playing".to_owned(),
+        "/link/authorize".to_owned(),
+    ] {
+        let body = Body::from_stream(StalledBody { started: false });
+        let (status, _) = client.call("POST", &path, body).await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{path}");
+    }
 }

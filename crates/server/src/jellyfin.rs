@@ -9,8 +9,10 @@ use crabby_store::{Device, User};
 use serde_json::{Value, json};
 
 use crate::ids;
+use crate::listen::LimitedBody;
 use crate::web::{self, iso8601, now};
 
+const MAX_QUICK_CONNECT_BODY: usize = 4 * 1024;
 const AUTHENTICATION_PROVIDER: &str =
     "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 const PASSWORD_RESET_PROVIDER: &str =
@@ -219,7 +221,7 @@ pub async fn authorize<T: Transport>(
 
 pub async fn authenticate_with_quick_connect<T: Transport>(
     State(auth): Shared<T>,
-    body: axum::body::Bytes,
+    LimitedBody(body): LimitedBody<MAX_QUICK_CONNECT_BODY>,
 ) -> Response {
     let secret = serde_json::from_slice::<Value>(&body)
         .ok()
