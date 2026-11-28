@@ -879,6 +879,9 @@ fn links_expire_and_are_bounded() {
     assert!(links.get(&key("c"), NOW + 10).is_none());
     links.forget(DownloadKind::Torrent, 2);
     assert!(links.get(&key("b"), NOW).is_none());
+    links.insert(key("d"), link(4));
+    links.remove(&key("d"));
+    assert!(links.get(&key("d"), NOW).is_none());
 }
 
 #[test]

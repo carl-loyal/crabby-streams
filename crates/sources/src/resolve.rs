@@ -76,6 +76,10 @@ impl<H: Http> Resolver<H> {
 }
 
 impl<H: Http, C: Connect> Resolver<H, C> {
+    pub fn forget(&self, found: &Found, wanted: Wanted) {
+        self.links.remove(&(found.identity.clone(), wanted));
+    }
+
     pub fn with_direct<D: Connect>(self, pool: Arc<Pool<D>>) -> Resolver<H, D> {
         Resolver {
             torbox: self.torbox,

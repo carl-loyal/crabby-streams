@@ -28,7 +28,17 @@ const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
 const MAX_SESSIONS: usize = 64;
 const MAX_OPENED: usize = 16;
-const LEASE_INTERVAL_SECONDS: i64 = 10 * 60;
+const MAX_LEASE_INTERVAL_SECONDS: u64 = 10 * 60;
+const LEASES_PER_IDLE_TIME: u64 = 4;
+const LEASE_INTERVAL_SECONDS: i64 = {
+    let share = torbox::IDLE_REMOVAL.as_secs() / LEASES_PER_IDLE_TIME;
+    let seconds = if share < MAX_LEASE_INTERVAL_SECONDS {
+        share
+    } else {
+        MAX_LEASE_INTERVAL_SECONDS
+    };
+    seconds.cast_signed()
+};
 const DEFAULT_EPISODE_MINUTES: u32 = 45;
 const YEAR_DIGITS: usize = 4;
 const SEARCH_LANGUAGE: Language = Language::En;
@@ -82,6 +92,8 @@ pub trait Releases: Send + Sync + 'static {
         wanted: Wanted,
         now: i64,
     ) -> impl Future<Output = Result<Opening<Self::Media>, Refusal>> + Send;
+
+    fn forget(&self, _: &Found, _: Wanted) {}
 }
 
 #[derive(Clone)]
@@ -215,6 +227,10 @@ impl<H: Http, C: Connect> Live<H, C> {
 
 impl<H: Http, C: Connect> Releases for Live<H, C> {
     type Media = Media<C>;
+
+    fn forget(&self, found: &Found, wanted: Wanted) {
+        self.resolver.forget(found, wanted);
+    }
 
     async fn find(&self, query: Query, title: Title, taste: Taste, now: i64) -> Vec<Found> {
         let Some(profile) = crabby_sources::profile(&title, taste) else {
@@ -448,7 +464,7 @@ fn alternatives<M>(
     refused: &[Identity],
 ) -> Vec<Found> {
     let mut known = Vec::with_capacity(active.candidates.len() + 1);
-    if fault == Fault::Expired {
+    if fault == Fault::Expired && !refused.contains(&active.release.identity) {
         known.push(active.release.clone());
     }
     if encoded {
@@ -928,6 +944,23 @@ impl ProbeFailure {
             hold: None,
         }
     }
+
+    fn unfinished(reason: &str, cause: &Cause) -> Self {
+        match cause.take() {
+            Some(upstream) => Self::upstream(&upstream),
+            None => Self {
+                reason: reason.to_owned(),
+                hold: Some(PROBE_HOLD_SECONDS),
+            },
+        }
+    }
+
+    fn upstream(upstream: &crabby_pipeline::Error) -> Self {
+        Self {
+            hold: (upstream.fault() == Fault::Dead).then_some(DEAD_HOLD_SECONDS),
+            reason: upstream.to_string(),
+        }
+    }
 }
 
 fn probe<M: Upstream>(
@@ -935,17 +968,14 @@ fn probe<M: Upstream>(
     spans: Arc<Spans>,
     stop: Arc<Stop>,
     runtime: Handle,
+    cause: Arc<Cause>,
 ) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
     let flag = stop.flag();
-    let cause = Arc::new(Cause::default());
     let reader = Reader::new(upstream, spans, stop, runtime)
         .recording()
         .reporting(Arc::clone(&cause));
     let demuxer = crabby_media::open(reader, flag).map_err(|error| match cause.take() {
-        Some(upstream) => ProbeFailure {
-            hold: (upstream.fault() == Fault::Dead).then_some(DEAD_HOLD_SECONDS),
-            reason: upstream.to_string(),
-        },
+        Some(upstream) => ProbeFailure::upstream(&upstream),
         None => ProbeFailure {
             reason: error.to_string(),
             hold: Some(PROBE_HOLD_SECONDS),
@@ -961,11 +991,14 @@ async fn probed<M: Upstream>(
     let stop = Stop::new();
     let _halt = Halt(Arc::clone(&stop));
     let runtime = Handle::current();
-    let work = tokio::task::spawn_blocking(move || probe(upstream, spans, stop, runtime));
+    let cause = Arc::new(Cause::default());
+    let recorded = Arc::clone(&cause);
+    let work = tokio::task::spawn_blocking(move || probe(upstream, spans, stop, runtime, recorded));
     match tokio::time::timeout(PROBE_LIMIT, work).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(ProbeFailure::passing("the probe stopped")),
-        Err(_) => Err(ProbeFailure::passing("the probe took too long")),
+        Ok(Err(error)) if error.is_cancelled() => Err(ProbeFailure::passing("the probe stopped")),
+        Ok(Err(_)) => Err(ProbeFailure::unfinished("the probe failed", &cause)),
+        Err(_) => Err(ProbeFailure::unfinished("the probe took too long", &cause)),
     }
 }
 
@@ -1387,6 +1420,9 @@ impl<R: Releases> Playback<R> {
         let now = crate::web::now();
         let flight_key = Arc::as_ptr(&active).addr();
         let mut flight = play.reopens.get(&flight_key).unwrap_or_else(|| {
+            if fault == Fault::Expired {
+                self.releases.forget(&active.release, active.wanted);
+            }
             let known = alternatives(&active, fault, play.encoded(), &lock(&play.refused));
             play.reopens.start(
                 flight_key,
@@ -1418,9 +1454,11 @@ impl<R: Releases> Playback<R> {
         let switch = self.switched(play, &next);
         *lock(&play.failing) = None;
         let Some(switch) = switch else {
-            if next.release.identity != active.release.identity {
-                lock(&play.refused).push(next.release.identity.clone());
+            let mut refused = lock(&play.refused);
+            if !refused.contains(&next.release.identity) {
+                refused.push(next.release.identity.clone());
             }
+            drop(refused);
             play.reopens.cancel(&flight_key);
             return false;
         };

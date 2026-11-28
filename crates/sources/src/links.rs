@@ -59,6 +59,10 @@ impl Links {
         None
     }
 
+    pub fn remove(&self, key: &LinkKey) {
+        self.inner().entries.remove(key);
+    }
+
     pub fn insert(&self, key: LinkKey, link: Link) {
         let mut inner = self.inner();
         let Inner {
