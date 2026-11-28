@@ -9,6 +9,9 @@ pub const COASTLINE: u32 = 201;
 pub const ANIME_SHOW: u32 = 301;
 pub const PERSON: u32 = 9;
 pub const ARRIVAL_MINUTES: i64 = 116;
+pub const JPEG_SIGNATURE: &[u8] = &[0xFF, 0xD8, 0xFF];
+pub const PNG_SIGNATURE: &[u8] = b"\x89PNG";
+pub const SVG_START: &[u8] = b"<sv";
 
 pub struct Catalog;
 
@@ -27,7 +30,16 @@ impl Source for Catalog {
         if file.starts_with("missing") {
             return Ok(None);
         }
-        Ok(Some(Bytes::from(format!("{size}/{file}"))))
+        let signature = if file.ends_with(".svg") && !file.starts_with("raster") {
+            SVG_START
+        } else if file.ends_with(".jpg") {
+            JPEG_SIGNATURE
+        } else {
+            PNG_SIGNATURE
+        };
+        let mut body = signature.to_vec();
+        body.extend_from_slice(format!("{size}/{file}").as_bytes());
+        Ok(Some(Bytes::from(body)))
     }
 }
 

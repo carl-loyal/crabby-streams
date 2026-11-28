@@ -1012,13 +1012,14 @@ fn dates_are_civil_dates() {
 
 #[test]
 fn image_sizes_follow_the_requested_width() {
-    assert_eq!(ImageKind::Poster.size(None), "w500");
-    assert_eq!(ImageKind::Poster.size(Some(300)), "w342");
-    assert_eq!(ImageKind::Poster.size(Some(342)), "w342");
-    assert_eq!(ImageKind::Poster.size(Some(2000)), "original");
-    assert_eq!(ImageKind::Backdrop.size(Some(1920)), "original");
-    assert_eq!(ImageKind::Still.size(Some(1)), "w92");
-    assert_eq!(ImageKind::Profile.size(Some(0)), "w185");
+    assert_eq!(ImageKind::Poster.size(None, true), "w500");
+    assert_eq!(ImageKind::Poster.size(Some(300), true), "w342");
+    assert_eq!(ImageKind::Poster.size(Some(342), true), "w342");
+    assert_eq!(ImageKind::Poster.size(Some(2000), true), "original");
+    assert_eq!(ImageKind::Backdrop.size(Some(1920), false), "w1280");
+    assert_eq!(ImageKind::Still.size(Some(1), true), "w92");
+    assert_eq!(ImageKind::Profile.size(Some(0), true), "w185");
+    assert_eq!(ImageKind::Profile.size(Some(300), true), "h632");
 }
 
 #[test]
@@ -1035,16 +1036,16 @@ async fn small_images_are_cached() {
     let mock = Mock::new(|_, _| None);
     let meta = Meta::new(Arc::clone(&mock));
     let first = meta
-        .image(ImageKind::Poster, "abc.jpg", Some(200), NOW)
+        .image(ImageKind::Poster, "abc.jpg", Some(200), false, NOW)
         .await
         .expect("an image");
     assert_eq!(first, Some(Bytes::from("w342/abc.jpg")));
-    meta.image(ImageKind::Poster, "abc.jpg", Some(250), NOW)
+    meta.image(ImageKind::Poster, "abc.jpg", Some(250), false, NOW)
         .await
         .expect("an image");
     assert_eq!(mock.count("image"), 1);
     assert_eq!(
-        meta.image(ImageKind::Poster, "../abc.jpg", None, NOW)
+        meta.image(ImageKind::Poster, "../abc.jpg", None, false, NOW)
             .await
             .expect("no image"),
         None

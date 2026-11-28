@@ -20,6 +20,7 @@ use crate::model::{
 const SECOND: Duration = Duration::from_secs(1);
 const MAX_MAPPING_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+const IMAGE_TYPE_PREFIX: &str = "image/";
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CAST: usize = 30;
 const MAX_KNOWN_FOR: usize = 40;
@@ -145,7 +146,11 @@ impl Source for Live {
             .headers()
             .get("content-type")
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("image/"));
+            .is_some_and(|value| {
+                value
+                    .get(..IMAGE_TYPE_PREFIX.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(IMAGE_TYPE_PREFIX))
+            });
         if !is_image {
             return Err(Error::Malformed("the image response is not an image"));
         }

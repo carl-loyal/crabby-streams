@@ -40,6 +40,7 @@ const GENRES_CAPACITY: usize = 16;
 const FLAGS_CAPACITY: usize = 65_536;
 const ERRORS_CAPACITY: usize = 4096;
 const MAX_CACHED_IMAGE: usize = 64 * 1024;
+const MAX_IMAGE_FETCHES: usize = 16;
 const ERROR_LIFETIME_SECONDS: i64 = 300;
 const LOOKUP_SLACK: usize = 8;
 const MAX_EXTRA_TITLES: usize = 200;
@@ -107,6 +108,7 @@ pub struct Meta<S> {
     detail_errors: Cache<(ItemKey, Language), ()>,
     genre_errors: Cache<(Kind, Language), ()>,
     images: Cache<(&'static str, String), Bytes>,
+    image_fetches: tokio::sync::Semaphore,
 }
 
 type Index = HashMap<ItemKey, Arc<Localized>>;
@@ -161,6 +163,7 @@ impl<S: Source> Meta<S> {
             detail_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             genre_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             images: Cache::new(IMAGE_ENTRIES, lifetime),
+            image_fetches: tokio::sync::Semaphore::new(MAX_IMAGE_FETCHES),
         }
     }
 
@@ -169,23 +172,34 @@ impl<S: Source> Meta<S> {
         kind: ImageKind,
         file: &str,
         width: Option<u32>,
+        original: bool,
         now: i64,
     ) -> Result<Option<Bytes>, Error> {
         if content_type(file).is_none() {
             return Ok(None);
         }
-        let size = kind.size(width);
+        let size = kind.size(width, original);
         let cache_key = (size, file.to_owned());
         if let Some(bytes) = self.images.get(&cache_key, now) {
             return Ok(Some(bytes));
         }
-        let found = self.source.image(size, file).await?;
-        if let Some(bytes) = &found
-            && bytes.len() <= MAX_CACHED_IMAGE
-        {
-            self.images.insert(cache_key, bytes.clone(), now);
+        let _permit = self
+            .image_fetches
+            .acquire()
+            .await
+            .map_err(|_| Error::RecentlyFailed)?;
+        if let Some(bytes) = self.images.get(&cache_key, now) {
+            return Ok(Some(bytes));
         }
-        Ok(found)
+        let found = self.source.image(size, file).await?;
+        match found {
+            Some(bytes) if bytes.len() <= MAX_CACHED_IMAGE => {
+                let exact = Bytes::copy_from_slice(&bytes);
+                self.images.insert(cache_key, exact.clone(), now);
+                Ok(Some(exact))
+            }
+            other => Ok(other),
+        }
     }
 
     pub fn mapping(&self) -> Arc<Mapping> {

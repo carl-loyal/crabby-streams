@@ -18,7 +18,7 @@ const POSTER_SIZES: &[(u32, &str)] = &[
 ];
 const BACKDROP_SIZES: &[(u32, &str)] = &[(300, "w300"), (780, "w780"), (1280, "w1280")];
 const STILL_SIZES: &[(u32, &str)] = &[(92, "w92"), (185, "w185"), (300, "w300")];
-const PROFILE_SIZES: &[(u32, &str)] = &[(45, "w45"), (185, "w185")];
+const PROFILE_SIZES: &[(u32, &str)] = &[(45, "w45"), (185, "w185"), (421, "h632")];
 const LOGO_SIZES: &[(u32, &str)] = &[
     (45, "w45"),
     (92, "w92"),
@@ -54,14 +54,16 @@ impl ImageKind {
         }
     }
 
-    pub fn size(self, width: Option<u32>) -> &'static str {
+    pub fn size(self, width: Option<u32>, original: bool) -> &'static str {
         let Some(width) = width.filter(|width| *width > 0) else {
             return self.default_size();
         };
-        self.sizes()
-            .iter()
-            .find(|(available, _)| *available >= width)
-            .map_or(ORIGINAL, |(_, name)| name)
+        let sizes = self.sizes();
+        match sizes.iter().find(|(available, _)| *available >= width) {
+            Some((_, name)) => name,
+            None if original => ORIGINAL,
+            None => sizes.last().map_or(self.default_size(), |(_, name)| name),
+        }
     }
 }
 

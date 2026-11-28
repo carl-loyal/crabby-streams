@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -10,7 +11,7 @@ use crate::jellyfin::{self, Binding};
 use crate::{items, web};
 
 const TAGGED_CACHE: &str = "public, max-age=31536000, immutable";
-const UNTAGGED_CACHE: &str = "public, max-age=86400";
+const UNTAGGED_CACHE: &str = "private, max-age=86400";
 const IMAGE_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const NO_SNIFF: &str = "nosniff";
 const PORTRAIT_WIDTH: u32 = 2;
@@ -19,6 +20,16 @@ const WIDE_WIDTH: u32 = 16;
 const WIDE_HEIGHT: u32 = 9;
 const LOGO_WIDTH: u32 = 4;
 const LOGO_HEIGHT: u32 = 1;
+const ONLY_INDEX: u32 = 0;
+const REPORT_INTERVAL_SECONDS: i64 = 60;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG";
+const JPEG_SIGNATURE: &[u8] = &[0xFF, 0xD8, 0xFF];
+const SVG_TYPE: &str = "image/svg+xml";
+const PNG_TYPE: &str = "image/png";
+const JPEG_TYPE: &str = "image/jpeg";
+const SVG_START: u8 = b'<';
+
+static LAST_REPORT: AtomicI64 = AtomicI64::new(i64::MIN);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Slot {
@@ -27,12 +38,40 @@ enum Slot {
     Logo,
 }
 
+const SLOTS: [(&str, Slot); 5] = [
+    ("primary", Slot::Primary),
+    ("backdrop", Slot::Backdrop),
+    ("art", Slot::Backdrop),
+    ("thumb", Slot::Backdrop),
+    ("logo", Slot::Logo),
+];
+
 fn slot(name: &str) -> Option<Slot> {
-    match name.to_ascii_lowercase().as_str() {
-        "primary" => Some(Slot::Primary),
-        "backdrop" | "art" | "thumb" => Some(Slot::Backdrop),
-        "logo" => Some(Slot::Logo),
-        _ => None,
+    SLOTS
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, slot)| *slot)
+}
+
+fn served_type(bytes: &[u8], declared: &str) -> Option<&'static str> {
+    if bytes.starts_with(PNG_SIGNATURE) {
+        return Some(PNG_TYPE);
+    }
+    if bytes.starts_with(JPEG_SIGNATURE) {
+        return Some(JPEG_TYPE);
+    }
+    let text = bytes.trim_ascii_start();
+    (declared == SVG_TYPE && text.first() == Some(&SVG_START)).then_some(SVG_TYPE)
+}
+
+fn report(error: &impl std::fmt::Display, now: i64) {
+    let last = LAST_REPORT.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= REPORT_INTERVAL_SECONDS
+        && LAST_REPORT
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        eprintln!("{}: an image cannot be loaded: {error}", crate::NAME);
     }
 }
 
@@ -67,17 +106,19 @@ fn width(kind: ImageKind, query: &HashMap<String, String>) -> Option<u32> {
             .ok()
             .filter(|value| *value > 0)
     };
-    if let Some(width) = number("fillwidth")
-        .or_else(|| number("width"))
-        .or_else(|| number("maxwidth"))
-    {
+    let (across, down) = ratio(kind);
+    let across_from = |height: u32| height.saturating_mul(across).div_ceil(down);
+    let fill = [number("fillwidth"), number("fillheight").map(across_from)];
+    if let Some(width) = fill.into_iter().flatten().max() {
         return Some(width);
     }
-    let height = number("fillheight")
-        .or_else(|| number("height"))
-        .or_else(|| number("maxheight"))?;
-    let (across, down) = ratio(kind);
-    Some(height.saturating_mul(across).div_ceil(down))
+    let bound = [
+        number("width").or_else(|| number("maxwidth")),
+        number("height")
+            .or_else(|| number("maxheight"))
+            .map(across_from),
+    ];
+    bound.into_iter().flatten().min()
 }
 
 async fn lookup<B: Backend>(
@@ -89,6 +130,17 @@ async fn lookup<B: Backend>(
     let meta = &app.meta;
     let language = viewer.language;
     let now = web::now();
+    if let Some(title) = key.show().map(ItemKey::Show).or(match key {
+        ItemKey::Movie(_) => Some(key),
+        _ => None,
+    }) && meta
+        .summary(title, language, now)
+        .await
+        .ok()
+        .is_none_or(|summary| summary.anime && !viewer.anime)
+    {
+        return None;
+    }
     match key {
         ItemKey::Movie(_) | ItemKey::Show(_) => {
             let details = meta.details(key, language, now).await.ok()?;
@@ -132,7 +184,8 @@ struct Wanted {
     slot: String,
     index: Option<String>,
     tag: Option<String>,
-    bounds: Vec<(&'static str, String)>,
+    max_width: Option<String>,
+    max_height: Option<String>,
 }
 
 async fn image<B: Backend>(
@@ -150,13 +203,18 @@ async fn image<B: Backend>(
     if wanted
         .index
         .as_deref()
-        .is_some_and(|index| index.parse::<u32>() != Ok(0))
+        .is_some_and(|index| index.parse::<u32>() != Ok(ONLY_INDEX))
     {
         return not_found();
     }
     let mut query = web::query(uri);
-    for (name, value) in wanted.bounds {
-        query.entry(name.to_owned()).or_insert(value);
+    for (name, value) in [
+        ("maxwidth", wanted.max_width),
+        ("maxheight", wanted.max_height),
+    ] {
+        if let Some(value) = value {
+            query.entry(name.to_owned()).or_insert(value);
+        }
     }
     let tag = wanted
         .tag
@@ -177,32 +235,32 @@ async fn image<B: Backend>(
             items::tag(&path)
         }
     };
-    let Some(kind_name) = content_type(&file) else {
+    let Some(declared) = content_type(&file) else {
         return not_found();
     };
     let etag = format!("\"{file}\"");
-    let matched = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.split(',').any(|candidate| candidate.trim() == etag));
-    let mut response = if matched {
+    let mut response = if crate::webui::matches(headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
+        let now = web::now();
         match app
             .meta
-            .image(kind, &file, width(kind, &query), web::now())
+            .image(kind, &file, width(kind, &query), !tagged, now)
             .await
         {
             Ok(Some(bytes)) => {
+                let Some(served) = served_type(&bytes, declared) else {
+                    return not_found();
+                };
                 let mut response = bytes.into_response();
                 response
                     .headers_mut()
-                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind_name));
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(served));
                 response
             }
             Ok(None) => return not_found(),
             Err(error) => {
-                eprintln!("{}: an image cannot be loaded: {error}", crate::NAME);
+                report(&error, now);
                 return not_found();
             }
         }
@@ -237,7 +295,8 @@ pub async fn primary<B: Backend>(
         slot,
         index: None,
         tag: None,
-        bounds: Vec::new(),
+        max_width: None,
+        max_height: None,
     };
     image(&app, wanted, &uri, &headers).await
 }
@@ -253,7 +312,8 @@ pub async fn indexed<B: Backend>(
         slot,
         index: Some(index),
         tag: None,
-        bounds: Vec::new(),
+        max_width: None,
+        max_height: None,
     };
     image(&app, wanted, &uri, &headers).await
 }
@@ -281,7 +341,8 @@ pub async fn long<B: Backend>(
         slot,
         index: Some(index),
         tag: Some(tag),
-        bounds: vec![("maxwidth", max_width), ("maxheight", max_height)],
+        max_width: Some(max_width),
+        max_height: Some(max_height),
     };
     image(&app, wanted, &uri, &headers).await
 }

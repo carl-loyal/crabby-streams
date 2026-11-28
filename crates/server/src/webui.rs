@@ -96,7 +96,7 @@ fn entity_tag(file: &File, gzip: bool) -> String {
     }
 }
 
-fn matches(headers: &HeaderMap, tag: &str) -> bool {
+pub fn matches(headers: &HeaderMap, tag: &str) -> bool {
     headers
         .get_all(header::IF_NONE_MATCH)
         .iter()
