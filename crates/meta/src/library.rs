@@ -179,18 +179,10 @@ pub fn run(items: Vec<&Summary>, query: &Query) -> Page {
         .filter(|summary| matches(summary, query, search.as_deref()))
         .enumerate()
         .collect();
-    let names: Vec<String> = if query.sort == Sort::Name {
-        found
-            .iter()
-            .map(|(_, summary)| sort_name(&summary.title))
-            .collect()
-    } else {
-        Vec::new()
-    };
     let compare = |left: &(usize, &Summary), right: &(usize, &Summary)| -> Ordering {
         let ordering = match query.sort {
             Sort::Listed => left.0.cmp(&right.0),
-            Sort::Name => names[left.0].cmp(&names[right.0]),
+            Sort::Name => left.1.sort_name.cmp(&right.1.sort_name),
             Sort::Date => left.1.date.cmp(&right.1.date),
             Sort::Rating => left
                 .1
@@ -207,7 +199,7 @@ pub fn run(items: Vec<&Summary>, query: &Query) -> Page {
         };
         ordering.then(left.0.cmp(&right.0))
     };
-    found.sort_by(compare);
+    found.sort_unstable_by(compare);
     let total = found.len();
     let items = found
         .into_iter()

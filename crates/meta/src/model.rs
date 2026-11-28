@@ -12,6 +12,7 @@ pub struct Images {
 pub struct Summary {
     pub key: ItemKey,
     pub title: String,
+    pub sort_name: String,
     pub original_title: String,
     pub overview: String,
     pub date: Option<String>,
@@ -151,7 +152,7 @@ pub struct Person {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchHit {
-    Title(Summary),
+    Title(Box<Summary>),
     Person {
         id: u32,
         name: String,

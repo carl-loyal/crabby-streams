@@ -716,14 +716,14 @@ impl<S: Source> Meta<S> {
                 continue;
             }
             if let Some(summary) = tmdb::summary(item, None, None) {
-                hits.push(SearchHit::Title(summary));
+                hits.push(SearchHit::Title(Box::new(summary)));
             }
         }
         if !anime_visible {
             let titles: Vec<Summary> = hits
                 .iter()
                 .filter_map(|hit| match hit {
-                    SearchHit::Title(summary) => Some(summary.clone()),
+                    SearchHit::Title(summary) => Some(Summary::clone(summary)),
                     SearchHit::Person { .. } => None,
                 })
                 .collect();

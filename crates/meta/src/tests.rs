@@ -775,6 +775,7 @@ fn item(id: u32, title: &str, date: &str, genres: &[u32], rating: f32) -> Summar
     Summary {
         key: ItemKey::Movie(id),
         title: title.to_owned(),
+        sort_name: sort_name(title),
         original_title: title.to_owned(),
         overview: String::new(),
         date: Some(date.to_owned()),

@@ -349,9 +349,11 @@ pub fn summary(value: &Value, hint: Option<Kind>, fallback: Option<&Value>) -> O
     let genres = genre_ids(value);
     let original_language = text(value, "original_language");
     let anime = verdict(&genres, &original_language, None) == Verdict::Anime;
+    let title = pick(value, fallback, title);
     Some(Summary {
         key: ItemKey::title(kind, id),
-        title: pick(value, fallback, title),
+        sort_name: crate::library::sort_name(&title),
+        title,
         original_title: text(value, original),
         overview: pick(value, fallback, "overview"),
         date: optional(value, date),
