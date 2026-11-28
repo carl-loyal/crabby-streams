@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use crabby_media::{MediaSegment, SegmentType, chapter_segments};
-use crabby_meta::ItemKey;
+use crabby_meta::{ItemKey, Skip, Timestamp};
 use serde_json::{Value, json};
 
 use crate::app::{App, Backend, Viewer};
@@ -20,6 +20,8 @@ const MILLISECONDS_PER_SECOND: i64 = 1000;
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / MILLISECONDS_PER_SECOND;
 const DURATION_TOLERANCE: Duration = Duration::from_secs(5);
 const HEX: u32 = 16;
+const LOOKUP_WAIT: Duration = Duration::from_secs(3);
+const RECHECK_SECONDS: i64 = 7 * 24 * 60 * 60;
 const TYPES: [SegmentType; 4] = [
     SegmentType::Intro,
     SegmentType::Recap,
@@ -33,7 +35,17 @@ fn milliseconds(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn encode(duration: Option<Duration>, segments: &[MediaSegment]) -> Arc<[u8]> {
+struct Stored {
+    duration: Option<Duration>,
+    segments: Vec<MediaSegment>,
+    checked: Option<i64>,
+}
+
+fn encode(
+    duration: Option<Duration>,
+    segments: &[MediaSegment],
+    checked: Option<i64>,
+) -> Arc<[u8]> {
     let list: Vec<Value> = segments
         .iter()
         .map(|segment| {
@@ -44,7 +56,11 @@ fn encode(duration: Option<Duration>, segments: &[MediaSegment]) -> Arc<[u8]> {
             ])
         })
         .collect();
-    let value = json!({"Duration": duration.map(milliseconds), "Segments": list});
+    let value = json!({
+        "Duration": duration.map(milliseconds),
+        "Segments": list,
+        "Checked": checked,
+    });
     Arc::from(value.to_string().into_bytes())
 }
 
@@ -54,7 +70,7 @@ fn kind(name: &str) -> Option<SegmentType> {
         .find(|kind| kind.name().eq_ignore_ascii_case(name))
 }
 
-fn decode(data: &[u8]) -> Option<(Option<Duration>, Vec<MediaSegment>)> {
+fn decode(data: &[u8]) -> Option<Stored> {
     let value: Value = serde_json::from_slice(data).ok()?;
     let duration = value["Duration"].as_u64().map(Duration::from_millis);
     let segments = value["Segments"]
@@ -68,7 +84,11 @@ fn decode(data: &[u8]) -> Option<(Option<Duration>, Vec<MediaSegment>)> {
             })
         })
         .collect();
-    Some((duration, segments))
+    Some(Stored {
+        duration,
+        segments,
+        checked: value["Checked"].as_i64(),
+    })
 }
 
 fn close(first: Option<Duration>, second: Option<Duration>) -> bool {
@@ -76,6 +96,68 @@ fn close(first: Option<Duration>, second: Option<Duration>) -> bool {
         (Some(first), Some(second)) => first.abs_diff(second) <= DURATION_TOLERANCE,
         _ => true,
     }
+}
+
+fn segment(mark: Timestamp) -> MediaSegment {
+    MediaSegment {
+        kind: match mark.kind {
+            Skip::Intro => SegmentType::Intro,
+            Skip::Recap => SegmentType::Recap,
+            Skip::Credits => SegmentType::Outro,
+            Skip::Preview => SegmentType::Preview,
+        },
+        start: mark.start,
+        end: mark.end,
+    }
+}
+
+fn stored<B: Backend>(app: &App<B>, id: &str) -> Option<Stored> {
+    match app.store().segments(id) {
+        Ok(data) => data.as_deref().and_then(decode),
+        Err(error) => {
+            eprintln!("{}: the segments cannot be read: {error}", crate::NAME);
+            None
+        }
+    }
+}
+
+fn store<B: Backend>(app: &App<B>, id: &str, data: Arc<[u8]>) {
+    if let Err(error) = app.store().put_segments(id, data, web::now()) {
+        eprintln!("{}: the segments cannot be stored: {error}", crate::NAME);
+    }
+}
+
+async fn looked_up<B: Backend>(
+    app: &App<B>,
+    viewer: &Viewer,
+    key: ItemKey,
+    duration: Duration,
+    now: i64,
+) -> Option<Vec<MediaSegment>> {
+    let app = app.clone();
+    let language = viewer.language;
+    let lookup = tokio::spawn(async move {
+        match app.meta.skips(key, duration, language, now).await {
+            Ok(marks) => {
+                let segments: Vec<MediaSegment> = marks.into_iter().map(segment).collect();
+                store(
+                    &app,
+                    &items::id(key),
+                    encode(Some(duration), &segments, Some(now)),
+                );
+                Some(segments)
+            }
+            Err(error) => {
+                eprintln!("{}: the SkipMe.db lookup failed: {error}", crate::NAME);
+                None
+            }
+        }
+    });
+    tokio::time::timeout(LOOKUP_WAIT, lookup)
+        .await
+        .ok()?
+        .ok()
+        .flatten()
 }
 
 async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<MediaSegment> {
@@ -86,28 +168,27 @@ async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<M
         .or_else(|| app.play.known(key, viewer.taste()));
     let duration = opened.as_ref().and_then(|opened| opened.info.duration);
     let id = items::id(key);
-    let store = app.store();
     if let Some(opened) = &opened {
         let segments = chapter_segments(&opened.info.chapters, duration);
         if !segments.is_empty() {
-            let data = encode(duration, &segments);
-            if let Err(error) = store.put_segments(&id, data, web::now()) {
-                eprintln!("{}: the segments cannot be stored: {error}", crate::NAME);
-            }
+            store(app, &id, encode(duration, &segments, None));
             return segments;
         }
     }
-    match store.segments(&id) {
-        Ok(Some(data)) => match decode(&data) {
-            Some((stored, segments)) if close(stored, duration) => segments,
-            _ => Vec::new(),
-        },
-        Ok(None) => Vec::new(),
-        Err(error) => {
-            eprintln!("{}: the segments cannot be read: {error}", crate::NAME);
-            Vec::new()
-        }
+    let now = web::now();
+    let kept = stored(app, &id).filter(|stored| close(stored.duration, duration));
+    let current = kept.as_ref().is_some_and(|stored| {
+        stored
+            .checked
+            .is_none_or(|checked| now.saturating_sub(checked) < RECHECK_SECONDS)
+    });
+    if !current
+        && let Some(duration) = duration
+        && let Some(segments) = looked_up(app, viewer, key, duration, now).await
+    {
+        return segments;
     }
+    kept.map(|stored| stored.segments).unwrap_or_default()
 }
 
 fn wanted(uri: &Uri) -> Option<Vec<SegmentType>> {

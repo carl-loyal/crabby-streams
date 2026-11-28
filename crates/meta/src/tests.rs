@@ -89,6 +89,16 @@ impl Source for Mock {
             .push(format!("image {size} {file}"));
         Ok(Some(Bytes::from(format!("{size}/{file}"))))
     }
+
+    async fn skipme(&self, path: &'static str, body: Value) -> Result<Value, Error> {
+        self.requests
+            .lock()
+            .expect("the requests")
+            .push(format!("skipme {path} {body}"));
+        tokio::task::yield_now().await;
+        let query = HashMap::from([("body".to_owned(), body.to_string())]);
+        (self.handler)(&format!("skipme/{path}"), &query).ok_or(Error::Limited(None))
+    }
 }
 
 fn german(query: &HashMap<String, String>) -> bool {
@@ -1051,4 +1061,153 @@ async fn small_images_are_cached() {
         None
     );
     assert_eq!(mock.count("image"), 1);
+}
+
+const LOCAL_MILLISECONDS: u64 = 60_000;
+
+fn local() -> std::time::Duration {
+    std::time::Duration::from_millis(LOCAL_MILLISECONDS)
+}
+
+fn skipme_answers(path: &str, query: &HashMap<String, String>) -> Option<Value> {
+    let body: Value = serde_json::from_str(query.get("body")?).ok()?;
+    let count = body.as_array()?.len();
+    match path {
+        "skipme/movies" => Some(Value::Array(vec![
+            json!({
+                "intro": [
+                    {"start_ms": 0, "end_ms": null, "duration_ms": 60_000},
+                    {"start_ms": 1000, "end_ms": 2000, "duration_ms": 58_000, "submissions": 2},
+                ],
+                "credits": [{"start_ms": 55_000, "end_ms": 61_000, "duration_ms": 61_000}],
+                "recap": [{"start_ms": 0, "end_ms": 500, "duration_ms": 90_000}],
+                "preview": [{"start_ms": 3000, "end_ms": 3000, "duration_ms": 60_000}],
+            });
+            count
+        ])),
+        "skipme/shows" => Some(json!([{
+            "segments": [
+                {"season": 1, "episode": 2, "segment": "intro", "start_ms": 0, "end_ms": 900,
+                 "duration_ms": 60_000},
+                {"season": 1, "episode": 1, "segment": "commercial", "start_ms": 0,
+                 "end_ms": 900, "duration_ms": 60_000},
+                {"season": 1, "episode": 1, "segment": "Intro", "start_ms": 1000,
+                 "end_ms": 2000, "duration_ms": 70_000},
+                {"season": 1, "episode": 1, "segment": "intro", "start_ms": 3000,
+                 "end_ms": 4000, "duration_ms": 64_000},
+                {"season": 1, "episode": 1, "segment": "intro", "start_ms": 5000,
+                 "end_ms": 6000, "duration_ms": 60_000},
+                {"season": 1, "episode": 1, "segment": "credits", "start_ms": 50_000,
+                 "end_ms": 59_000, "duration_ms": 60_000},
+            ],
+        }])),
+        _ => None,
+    }
+}
+
+fn mark(kind: Skip, start: u64, end: u64) -> Timestamp {
+    Timestamp {
+        kind,
+        start: std::time::Duration::from_millis(start),
+        end: std::time::Duration::from_millis(end),
+    }
+}
+
+#[tokio::test]
+async fn skipme_movie_marks_need_a_close_duration_and_a_valid_range() {
+    let source = Mock::new(skipme_answers);
+    let meta = Meta::new(Arc::clone(&source));
+    let marks = meta
+        .skips(ItemKey::Movie(5), local(), Language::En, NOW)
+        .await
+        .expect("the marks");
+    assert_eq!(
+        marks,
+        vec![
+            mark(Skip::Intro, 1000, 2000),
+            mark(Skip::Credits, 55_000, LOCAL_MILLISECONDS),
+        ]
+    );
+    let request = source
+        .requests()
+        .into_iter()
+        .find(|request| request.starts_with("skipme movies"))
+        .expect("a lookup");
+    assert!(request.contains(r#""tmdb_id":5"#), "{request}");
+    assert!(request.contains(r#""duration_ms":60000"#), "{request}");
+    assert!(!request.contains("null"), "{request}");
+}
+
+#[tokio::test]
+async fn skipme_episode_marks_match_the_episode_and_take_the_first_of_each_type() {
+    let source = Mock::new(skipme_answers);
+    let meta = Meta::new(Arc::clone(&source));
+    let episode = ItemKey::Episode {
+        show: 7,
+        season: 1,
+        episode: 1,
+    };
+    let marks = meta
+        .skips(episode, local(), Language::En, NOW)
+        .await
+        .expect("the marks");
+    assert_eq!(
+        marks,
+        vec![
+            mark(Skip::Intro, 3000, 4000),
+            mark(Skip::Credits, 50_000, 59_000),
+        ]
+    );
+    let next = ItemKey::Episode {
+        show: 7,
+        season: 1,
+        episode: 2,
+    };
+    let marks = meta
+        .skips(next, local(), Language::En, NOW)
+        .await
+        .expect("the marks");
+    assert_eq!(marks, vec![mark(Skip::Intro, 0, 900)]);
+    assert_eq!(source.count("skipme shows"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipme_lookups_that_wait_are_sent_in_one_batch() {
+    let source = Mock::new(skipme_answers);
+    let meta = Meta::new(Arc::clone(&source));
+    let lookup = |id: u32| meta.skips(ItemKey::Movie(id), local(), Language::En, NOW);
+    let (first, second, third) = tokio::join!(lookup(1), lookup(2), lookup(3));
+    for marks in [first, second, third] {
+        assert_eq!(marks.expect("the marks").len(), 2);
+    }
+    let requests: Vec<String> = source
+        .requests()
+        .into_iter()
+        .filter(|request| request.starts_with("skipme movies"))
+        .collect();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let batched = &requests[1];
+    assert!(batched.contains(r#""tmdb_id":2"#) && batched.contains(r#""tmdb_id":3"#));
+}
+
+#[tokio::test]
+async fn a_usage_limit_pauses_the_skipme_lookups() {
+    let source = Mock::new(|_, _| None);
+    let meta = Meta::new(Arc::clone(&source));
+    let movie = ItemKey::Movie(5);
+    let first = meta.skips(movie, local(), Language::En, NOW).await;
+    assert_eq!(first, Err(Error::Limited(None)));
+    let second = meta.skips(movie, local(), Language::En, NOW + 1).await;
+    assert_eq!(second, Err(Error::Limited(None)));
+    assert_eq!(source.count("skipme"), 1);
+}
+
+#[test]
+fn skipme_errors_name_a_usage_limit() {
+    assert!(crate::skips::usage_limit(
+        b"{\"error\":\"Daily Usage Limit reached\"}"
+    ));
+    assert!(crate::skips::usage_limit(b"QUOTA exceeded"));
+    assert!(!crate::skips::usage_limit(b"internal error"));
+    assert!(!crate::skips::usage_limit(b""));
 }

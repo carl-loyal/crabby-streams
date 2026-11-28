@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -57,6 +57,7 @@ struct Harness {
     auth: Arc<Auth<Offline>>,
     meta: Arc<Meta<Catalog>>,
     releases: Arc<Clips>,
+    skipme_down: Arc<AtomicBool>,
     play: Arc<Playback<Clips>>,
     user: User,
     session: String,
@@ -106,7 +107,10 @@ impl Harness {
             .get(&session, web::now())
             .expect("the session")
             .csrf;
-        let meta = Arc::new(Meta::new(Catalog));
+        let skipme_down = Arc::new(AtomicBool::new(false));
+        let meta = Arc::new(Meta::new(Catalog {
+            skipme_down: Arc::clone(&skipme_down),
+        }));
         meta.refresh_libraries(web::now())
             .await
             .expect("the test libraries");
@@ -117,6 +121,7 @@ impl Harness {
             meta,
             play: Arc::new(Playback::new(Arc::clone(&releases), store)),
             releases,
+            skipme_down,
             user,
             session,
             csrf,

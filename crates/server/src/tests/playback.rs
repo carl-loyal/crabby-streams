@@ -9,7 +9,7 @@ use crabby_pipeline::{Sink, Upstream};
 use crabby_sources::{Found, Identity, InfoHash, Query, Taste, Title, Wanted};
 use serde_json::{Value, json};
 
-use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE};
+use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKIP_INTRO};
 use super::{Harness, body_json, signed, text, web_header};
 use crate::items::{TICKS_PER_SECOND, id};
 use crate::play::{Opening, Refusal, Releases};
@@ -1337,5 +1337,56 @@ async fn media_segments_come_from_the_stored_results_of_a_file_of_the_same_lengt
     assert_eq!(outros["TotalRecordCount"], json!(1));
     assert_eq!(outros["Items"][0]["Type"], json!("Outro"));
     stored(runtime + LONGER_FILE_SECONDS * TICKS_PER_SECOND);
-    assert_eq!(list("").await["TotalRecordCount"], json!(0));
+    let looked_up = list("").await;
+    assert_eq!(looked_up["TotalRecordCount"], json!(2), "{looked_up}");
+    assert_eq!(
+        looked_up["Items"][0]["StartTicks"],
+        json!(SKIP_INTRO.0 * TICKS_PER_MILLISECOND)
+    );
+    assert_eq!(looked_up["Items"][1]["Type"], json!("Outro"));
+    assert_eq!(looked_up["Items"][1]["EndTicks"], json!(runtime));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn media_segments_of_an_episode_come_from_skipme() {
+    let client = Client::new().await;
+    let episode = ItemKey::Episode {
+        show: COASTLINE,
+        season: 1,
+        episode: 1,
+    };
+    client.session(episode, &direct_profile()).await;
+    let path = format!("/MediaSegments/{}", id(episode));
+    let found = body_json(client.fetch("GET", &path, None).await).await;
+    assert_eq!(found["TotalRecordCount"], json!(1), "{found}");
+    assert_eq!(found["Items"][0]["Type"], json!("Intro"));
+    assert_eq!(
+        found["Items"][0]["EndTicks"],
+        json!(SKIP_INTRO.1 * TICKS_PER_MILLISECOND)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_skipme_lookup_keeps_the_stored_segments() {
+    let client = Client::new().await;
+    client.harness.skipme_down.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    let runtime = source["RunTimeTicks"].as_i64().expect("a runtime");
+    let value = json!({
+        "Duration": runtime / TICKS_PER_MILLISECOND,
+        "Segments": [["Intro", 1000, 2000]],
+        "Checked": 0,
+    });
+    client
+        .harness
+        .app()
+        .store()
+        .put_segments(&item, value.to_string().into_bytes().into(), web::now())
+        .expect("stored segments");
+    let path = format!("/MediaSegments/{item}");
+    let found = body_json(client.fetch("GET", &path, None).await).await;
+    assert_eq!(found["TotalRecordCount"], json!(1), "{found}");
+    assert_eq!(found["Items"][0]["StartTicks"], json!(TICKS_PER_SECOND));
 }

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::body::Bytes;
 use crabby_config::library::{ANIME, MOVIES, SHOWS};
 use crabby_meta::{Error, Source};
@@ -13,7 +16,9 @@ pub const JPEG_SIGNATURE: &[u8] = &[0xFF, 0xD8, 0xFF];
 pub const PNG_SIGNATURE: &[u8] = b"\x89PNG";
 pub const SVG_START: &[u8] = b"<sv";
 
-pub struct Catalog;
+pub struct Catalog {
+    pub skipme_down: Arc<AtomicBool>,
+}
 
 impl Source for Catalog {
     async fn tmdb(&self, path: &str, _: &[(&str, &str)]) -> Result<Option<Value>, Error> {
@@ -40,6 +45,13 @@ impl Source for Catalog {
         let mut body = signature.to_vec();
         body.extend_from_slice(format!("{size}/{file}").as_bytes());
         Ok(Some(Bytes::from(body)))
+    }
+
+    async fn skipme(&self, path: &'static str, body: Value) -> Result<Value, Error> {
+        if self.skipme_down.load(Ordering::SeqCst) {
+            return Err(Error::Transport("the test lookup fails".to_owned()));
+        }
+        Ok(skipme(path, &body))
     }
 }
 
@@ -163,4 +175,40 @@ fn catalog(path: &str) -> Option<Value> {
         _ => return None,
     };
     Some(value)
+}
+
+pub const SKIP_SOURCE_MILLISECONDS: i64 = 6_000;
+pub const SKIP_INTRO: (i64, i64) = (1_500, 2_500);
+pub const SKIP_CREDITS: (i64, i64) = (4_500, 6_500);
+
+fn skipme(path: &str, body: &Value) -> Value {
+    let lookups = body.as_array().cloned().unwrap_or_default();
+    let answers = lookups.iter().map(|lookup| match path {
+        "movies" if lookup["tmdb_id"] == json!(ARRIVAL) => json!({
+            "tmdb_id": ARRIVAL,
+            "intro": [
+                {"start_ms": 0, "end_ms": null, "duration_ms": SKIP_SOURCE_MILLISECONDS},
+                {"start_ms": SKIP_INTRO.0, "end_ms": SKIP_INTRO.1,
+                 "duration_ms": SKIP_SOURCE_MILLISECONDS, "submissions": 3},
+            ],
+            "credits": [{"start_ms": SKIP_CREDITS.0, "end_ms": SKIP_CREDITS.1,
+                         "duration_ms": SKIP_SOURCE_MILLISECONDS}],
+            "recap": [{"start_ms": 0, "end_ms": 500, "duration_ms": 60_000}],
+        }),
+        "shows" if lookup["tmdb_id"] == json!(COASTLINE) => json!({
+            "tmdb_id": COASTLINE,
+            "segments": [
+                {"season": 1, "episode": 2, "segment": "intro", "start_ms": 0, "end_ms": 900,
+                 "duration_ms": SKIP_SOURCE_MILLISECONDS},
+                {"season": 1, "episode": 1, "segment": "commercial", "start_ms": 0,
+                 "end_ms": 900, "duration_ms": SKIP_SOURCE_MILLISECONDS},
+                {"season": 1, "episode": 1, "segment": "intro", "start_ms": SKIP_INTRO.0,
+                 "end_ms": SKIP_INTRO.1, "duration_ms": SKIP_SOURCE_MILLISECONDS},
+                {"season": 1, "episode": 1, "segment": "intro", "start_ms": 0, "end_ms": 300,
+                 "duration_ms": SKIP_SOURCE_MILLISECONDS},
+            ],
+        }),
+        _ => Value::Null,
+    });
+    Value::Array(answers.collect())
 }

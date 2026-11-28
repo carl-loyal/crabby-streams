@@ -5,8 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crabby_config::credentials::Secret;
-use crabby_config::{Language, anime, tmdb};
-use crabby_egress::{Anonymous, Bytes, Credentialed, RateLimiter, StatusCode, send_limited};
+use crabby_config::{Language, anime, segments, tmdb};
+use crabby_egress::{
+    Anonymous, Bytes, Credentialed, Method, RateLimiter, StatusCode, acquire_all, retry_after,
+    send_limited,
+};
 use serde_json::Value;
 
 use crate::Error;
@@ -18,6 +21,11 @@ use crate::model::{
 };
 
 const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+const SKIPME_SPACING: Duration = Duration::from_millis(500);
+const SKIPME_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MAX_SKIPME_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ERROR_BYTES: u64 = 64 * 1024;
 const MAX_MAPPING_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const IMAGE_TYPE_PREFIX: &str = "image/";
@@ -43,6 +51,12 @@ pub trait Source: Send + Sync {
         size: &str,
         file: &str,
     ) -> impl Future<Output = Result<Option<Bytes>, Error>> + Send;
+
+    fn skipme(
+        &self,
+        path: &'static str,
+        body: Value,
+    ) -> impl Future<Output = Result<Value, Error>> + Send;
 }
 
 impl<T: Source> Source for Arc<T> {
@@ -65,12 +79,22 @@ impl<T: Source> Source for Arc<T> {
     ) -> impl Future<Output = Result<Option<Bytes>, Error>> + Send {
         self.as_ref().image(size, file)
     }
+
+    fn skipme(
+        &self,
+        path: &'static str,
+        body: Value,
+    ) -> impl Future<Output = Result<Value, Error>> + Send {
+        self.as_ref().skipme(path, body)
+    }
 }
 
 pub struct Live {
     tmdb: Credentialed,
     anonymous: Anonymous,
     limiter: RateLimiter,
+    skipme_minute: RateLimiter,
+    skipme_spacing: RateLimiter,
 }
 
 fn transport(error: crabby_egress::Error) -> Error {
@@ -84,6 +108,11 @@ impl Live {
             tmdb: Credentialed::tmdb(read_token).map_err(transport)?,
             anonymous: Anonymous::new().map_err(transport)?,
             limiter: RateLimiter::new(capacity, SECOND),
+            skipme_minute: RateLimiter::new(
+                NonZeroU32::new(segments::REQUESTS_PER_MINUTE).unwrap_or(NonZeroU32::MIN),
+                MINUTE,
+            ),
+            skipme_spacing: RateLimiter::new(NonZeroU32::MIN, SKIPME_SPACING),
         })
     }
 }
@@ -159,6 +188,45 @@ impl Source for Live {
             .await
             .map(Some)
             .map_err(transport)
+    }
+
+    async fn skipme(&self, path: &'static str, body: Value) -> Result<Value, Error> {
+        let url = format!("{}/{path}", segments::SKIPME_URL);
+        acquire_all(&[&self.skipme_minute, &self.skipme_spacing]).await;
+        let response = self
+            .anonymous
+            .request(Method::POST, &url)
+            .and_then(|request| request.json(&body))
+            .map_err(transport)?
+            .timeout(SKIPME_TIMEOUT)
+            .send()
+            .await
+            .map_err(transport)?;
+        let status = response.status();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(Error::Limited(retry_after(
+                response.headers(),
+                std::time::SystemTime::now(),
+            )));
+        }
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            let text = response
+                .bytes_limited(MAX_ERROR_BYTES)
+                .await
+                .unwrap_or_default();
+            return Err(if crate::skips::usage_limit(&text) {
+                Error::Limited(None)
+            } else {
+                Error::Transport(format!("SkipMe.db answered {status}"))
+            });
+        }
+        let body = response
+            .success()
+            .map_err(transport)?
+            .bytes_limited(MAX_SKIPME_BYTES)
+            .await
+            .map_err(transport)?;
+        serde_json::from_slice(&body).map_err(|_| Error::Malformed("the answer is not JSON"))
     }
 }
 

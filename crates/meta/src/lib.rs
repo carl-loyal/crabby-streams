@@ -5,12 +5,14 @@ pub mod join;
 mod key;
 mod library;
 mod model;
+mod skips;
 mod time;
 mod tmdb;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use crabby_config::Language;
 use crabby_config::cache::IMAGE_ENTRIES;
@@ -26,6 +28,10 @@ pub use library::{Libraries, Library, Localized, Page, Query, Sort, library_for,
 pub use model::{
     Credit, Details, Episode, ExternalIds, Genre, Images, Person, Role, SearchHit, Season,
     SeasonSummary, Summary,
+};
+pub use skips::{
+    MOVIES_PATH, MediaResponse, MovieLookup, SHOWS_PATH, SeriesResponse, ShowLookup, Skip,
+    Timestamp, episode_marks, movie_marks,
 };
 pub use time::{date, iso8601};
 pub use tmdb::{Live, Source};
@@ -48,6 +54,8 @@ const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
 const MAX_IDLE_PAGES: usize = 3;
 const MAX_NEXT_UP_SEASONS: usize = 4;
+const SERIES_CAPACITY: usize = 64;
+const SERIES_LIFETIME_SECONDS: i64 = 60 * 60;
 const MOVIE_APPENDS: &str =
     "credits,keywords,external_ids,recommendations,similar,release_dates,videos,images";
 const SHOW_APPENDS: &str =
@@ -60,6 +68,7 @@ pub enum Error {
     Malformed(&'static str),
     NotFound,
     RecentlyFailed,
+    Limited(Option<Duration>),
 }
 
 impl fmt::Display for Error {
@@ -69,6 +78,7 @@ impl fmt::Display for Error {
             Self::Malformed(reason) => write!(formatter, "the metadata is not valid: {reason}"),
             Self::NotFound => formatter.write_str("the item is not on TMDB"),
             Self::RecentlyFailed => formatter.write_str("the metadata request failed recently"),
+            Self::Limited(_) => formatter.write_str("the service limits the requests"),
         }
     }
 }
@@ -109,6 +119,8 @@ pub struct Meta<S> {
     genre_errors: Cache<(Kind, Language), ()>,
     images: Cache<(&'static str, String), Bytes>,
     image_fetches: tokio::sync::Semaphore,
+    skips: skips::Skips,
+    series: Cache<u32, Option<Arc<SeriesResponse>>>,
 }
 
 type Index = HashMap<ItemKey, Arc<Localized>>;
@@ -164,7 +176,98 @@ impl<S: Source> Meta<S> {
             genre_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             images: Cache::new(IMAGE_ENTRIES, lifetime),
             image_fetches: tokio::sync::Semaphore::new(MAX_IMAGE_FETCHES),
+            skips: skips::Skips::default(),
+            series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
         }
+    }
+
+    pub async fn skips(
+        &self,
+        key: ItemKey,
+        duration: Duration,
+        language: Language,
+        now: i64,
+    ) -> Result<Vec<Timestamp>, Error> {
+        if self.skips.paused(now) {
+            return Err(Error::Limited(None));
+        }
+        match key {
+            ItemKey::Movie(id) => {
+                let details = self.details(key, language, now).await.ok();
+                let mapping = self.mapping();
+                let anime = mapping.movie(id);
+                let lookup = MovieLookup {
+                    tmdb_id: Some(id),
+                    imdb_id: details
+                        .as_ref()
+                        .and_then(|details| details.external.imdb.clone())
+                        .or_else(|| anime.and_then(|ids| ids.imdb.clone())),
+                    tvdb_id: details
+                        .as_ref()
+                        .and_then(|details| details.external.tvdb)
+                        .or_else(|| anime.and_then(|ids| ids.tvdb)),
+                    anilist_id: anime.and_then(|ids| ids.anilist),
+                    season: None,
+                    episode: None,
+                    duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+                };
+                let response = self
+                    .skips
+                    .lookup(&self.skips.movies, lookup, now, |body| {
+                        self.source.skipme(MOVIES_PATH, body)
+                    })
+                    .await?;
+                Ok(response.map_or_else(Vec::new, |response| movie_marks(&response, duration)))
+            }
+            ItemKey::Episode {
+                show,
+                season,
+                episode,
+            } => {
+                let series = match self.series.get(&show, now) {
+                    Some(series) => series,
+                    None => {
+                        let series = self.series_skips(show, language, now).await?;
+                        self.series.insert(show, series.clone(), now);
+                        series
+                    }
+                };
+                Ok(series.map_or_else(Vec::new, |series| {
+                    episode_marks(&series, season, episode, duration)
+                }))
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    async fn series_skips(
+        &self,
+        show: u32,
+        language: Language,
+        now: i64,
+    ) -> Result<Option<Arc<SeriesResponse>>, Error> {
+        let details = self.details(ItemKey::Show(show), language, now).await.ok();
+        let mapping = self.mapping();
+        let anime = mapping.show(show);
+        let lookup = ShowLookup {
+            tvdb_series_id: details
+                .as_ref()
+                .and_then(|details| details.external.tvdb)
+                .or_else(|| anime.and_then(|ids| ids.tvdb)),
+            tmdb_id: Some(show),
+            imdb_series_id: details
+                .as_ref()
+                .and_then(|details| details.external.imdb.clone())
+                .or_else(|| anime.and_then(|ids| ids.imdb.clone())),
+            anilist_id: anime.and_then(|ids| ids.anilist),
+        };
+        let response = self
+            .skips
+            .lookup(&self.skips.shows, lookup, now, |body| {
+                self.source.skipme(SHOWS_PATH, body)
+            })
+            .await?;
+        Ok(response.map(Arc::new))
     }
 
     pub async fn image(
