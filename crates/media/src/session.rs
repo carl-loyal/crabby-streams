@@ -386,6 +386,12 @@ fn open_video(
         let mut video = codec::context::Context::new_with_codec(codec)
             .encoder()
             .video()?;
+        if kind == Encoder::Qsv
+            && let Err(error) = ffi::use_render_node(&mut video, crabby_config::RENDER_NODE)
+        {
+            last = Error::from(error);
+            continue;
+        }
         video.set_width(plan.width);
         video.set_height(plan.height);
         video.set_aspect_ratio(output_aspect(&decoder, plan.width, plan.height));

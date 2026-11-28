@@ -183,6 +183,31 @@ fn a_transcode_forces_keyframes_and_starts_at_a_later_segment() {
 }
 
 #[test]
+fn a_hardware_session_falls_back_to_software_without_a_device() {
+    let source = build(&Spec::h264());
+    let demuxer = demuxer(&source);
+    let info = demuxer.info();
+    let output = encode_plan(Segments::Fmp4, false, 64, 64);
+    let mut session = Session::start(
+        demuxer,
+        &info,
+        Plan {
+            output: &output,
+            starts: &[Duration::ZERO],
+            first: 0,
+            encoder: Encoder::Qsv,
+            burn: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+    )
+    .expect("a session");
+    let segment = session.next_segment().expect("a segment");
+    assert!(segment.is_some());
+    let encoder = session.encoder().expect("an encoder");
+    assert!(["libx264", "h264_qsv"].contains(&encoder), "{encoder}");
+}
+
+#[test]
 fn a_stopped_session_reports_the_stop() {
     let source = build(&Spec::h264());
     let probed = demuxer(&source);

@@ -1,10 +1,11 @@
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 use std::mem::size_of;
 
 use ffmpeg_next::Packet;
 use ffmpeg_next::decoder;
+use ffmpeg_next::encoder;
 use ffmpeg_next::ffi as sys;
 use ffmpeg_next::format::context::{Input, Output};
 use ffmpeg_next::format::stream::Stream;
@@ -217,6 +218,32 @@ pub fn flush(output: &mut Output) -> Result<(), ffmpeg_next::Error> {
         if !io.is_null() {
             sys::avio_flush(io);
         }
+    }
+    Ok(())
+}
+
+pub fn use_render_node(
+    video: &mut encoder::video::Video,
+    node: &str,
+) -> Result<(), ffmpeg_next::Error> {
+    let path = CString::new(node).map_err(|_| ffmpeg_next::Error::InvalidData)?;
+    let mut device = std::ptr::null_mut();
+    let result = unsafe {
+        sys::av_hwdevice_ctx_create(
+            &mut device,
+            sys::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV,
+            path.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result < 0 {
+        return Err(ffmpeg_next::Error::from(result));
+    }
+    unsafe {
+        let context = video.as_mut_ptr();
+        sys::av_buffer_unref(&mut (*context).hw_device_ctx);
+        (*context).hw_device_ctx = device;
     }
     Ok(())
 }
