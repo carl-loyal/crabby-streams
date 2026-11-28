@@ -400,13 +400,13 @@ in
       ];
     };
 
-    settings-refuse-search-on-api-host = refusedSettings "search-on-api-host" {
+    settings-refuse-search-on-api-host = refusedSettingsWith "search-on-api-host" {
       torbox.search-url = "https://api.torbox.app/search";
-    };
+    } "must have a host other than the host of torbox.api-url";
 
-    settings-refuse-browser-user-agent = refusedSettings "browser-user-agent" {
+    settings-refuse-browser-user-agent = refusedSettingsWith "browser-user-agent" {
       user-agents.indexer-manager = "Mozilla/5.0 (X11; Linux x86_64)";
-    };
+    } "must start with the product name, a slash and a version of numbers and dots";
 
     settings-refuse-unknown-profile = refusedSettings "unknown-profile" {
       trash.profiles.movie.en-1080p = "missing-profile";

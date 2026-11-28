@@ -728,6 +728,23 @@ impl Anonymous {
             public_only: false,
         })
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_named_tests(
+        persona: Persona,
+        name: &'static str,
+        address: std::net::SocketAddr,
+    ) -> Result<Self, Error> {
+        let client = build(
+            builder(persona)
+                .resolve(name, address)
+                .redirect(Policy::none()),
+        )?;
+        Ok(Self {
+            client,
+            public_only: false,
+        })
+    }
 }
 
 pub struct Credentialed {

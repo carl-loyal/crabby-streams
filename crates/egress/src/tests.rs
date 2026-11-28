@@ -634,6 +634,16 @@ const DOTNET_CIPHER_IDS: [u16; 11] = [
     0x1302, 0x1303, 0x1301, 0xc02c, 0xc02b, 0xc030, 0xc02f, 0xc024, 0xc023, 0xc028, 0xc027,
 ];
 const RENEGOTIATION_INFO: u16 = 0xff01;
+const SERVER_NAME: u16 = 0x0000;
+const HELLO_NAME: &str = "hello.example.org";
+const HOST_NAME_TYPE: u8 = 0;
+const SESSION_ID_BYTES: usize = 32;
+const NULL_COMPRESSION: &[u8] = &[0];
+const EMPTY_RENEGOTIATION: &[u8] = &[0];
+const UNCOMPRESSED_POINTS: &[u8] = &[1, 0];
+const OCSP_REQUEST: &[u8] = &[1, 0, 0, 0, 0];
+const TLS13_AND_TLS12: &[u8] = &[4, 3, 4, 3, 3];
+const PSK_WITH_KEY_EXCHANGE: &[u8] = &[1, 1];
 const EC_POINT_FORMATS: u16 = 0x000b;
 const SUPPORTED_GROUPS: u16 = 0x000a;
 const SESSION_TICKET: u16 = 0x0023;
@@ -663,7 +673,9 @@ const DOTNET_STREAM_WINDOW: u32 = 65_535;
 const DOTNET_WINDOW_INCREMENT: u32 = 64 * 1024 * 1024 - 65_535;
 
 struct Hello {
+    session_id: Vec<u8>,
     ciphers: Vec<u16>,
+    compression: Vec<u8>,
     extensions: Vec<(u16, Vec<u8>)>,
 }
 
@@ -673,14 +685,18 @@ fn number(bytes: &[u8], at: usize) -> u16 {
 
 fn parse_hello(record: &[u8]) -> Hello {
     let mut at = RECORD_HEADER_BYTES + HANDSHAKE_HEADER_BYTES + VERSION_BYTES + RANDOM_BYTES;
-    at += 1 + usize::from(record[at]);
+    let session_bytes = usize::from(record[at]);
+    let session_id = record[at + 1..at + 1 + session_bytes].to_vec();
+    at += 1 + session_bytes;
     let cipher_bytes = usize::from(number(record, at));
     let ciphers = record[at + 2..at + 2 + cipher_bytes]
         .chunks(2)
         .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
         .collect();
     at += 2 + cipher_bytes;
-    at += 1 + usize::from(record[at]);
+    let compression_bytes = usize::from(record[at]);
+    let compression = record[at + 1..at + 1 + compression_bytes].to_vec();
+    at += 1 + compression_bytes;
     let end = at + 2 + usize::from(number(record, at));
     at += 2;
     let mut extensions = Vec::new();
@@ -691,7 +707,9 @@ fn parse_hello(record: &[u8]) -> Hello {
         at += 4 + length;
     }
     Hello {
+        session_id,
         ciphers,
+        compression,
         extensions,
     }
 }
@@ -711,13 +729,24 @@ async fn client_hello(persona: Persona) -> Hello {
         record.extend(read_exactly(&mut stream, length).await);
         record
     });
-    let client = Anonymous::for_plain_http_tests(persona).expect("make the client");
-    let request = client
-        .get(&format!("https://{address}/"))
-        .expect("valid")
-        .send();
-    let _ = tokio::time::timeout(NO_CONNECTION_WAIT, request).await;
-    parse_hello(&captured(capture).await)
+    let client = Anonymous::for_named_tests(persona, HELLO_NAME, address).expect("make the client");
+    let url = format!("https://{HELLO_NAME}:{}/", address.port());
+    let sending = tokio::spawn(async move {
+        let _ = client.get(&url).expect("valid").send().await;
+    });
+    let record = captured(capture).await;
+    sending.abort();
+    parse_hello(&record)
+}
+
+fn server_name(name: &str) -> Vec<u8> {
+    let name_bytes = u16::try_from(name.len()).expect("a short name");
+    let list_bytes = name_bytes + 3;
+    let mut data = list_bytes.to_be_bytes().to_vec();
+    data.push(HOST_NAME_TYPE);
+    data.extend(name_bytes.to_be_bytes());
+    data.extend(name.as_bytes());
+    data
 }
 
 async fn captured<T>(capture: tokio::task::JoinHandle<T>) -> T {
@@ -761,6 +790,7 @@ fn key_share_groups(data: &[u8]) -> Vec<u16> {
 fn openssl_extension_order(multiplexed: bool) -> Vec<u16> {
     let mut order = vec![
         RENEGOTIATION_INFO,
+        SERVER_NAME,
         EC_POINT_FORMATS,
         SUPPORTED_GROUPS,
         SESSION_TICKET,
@@ -806,6 +836,20 @@ async fn the_service_personas_send_a_plain_client_hello_without_browser_extensio
             assert!(!kinds.contains(&browser_only), "{persona:?} {kinds:?}");
         }
         assert_eq!(hello.ciphers, DOTNET_CIPHER_IDS, "{persona:?}");
+        assert_eq!(hello.session_id.len(), SESSION_ID_BYTES, "{persona:?}");
+        assert_eq!(hello.compression, NULL_COMPRESSION, "{persona:?}");
+        for (kind, payload) in [
+            (RENEGOTIATION_INFO, EMPTY_RENEGOTIATION),
+            (SERVER_NAME, server_name(HELLO_NAME).as_slice()),
+            (EC_POINT_FORMATS, UNCOMPRESSED_POINTS),
+            (SESSION_TICKET, &[][..]),
+            (STATUS_REQUEST, OCSP_REQUEST),
+            (EXTENDED_MASTER_SECRET, &[][..]),
+            (SUPPORTED_VERSIONS, TLS13_AND_TLS12),
+            (PSK_KEY_EXCHANGE_MODES, PSK_WITH_KEY_EXCHANGE),
+        ] {
+            assert_eq!(extension(&hello, kind), payload, "{persona:?} {kind:#06x}");
+        }
         assert_eq!(
             kinds,
             openssl_extension_order(persona == Persona::IndexerManager),
@@ -813,15 +857,18 @@ async fn the_service_personas_send_a_plain_client_hello_without_browser_extensio
         );
         assert_eq!(
             listed(extension(&hello, SUPPORTED_GROUPS)),
-            DOTNET_GROUP_IDS
+            DOTNET_GROUP_IDS,
+            "{persona:?}"
         );
         assert_eq!(
             key_share_groups(extension(&hello, KEY_SHARE)),
-            DOTNET_KEY_SHARE_IDS
+            DOTNET_KEY_SHARE_IDS,
+            "{persona:?}"
         );
         assert_eq!(
             listed(extension(&hello, SIGNATURE_ALGORITHMS)),
-            DOTNET_SIGNATURE_IDS
+            DOTNET_SIGNATURE_IDS,
+            "{persona:?}"
         );
         let alpn = hello
             .extensions
