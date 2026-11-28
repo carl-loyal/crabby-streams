@@ -97,6 +97,19 @@ pub fn body_status(error: &axum::Error) -> axum::http::StatusCode {
     }
 }
 
+pub struct LimitedBody<const LIMIT: usize>(pub Bytes);
+
+impl<S: Send + Sync, const LIMIT: usize> axum::extract::FromRequest<S> for LimitedBody<LIMIT> {
+    type Rejection = axum::http::StatusCode;
+
+    async fn from_request(request: axum::extract::Request, _: &S) -> Result<Self, Self::Rejection> {
+        axum::body::to_bytes(request.into_body(), LIMIT)
+            .await
+            .map(Self)
+            .map_err(|error| body_status(&error))
+    }
+}
+
 fn dropped(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -502,6 +515,108 @@ mod tests {
         assert!(broken.starts_with(b"HTTP/1.1 400"), "{broken:?}");
         let large = answer_to(
             reading_router(Duration::ZERO),
+            b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 8\r\n\r\nabcdefgh",
+        )
+        .await;
+        assert!(large.starts_with(b"HTTP/1.1 413"), "{large:?}");
+    }
+
+    struct FailingRead {
+        head: &'static [u8],
+        sent: bool,
+        answer: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl AsyncRead for FailingRead {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.sent {
+                return Poll::Ready(Err(io::Error::from(io::ErrorKind::TimedOut)));
+            }
+            self.sent = true;
+            buffer.put_slice(self.head);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for FailingRead {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            data: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.answer
+                .lock()
+                .expect("the answer")
+                .extend_from_slice(data);
+            Poll::Ready(Ok(data.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transport_timeout_inside_the_body_gives_a_request_timeout() {
+        let answer = Arc::default();
+        let connection = FailingRead {
+            head: b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nab",
+            sent: false,
+            answer: Arc::clone(&answer),
+        };
+        let _ = tokio::time::timeout(
+            WAIT,
+            http1::Builder::new().serve_connection(
+                TokioIo::new(connection),
+                TowerToHyperService::new(reading_router(Duration::ZERO)),
+            ),
+        )
+        .await
+        .expect("the connection ends in time");
+        let answer = answer.lock().expect("the answer").clone();
+        assert!(answer.starts_with(b"HTTP/1.1 408"), "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn a_slow_body_for_a_limited_body_extractor_gives_a_request_timeout() {
+        const LIMIT: usize = 4096;
+        let router = Router::new().route(
+            "/",
+            axum::routing::post(|LimitedBody(body): LimitedBody<LIMIT>| async move {
+                body.len().to_string()
+            }),
+        );
+        let (address, _stop) = started(router).await;
+        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\nab")
+            .await
+            .expect("a head and a part of the body");
+        let mut buffer = [0; 256];
+        let read = tokio::time::timeout(WAIT, stream.read(&mut buffer))
+            .await
+            .expect("an answer in time")
+            .expect("an answer");
+        assert!(
+            buffer[..read].starts_with(b"HTTP/1.1 408"),
+            "{:?}",
+            &buffer[..read]
+        );
+        let large = answer_to(
+            Router::new().route(
+                "/",
+                axum::routing::post(|LimitedBody(body): LimitedBody<4>| async move {
+                    body.len().to_string()
+                }),
+            ),
             b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 8\r\n\r\nabcdefgh",
         )
         .await;

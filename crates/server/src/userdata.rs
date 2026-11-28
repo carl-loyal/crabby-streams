@@ -1,5 +1,4 @@
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -9,6 +8,7 @@ use serde_json::Value;
 
 use crate::app::{App, Backend, Viewer};
 use crate::items;
+use crate::listen::LimitedBody;
 use crate::web;
 
 const MAX_BODY: usize = 16 * 1024;
@@ -207,14 +207,11 @@ pub async fn set<B: Backend>(
     State(app): State<App<B>>,
     viewer: Viewer,
     Path(id): Path<String>,
-    body: Bytes,
+    LimitedBody(body): LimitedBody<MAX_BODY>,
 ) -> Response {
     let Some(key) = markable(&id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if body.len() > MAX_BODY {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
     let Ok(Value::Object(update)) = serde_json::from_slice(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
     };

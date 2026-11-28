@@ -1,11 +1,11 @@
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
 use crate::app::{App, Backend, Viewer};
+use crate::listen::LimitedBody;
 use crate::routes::API_VERSION;
 use crate::{ids, jellyfin, web};
 
@@ -144,11 +144,8 @@ pub async fn set_display_preferences<B: Backend>(
     viewer: Viewer,
     Path(id): Path<String>,
     uri: Uri,
-    body: Bytes,
+    LimitedBody(body): LimitedBody<MAX_PREFERENCES>,
 ) -> Response {
-    if body.len() > MAX_PREFERENCES {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
     let client = client(&uri);
     if id.len() > MAX_PREFERENCE_NAME || client.len() > MAX_PREFERENCE_NAME {
         return StatusCode::BAD_REQUEST.into_response();

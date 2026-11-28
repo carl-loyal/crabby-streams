@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use crabby_auth::{Error, HelperSession, Sessions, Transport, login_timeout};
 
 use crate::jellyfin::Shared;
+use crate::listen::LimitedBody;
 use crate::web::{self, escape, now, same_secret};
 
 const PAGE: &str = include_str!("../helper/page.html");
@@ -16,6 +17,7 @@ const SESSION_COOKIE: &str = "crabby_link_session";
 const LOGIN_COOKIE: &str = "crabby_link_login";
 const COOKIE_PATH: &str = "/link";
 const HOME: &str = "/link";
+const MAX_FORM: usize = 16 * 1024;
 const SECURE_SCHEME: &str = "https://";
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'self'; form-action 'self'; \
      frame-ancestors 'none'; base-uri 'none'";
@@ -251,7 +253,7 @@ pub async fn callback<T: Transport>(
 pub async fn authorize<T: Transport>(
     State(auth): Shared<T>,
     headers: HeaderMap,
-    body: Bytes,
+    LimitedBody(body): LimitedBody<MAX_FORM>,
 ) -> Response {
     let fields = form(&body);
     let Some((_, session)) = checked(auth.sessions(), &headers, &fields) else {
@@ -286,7 +288,7 @@ pub async fn authorize<T: Transport>(
 pub async fn revoke<T: Transport>(
     State(auth): Shared<T>,
     headers: HeaderMap,
-    body: Bytes,
+    LimitedBody(body): LimitedBody<MAX_FORM>,
 ) -> Response {
     let fields = form(&body);
     let Some((_, session)) = checked(auth.sessions(), &headers, &fields) else {
@@ -305,7 +307,7 @@ pub async fn revoke<T: Transport>(
 pub async fn logout<T: Transport>(
     State(auth): Shared<T>,
     headers: HeaderMap,
-    body: Bytes,
+    LimitedBody(body): LimitedBody<MAX_FORM>,
 ) -> Response {
     let fields = form(&body);
     if let Some((token, _)) = checked(auth.sessions(), &headers, &fields) {
