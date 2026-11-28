@@ -233,6 +233,7 @@ pub(crate) enum Message {
 pub(crate) struct Statistics {
     pub(crate) commits: AtomicU64,
     pub(crate) dropped: AtomicU64,
+    pub(crate) failing: AtomicBool,
 }
 
 pub(crate) struct Writer {
@@ -341,6 +342,7 @@ impl Writer {
         match self.apply_all(&batch, &deferred) {
             Ok(()) => {
                 self.statistics.commits.fetch_add(1, Ordering::Relaxed);
+                self.statistics.failing.store(false, Ordering::Relaxed);
                 self.settle(&deferred);
                 for (_, reply) in batch {
                     let _ = reply.send(Ok(()));
@@ -348,6 +350,7 @@ impl Writer {
                 Ok(())
             }
             Err(error) if transient(&error) => {
+                self.statistics.failing.store(true, Ordering::Relaxed);
                 for (_, reply) in batch {
                     let _ = reply.send(Err(unavailable(&error)));
                 }

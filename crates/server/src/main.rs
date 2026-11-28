@@ -447,7 +447,10 @@ async fn serve() -> Result<(), Box<dyn Error>> {
 }
 
 async fn health<B: Backend>(State(app): State<App<B>>) -> (StatusCode, &'static str) {
-    if app.store().healthy() {
+    let healthy = tokio::task::spawn_blocking(move || app.store().healthy())
+        .await
+        .unwrap_or(false);
+    if healthy {
         (StatusCode::OK, "Healthy")
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "Unhealthy")

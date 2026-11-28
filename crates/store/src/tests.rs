@@ -423,6 +423,23 @@ async fn concurrent_durable_writes_all_commit() {
 }
 
 #[tokio::test]
+async fn a_store_whose_commits_fail_is_not_healthy() {
+    let directory = TestDirectory::new();
+    let store = open(&directory);
+    assert!(store.healthy());
+    store
+        .statistics
+        .failing
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(!store.healthy());
+    store
+        .mark_failure("release-1", "a dead link", NOW + 600)
+        .await
+        .expect("marked");
+    assert!(store.healthy());
+}
+
+#[tokio::test]
 async fn a_shorter_failure_mark_keeps_the_longer_one() {
     let directory = TestDirectory::new();
     let store = open(&directory);
