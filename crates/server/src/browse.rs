@@ -665,7 +665,12 @@ pub async fn item<B: Backend>(
         return StatusCode::NOT_FOUND.into_response();
     };
     match context.resolve(key, true).await {
-        Some(item) => Json(item).into_response(),
+        Some(item) => {
+            if matches!(key, ItemKey::Movie(_) | ItemKey::Episode { .. }) {
+                app.play.preload(&app.meta, key, viewer.taste());
+            }
+            Json(item).into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

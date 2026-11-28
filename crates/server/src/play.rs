@@ -22,7 +22,7 @@ use crabby_sources::{Found, Http, Query, Resolved, Resolver, Taste, Title, Wante
 use crabby_store::UserId;
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
@@ -47,6 +47,7 @@ const MAX_PICTURES: usize = 4;
 const IDLE_TRANSCODE_SECONDS: i64 = 120;
 const PERMIT_WAIT: Duration = Duration::from_secs(20);
 const INIT_LIMIT: Duration = Duration::from_secs(20);
+const MAX_PRELOADS: usize = 4;
 
 pub trait Releases: Send + Sync + 'static {
     type Media: Upstream;
@@ -199,9 +200,14 @@ pub struct Play<M> {
     init: Arc<watch::Sender<Option<Bytes>>>,
     fonts: PathBuf,
     used: AtomicI64,
+    next_preloaded: AtomicBool,
 }
 
 impl<M> Play<M> {
+    pub fn claim_next_preload(&self) -> bool {
+        !self.next_preloaded.swap(true, Ordering::Relaxed)
+    }
+
     fn burn(&self) -> Option<usize> {
         self.decision
             .subtitle
@@ -386,6 +392,7 @@ pub struct Playback<R: Releases> {
     opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
+    preloads: Arc<Semaphore>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -610,7 +617,44 @@ impl<R: Releases> Playback<R> {
                 order: VecDeque::new(),
             }),
             transcoders: Transcoders::default(),
+            preloads: Arc::new(Semaphore::new(MAX_PRELOADS)),
         }
+    }
+
+    pub fn preload<S: Source + 'static>(
+        self: &Arc<Self>,
+        meta: &Arc<Meta<S>>,
+        key: ItemKey,
+        taste: Taste,
+    ) {
+        let Ok(permit) = Arc::clone(&self.preloads).try_acquire_owned() else {
+            return;
+        };
+        let playback = Arc::clone(self);
+        let meta = Arc::clone(meta);
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(error) = playback.open(&meta, key, taste, crate::web::now()).await {
+                eprintln!("{}: a preload failed: {error}", crate::NAME);
+            }
+        });
+    }
+
+    pub fn end(&self, id: &str, user: UserId) -> bool {
+        let ended = {
+            let mut sessions = lock(&self.sessions);
+            if !sessions
+                .entries
+                .get(id)
+                .is_some_and(|play| play.user == user)
+            {
+                return false;
+            }
+            sessions.order.retain(|known| known != id);
+            sessions.entries.remove(id)
+        };
+        drop(ended);
+        true
     }
 
     pub async fn open<S: Source>(
@@ -665,6 +709,7 @@ impl<R: Releases> Playback<R> {
             init: Arc::new(watch::Sender::new(None)),
             fonts: std::env::temp_dir().join(format!("{FONT_DIRECTORY_PREFIX}{}", request.id)),
             used: AtomicI64::new(crate::web::now()),
+            next_preloaded: AtomicBool::new(false),
         });
         let user = request.user;
         let evicted = {

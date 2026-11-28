@@ -9,6 +9,7 @@ mod jellyfin;
 mod link;
 mod play;
 mod playback;
+mod report;
 mod routes;
 mod socket;
 mod stream;
@@ -158,6 +159,10 @@ fn router<B: Backend>(app: App<B>) -> Router {
         )
         .get("/Items/{s2}/PlaybackInfo", playback::playback_info::<B>)
         .post("/Items/{s2}/PlaybackInfo", playback::playback_info::<B>)
+        .post("/Sessions/Playing", report::started::<B>)
+        .post("/Sessions/Playing/Progress", report::progress::<B>)
+        .post("/Sessions/Playing/Stopped", report::stopped::<B>)
+        .post("/Sessions/Playing/Ping", report::ping::<B>)
         .get("/Videos/{s2}/stream", stream::direct::<B>)
         .get("/Videos/{s2}/stream.{s3}", stream::direct::<B>)
         .get("/Videos/{s2}/master.m3u8", stream::master::<B>)

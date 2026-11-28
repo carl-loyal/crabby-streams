@@ -830,6 +830,29 @@ impl<S: Source> Meta<S> {
         Ok(counts)
     }
 
+    pub async fn following(
+        &self,
+        show: u32,
+        season: u16,
+        episode: u16,
+        language: Language,
+        now: i64,
+    ) -> Option<Episode> {
+        let details = self
+            .details(ItemKey::Show(show), language, now)
+            .await
+            .ok()?;
+        let played = HashSet::new();
+        let today = date(now);
+        let context = NextUpContext {
+            played: &played,
+            language,
+            today: &today,
+            now,
+        };
+        self.next_episode(&details, season, episode, &context).await
+    }
+
     async fn next_episode(
         &self,
         show: &Details,

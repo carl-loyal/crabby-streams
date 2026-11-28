@@ -47,6 +47,10 @@ const REQUIRED_STREAM_FIELDS: [&str; 10] = [
     "Index",
 ];
 const MISSING_MOVIE: u32 = 999_999;
+const POLL_ROUNDS: usize = 100;
+const POLL_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+const NEAR_END_TENTHS: i64 = 9;
+const TENTHS: i64 = 10;
 const SHIFT_SECONDS: i64 = 3;
 const LATER_SEGMENT: usize = 3;
 const FIRST_CUE_TICKS: i64 = TICKS_PER_SECOND;
@@ -772,4 +776,164 @@ async fn a_user_keeps_only_the_most_recently_used_sessions() {
     let play = &client.harness.play;
     assert!(play.session(&first, user, web::now()).is_some());
     assert!(play.session(&second, user, web::now()).is_none());
+}
+
+impl Client {
+    async fn report(&self, path: &str, body: &Value) -> StatusCode {
+        self.harness
+            .send(signed(
+                "POST",
+                path,
+                &self.header,
+                Body::from(body.to_string()),
+            ))
+            .await
+            .status()
+    }
+
+    fn watch_state(&self, key: ItemKey) -> Option<crabby_store::WatchState> {
+        let app = self.harness.app();
+        app.store()
+            .watch_state(self.harness.user.id, &id(key))
+            .expect("a watch state")
+    }
+}
+
+async fn eventually(check: impl Fn() -> bool) -> bool {
+    for _ in 0..POLL_ROUNDS {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
+    check()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn playback_reports_update_the_watch_state_and_end_the_session() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let user = client.harness.user.id;
+    let (session, _) = client.session(movie, &transcode_profile()).await;
+    let report = |position: i64| json!({"ItemId": item, "PlaySessionId": session, "PositionTicks": position});
+    assert_eq!(
+        client.report("/Sessions/Playing", &report(0)).await,
+        StatusCode::NO_CONTENT
+    );
+    let middle = CLIP_SECONDS / 2 * TICKS_PER_SECOND;
+    assert_eq!(
+        client
+            .report("/Sessions/Playing/Progress", &report(middle))
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(movie).expect("a state");
+    assert_eq!(state.position_ticks, middle);
+    assert!(!state.played);
+    let ping = client
+        .fetch(
+            "POST",
+            &format!("/Sessions/Playing/Ping?playSessionId={session}"),
+            None,
+        )
+        .await;
+    assert_eq!(ping.status(), StatusCode::NO_CONTENT);
+    let end = CLIP_SECONDS * TICKS_PER_SECOND;
+    assert_eq!(
+        client
+            .report("/Sessions/Playing/Stopped", &report(end))
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(movie).expect("a state");
+    assert!(state.played);
+    assert_eq!(state.position_ticks, 0);
+    assert_eq!(state.play_count, 1);
+    assert!(
+        client
+            .harness
+            .play
+            .session(&session, user, web::now())
+            .is_none()
+    );
+
+    let (again, _) = client.session(movie, &transcode_profile()).await;
+    let early = json!({"ItemId": item, "PlaySessionId": again, "PositionTicks": 1});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &early).await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(movie).expect("a state");
+    assert!(state.played);
+    assert_eq!(state.position_ticks, 0);
+    assert_eq!(
+        client
+            .report("/Sessions/Playing/Progress", &json!({"PositionTicks": 1}))
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let anime = ItemKey::Episode {
+        show: ANIME_SHOW,
+        season: 1,
+        episode: 1,
+    };
+    let hidden = json!({"ItemId": id(anime), "PositionTicks": 1});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &hidden).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_details_preloads_the_release() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    let releases = &client.harness.releases;
+    assert!(eventually(|| releases.opens.load(Ordering::SeqCst) == 2).await);
+    let (status, _) = client.info(movie, &direct_profile()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(releases.searched().len(), 1);
+    assert_eq!(releases.opens.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_near_the_end_preloads_the_next_episode() {
+    let client = Client::new().await;
+    let first = ItemKey::Episode {
+        show: COASTLINE,
+        season: 1,
+        episode: 1,
+    };
+    let (session, _) = client.session(first, &json!({})).await;
+    let near = CLIP_SECONDS * TICKS_PER_SECOND * NEAR_END_TENTHS / TENTHS;
+    let report = json!({"ItemId": id(first), "PlaySessionId": session, "PositionTicks": near});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &report).await,
+        StatusCode::NO_CONTENT
+    );
+    let next = Wanted::Episode {
+        season: 1,
+        episode: 2,
+        absolute: None,
+    };
+    let releases = &client.harness.releases;
+    let searched_next = || {
+        releases
+            .searched()
+            .iter()
+            .filter(|(query, _)| query.wanted == next)
+            .count()
+    };
+    assert!(eventually(|| searched_next() == 1).await);
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &report).await,
+        StatusCode::NO_CONTENT
+    );
+    tokio::time::sleep(POLL_PAUSE).await;
+    assert_eq!(searched_next(), 1);
 }
