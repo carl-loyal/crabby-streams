@@ -77,6 +77,7 @@ const SCENE_WORDS: [&str; 11] = [
     "postcredits",
 ];
 const EXTRA_WORDS: [&str; 2] = ["extra", "extras"];
+const INTRO_STING_WORDS: [&str; 2] = ["sting", "stinger"];
 const TEASER: &str = "teaser";
 const AFTER: &str = "after";
 const CREDIT_WORDS: [&str; 2] = ["credit", "credits"];
@@ -153,12 +154,13 @@ fn kind(title: &str) -> Option<SegmentType> {
     let kind = named(&words(head))?;
     let rest: Vec<&str> = rest.split(' ').collect();
     let teaser = kind != SegmentType::Preview && rest.contains(&TEASER);
-    (!teaser && !scene(&rest)).then_some(kind)
+    (!teaser && !scene(&rest, kind)).then_some(kind)
 }
 
-fn after_scene(next: &[&str]) -> bool {
+fn after_scene(at: usize, next: &[&str]) -> bool {
     match next {
-        [] | [STORY] => true,
+        [] => at == 0,
+        [STORY] => true,
         [first, ..] => {
             CREDIT_WORDS.contains(first)
                 || ((*first == ARTICLE || *first == END)
@@ -169,16 +171,22 @@ fn after_scene(next: &[&str]) -> bool {
     }
 }
 
-fn scene(words: &[&str]) -> bool {
+fn scene(words: &[&str], kind: SegmentType) -> bool {
     let after = words
         .iter()
         .enumerate()
-        .any(|(at, word)| *word == AFTER && after_scene(&words[at + 1..]));
+        .any(|(at, word)| *word == AFTER && after_scene(at, &words[at + 1..]));
+    let intro = kind == SegmentType::Intro;
     let only_extra = matches!(words, [word] if EXTRA_WORDS.contains(word));
     let german = words
         .windows(GERMAN_AFTER_CREDITS.len())
         .any(|window| window == GERMAN_AFTER_CREDITS);
-    after || only_extra || german || words.iter().any(|word| SCENE_WORDS.contains(word))
+    after
+        || only_extra
+        || german
+        || words
+            .iter()
+            .any(|word| SCENE_WORDS.contains(word) && !(intro && INTRO_STING_WORDS.contains(word)))
 }
 
 fn share(part: Duration, whole: Duration, percent: u128) -> bool {
@@ -323,6 +331,14 @@ mod tests {
             assert_eq!(kind(title), None, "{title}");
         }
         assert_eq!(kind("Intro - Bonus Scene"), None);
+        for kept in [
+            ("Preview - The Day After", SegmentType::Preview),
+            ("OP - Happily Ever After", SegmentType::Intro),
+            ("Ending - Morning After", SegmentType::Outro),
+            ("Intro (Sting)", SegmentType::Intro),
+        ] {
+            assert_eq!(kind(kept.0), Some(kept.1), "{}", kept.0);
+        }
         assert_eq!(kind("Preview - Post-Credits Scene"), None);
         assert_eq!(kind("ED - Extra Long Version"), Some(SegmentType::Outro));
         assert_eq!(
