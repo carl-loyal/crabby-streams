@@ -126,6 +126,7 @@ fn session_dto(user: &User, device: &Device) -> Value {
         "DeviceName": device.name,
         "ApplicationVersion": device.version,
         "LastActivityDate": iso8601(device.last_seen),
+        "LastPlaybackCheckIn": iso8601(device.last_seen),
         "ServerId": ids::server(),
         "IsActive": true,
         "SupportsMediaControl": false,
@@ -134,7 +135,6 @@ fn session_dto(user: &User, device: &Device) -> Value {
         "PlayableMediaTypes": [],
         "AdditionalUsers": [],
         "NowPlayingQueue": [],
-        "NowPlayingQueueFullItems": [],
         "SupportedCommands": [],
     })
 }

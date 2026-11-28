@@ -911,6 +911,7 @@ pub async fn search_hints<B: Backend>(
                     "PrimaryImageTag": summary.images.poster.as_deref().map(items::tag),
                     "Type": type_name,
                     "IsFolder": folder,
+                    "Artists": [],
                     "MediaType": if folder { "Unknown" } else { "Video" },
                 }))
             }
@@ -923,6 +924,7 @@ pub async fn search_hints<B: Backend>(
                     "PrimaryImageTag": profile.as_deref().map(items::tag),
                     "Type": "Person",
                     "IsFolder": true,
+                    "Artists": [],
                     "MediaType": "Unknown",
                 }))
             }

@@ -28,7 +28,7 @@ use playback::Clips;
 
 const STORAGE_SECRET: &str = "0123456789abcdef0123456789abcdef-server-test";
 const BODY_LIMIT: usize = 1 << 20;
-const CLIENT_HEADER: &str = r#"MediaBrowser Client="Jellyfin Android", Device="Pixel <b>8</b>", DeviceId="phone-1", Version="2.6.3""#;
+pub const CLIENT_HEADER: &str = r#"MediaBrowser Client="Jellyfin Android", Device="Pixel <b>8</b>", DeviceId="phone-1", Version="2.6.3""#;
 
 static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 

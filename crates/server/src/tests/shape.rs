@@ -6,7 +6,7 @@ use crabby_meta::ItemKey;
 use serde_json::{Map, Value, json};
 
 use super::catalog::{ARRIVAL, COASTLINE, PERSON};
-use super::{Harness, body_json, signed, web_header};
+use super::{CLIENT_HEADER, Harness, body_json, signed, web_header};
 use crate::items::id;
 
 const SCHEMA_PREFIX: &str = "#/components/schemas/";
@@ -16,6 +16,7 @@ const GUID_DIGITS: usize = 32;
 const DASHED_GUID_LENGTH: usize = 36;
 const DATE_SEPARATOR: char = 'T';
 const DEEP_WRONG_VALUE: i64 = 5;
+const HALF_RUNTIME_TICKS: i64 = 30_000_000_000;
 
 fn document() -> &'static Value {
     static DOCUMENT: OnceLock<Value> = OnceLock::new();
@@ -169,6 +170,11 @@ fn object(schema: &Value, fields: &Map<String, Value>, at: &str, errors: &mut Ve
             None => {}
         }
     }
+    for (name, property) in properties.into_iter().flatten() {
+        if !fields.contains_key(name) && !nullable(property) {
+            errors.push(format!("{at}.{name}: the property is missing"));
+        }
+    }
 }
 
 struct Client {
@@ -236,10 +242,22 @@ fn the_checker_finds_wrong_shapes() {
     assert!(errors.iter().any(|error| error.starts_with("data.Played")));
     assert!(errors.iter().any(|error| error.starts_with("data.Unknown")));
     assert!(errors.iter().any(|error| error.starts_with("data.ItemId")));
+    assert!(
+        errors
+            .iter()
+            .any(|error| error == "data.IsFavorite: the property is missing")
+    );
     let mut none = Vec::new();
     check(
         &schema,
-        &json!({"Played": true, "PlayCount": 1, "Key": "k", "ItemId": "0123456789abcdef0123456789abcdef"}),
+        &json!({
+            "Played": true,
+            "PlayCount": 1,
+            "Key": "k",
+            "ItemId": "0123456789abcdef0123456789abcdef",
+            "IsFavorite": false,
+            "PlaybackPositionTicks": 0,
+        }),
         "data",
         &mut none,
     );
@@ -265,6 +283,19 @@ async fn the_answers_fit_the_openapi_document() {
     let me = client.call("GET", "/Users/Me", &Value::Null).await;
     let user = me["Id"].as_str().expect("a user id").to_owned();
     let none = Value::Null;
+    let season = id(ItemKey::Season {
+        show: COASTLINE,
+        season: 1,
+    });
+    let rating = json!({"IsFavorite": true});
+    let transcode = json!({"DeviceProfile": {
+        "MaxStreamingBitrate": 120_000_000,
+        "DirectPlayProfiles": [],
+        "TranscodingProfiles": [{
+            "Container": "ts", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac",
+            "Protocol": "hls", "Context": "Streaming"
+        }],
+    }});
     let profile = json!({"DeviceProfile": {
         "MaxStreamingBitrate": 120_000_000,
         "DirectPlayProfiles": [{"Container": "mkv", "Type": "Video", "VideoCodec": "h264"}],
@@ -307,7 +338,33 @@ async fn the_answers_fit_the_openapi_document() {
         ),
         ("GET", format!("/MediaSegments/{movie}"), &none),
         ("POST", format!("/Items/{movie}/PlaybackInfo"), &profile),
+        ("POST", format!("/Items/{movie}/PlaybackInfo"), &transcode),
+        ("GET", "/Users/Public".to_owned(), &none),
+        ("GET", format!("/Items/{season}"), &none),
+        ("GET", "/Persons?searchTerm=a".to_owned(), &none),
+        (
+            "GET",
+            "/Items?searchTerm=arrival&Recursive=true".to_owned(),
+            &none,
+        ),
+        ("GET", format!("/Items?Ids={movie},{episode}"), &none),
+        ("POST", format!("/UserFavoriteItems/{movie}"), &none),
+        ("POST", format!("/UserPlayedItems/{episode}"), &none),
+        ("POST", format!("/UserItems/{movie}/UserData"), &rating),
     ];
+    let progress = json!({"ItemId": episode, "PositionTicks": HALF_RUNTIME_TICKS});
+    let reported = client
+        .harness
+        .send(signed(
+            "POST",
+            "/Sessions/Playing/Progress",
+            &client.header,
+            Body::from(progress.to_string()),
+        ))
+        .await;
+    assert_eq!(reported.status(), StatusCode::NO_CONTENT);
+    let resumed = client.call("GET", "/UserItems/Resume", &none).await;
+    assert!(resumed["TotalRecordCount"].as_u64() > Some(0), "{resumed}");
     let mut errors = Vec::new();
     for (method, path, body) in &requests {
         errors.extend(client.errors(method, path, body).await);
@@ -337,4 +394,52 @@ async fn media_segments_answer_an_empty_list_until_they_are_known() {
         .await;
     assert_eq!(segments["Items"], json!([]));
     assert_eq!(segments["TotalRecordCount"], json!(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_login_answers_fit_the_openapi_document() {
+    let harness = Harness::new().await;
+    let unsigned = |method: &str, path: &str, body: Value| {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-emby-authorization", CLIENT_HEADER)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("a request")
+    };
+    let mut errors = Vec::new();
+    let mut fetch = async |method: &str, path: &str, body: Value| {
+        let response = harness.send(unsigned(method, path, body)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{method} {path}");
+        let value = body_json(response).await;
+        let route = path.split_once('?').map_or(path, |(route, _)| route);
+        check(
+            response_schema(route, method),
+            &value,
+            &format!("{method} {route}"),
+            &mut errors,
+        );
+        value
+    };
+    let started = fetch("POST", "/QuickConnect/Initiate", Value::Null).await;
+    let secret = started["Secret"].as_str().expect("a secret").to_owned();
+    let code = started["Code"].as_str().expect("a code").to_owned();
+    harness
+        .auth
+        .authorize(harness.user.id, &code, crate::web::now())
+        .expect("authorized");
+    fetch(
+        "GET",
+        &format!("/QuickConnect/Connect?secret={secret}"),
+        Value::Null,
+    )
+    .await;
+    fetch(
+        "POST",
+        "/Users/AuthenticateWithQuickConnect",
+        json!({ "Secret": secret }),
+    )
+    .await;
+    assert_eq!(errors, Vec::<String>::new());
 }
