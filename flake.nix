@@ -13,6 +13,7 @@
 
   outputs =
     {
+      self,
       nixpkgs,
       crane,
       rust-overlay,
@@ -70,6 +71,8 @@
       });
 
       checks = forAllSystems (system: project.${system}.checks);
+
+      nixosModules.default = import ./nix/module.nix { inherit (self) packages; };
 
       devShells = forAllSystems (system: {
         default = project.${system}.devShell;

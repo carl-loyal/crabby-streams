@@ -1,0 +1,155 @@
+{
+  pkgs,
+  jobserver,
+  testAuthority,
+  package,
+  module,
+  hosts,
+  secrets,
+}:
+let
+  serverCertificate =
+    pkgs.runCommand "crabby-streams-vm-certificate"
+      {
+        nativeBuildInputs = [
+          jobserver
+          pkgs.openssl
+        ];
+        names = builtins.concatStringsSep "," (map (host: "DNS:${host}") hosts);
+      }
+      ''
+        mkdir -p $out
+        openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+          -subj /CN=crabby-streams-mock -keyout $out/server.key -out request.pem
+        openssl x509 -req -in request.pem -days 3650 \
+          -CA ${testAuthority}/authority.pem -CAkey ${testAuthority}/authority.key \
+          -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$names") \
+          -out $out/server.pem
+      '';
+
+  secretFiles = builtins.mapAttrs (
+    name: value: pkgs.writeText "crabby-streams-${name}" value
+  ) secrets;
+
+  mock =
+    pkgs.writers.writePython3 "crabby-streams-mock"
+      {
+        flakeIgnore = [ "E501" ];
+      }
+      ''
+        import json
+        import ssl
+        import sys
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        ISSUER = sys.argv[3]
+        MOVIES = {"page": 1, "results": [], "total_pages": 1, "total_results": 0}
+        MAPPING = [{"type": "TV", "anidb_id": 1, "anilist_id": 10, "themoviedb_id": {"tv": 100}}]
+
+
+        def answer(host, path):
+            if path.endswith("/.well-known/openid-configuration"):
+                return {
+                    "issuer": ISSUER,
+                    "authorization_endpoint": ISSUER + "/authorize",
+                    "token_endpoint": ISSUER + "/token",
+                    "jwks_uri": ISSUER + "/keys",
+                    "response_types_supported": ["code"],
+                    "id_token_signing_alg_values_supported": ["ES256"],
+                }
+            if host == "raw.githubusercontent.com":
+                return MAPPING
+            if host == "api.themoviedb.org":
+                return MOVIES
+            if host.endswith("torbox.app"):
+                return {"success": True, "data": []}
+            return {}
+
+
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self):
+                host = self.headers.get("Host", "").split(":")[0]
+                body = json.dumps(answer(host, self.path.split("?")[0])).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.reply()
+
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(sys.argv[1], sys.argv[2])
+        server = ThreadingHTTPServer(("127.0.0.1", 443), Handler)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.serve_forever()
+      '';
+
+  secretValues = builtins.attrValues secrets;
+in
+(pkgs.testers.runNixOSTest {
+  name = "crabby-streams-module";
+
+  nodes.machine = {
+    imports = [ module ];
+
+    networking.hosts."127.0.0.1" = hosts;
+
+    systemd.services.mock = {
+      wantedBy = [ "multi-user.target" ];
+      before = [ "crabby-streams.service" ];
+      serviceConfig.ExecStart = "${mock} ${serverCertificate}/server.pem ${serverCertificate}/server.key ${package.settings.oidc.issuer}";
+    };
+
+    services.crabby-streams = {
+      enable = true;
+      inherit package;
+      credentials = secretFiles;
+      fonts = [ pkgs.dejavu_fonts ];
+    };
+  };
+
+  testScript = ''
+    import re
+
+    machine.wait_for_unit("mock.service")
+    machine.wait_for_unit("crabby-streams.service")
+    machine.wait_for_open_port(8096)
+
+    health = machine.succeed("curl -sf http://127.0.0.1:8096/health")
+    assert health == "Healthy", health
+    info = machine.succeed("curl -sf http://127.0.0.1:8096/System/Info/Public")
+    assert "ServerName" in info, info
+
+    machine.wait_until_succeeds(
+        "journalctl -u crabby-streams | grep -q 'the anime mapping has 1 entries'"
+    )
+
+    user = machine.succeed("ps -o user= -C crabby-streams").strip()
+    assert user not in ("", "root"), user
+    machine.succeed("test -d /var/lib/private/crabby-streams")
+    machine.succeed("test $(stat -c %a /var/lib/private/crabby-streams) = 700")
+
+    security = machine.succeed("systemd-analyze security crabby-streams.service")
+    level = re.search(r"Overall exposure level for crabby-streams.service: ([0-9.]+)", security)
+    assert level and float(level.group(1)) <= 2.0, security
+
+    machine.succeed("systemctl restart crabby-streams.service")
+    machine.wait_for_open_port(8096)
+    machine.succeed("curl -sf http://127.0.0.1:8096/health")
+
+    journal = machine.succeed("journalctl -b --no-pager")
+    for secret in ${builtins.toJSON secretValues}:
+        assert secret not in journal, "the journal has a secret"
+  '';
+}).overrideTestDerivation
+  (previous: {
+    nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
+  })

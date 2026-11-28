@@ -155,7 +155,10 @@ let
 
         cargoExtraArgs = "--locked --package crabby-streams";
 
-        passthru.withSettings = packageWithSettings;
+        passthru = {
+          withSettings = packageWithSettings;
+          settings = lib.recursiveUpdate defaultSettings settings;
+        };
 
         meta = {
           description = "Debrid media server with a Jellyfin API";
@@ -189,6 +192,40 @@ let
         { printf '# B\303\274ndel\n'; cat $out/authority.pem $out/second.pem; } > $out/bundle.pem
         sed 's/^M/M%/' $out/authority.pem > $out/broken.pem
       '';
+
+  module = import ./module.nix {
+    packages.${pkgs.stdenv.hostPlatform.system}.default = package;
+  };
+
+  serviceHosts = [
+    "idm.example.org"
+    "api.themoviedb.org"
+    "image.tmdb.org"
+    "raw.githubusercontent.com"
+    "api.torbox.app"
+    "search-api.torbox.app"
+    "torrentio.strem.fun"
+    "database.skipme.deno.net"
+  ];
+
+  vmTest = import ./vm-test.nix {
+    inherit
+      pkgs
+      jobserver
+      testAuthority
+      module
+      ;
+    hosts = serviceHosts;
+    package = packageWithSettings {
+      tls.extra-roots = [ "${testAuthority}/authority.pem" ];
+    };
+    secrets = {
+      torbox-api-key = "vm-test-torbox-key-7f3a";
+      tmdb-read-token = "vm-test-tmdb-token-91c2";
+      oidc-client-secret = "vm-test-oidc-secret-4b8e";
+      storage-key = "vm-test-storage-key-d05f-0123456789abcdef";
+    };
+  };
 
   refusedSettings = name: settings: refusedSettingsWith name settings "invalid build setting";
 
@@ -253,10 +290,17 @@ let
   ]);
 in
 {
-  inherit package golden goldenUpdate;
+  inherit
+    package
+    golden
+    goldenUpdate
+    module
+    ;
 
   checks = {
     inherit package;
+
+    vm = vmTest;
 
     clippy = craneLib.cargoClippy (
       crateArgs
