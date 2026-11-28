@@ -29,6 +29,10 @@ has the default settings. To change a setting, build the package with
 
 An incorrect setting stops the build.
 
+If the identity provider or a source uses a private certificate authority,
+give the PEM files of the authority in ``tls.extra-roots``. The build reads
+the files. The server then also accepts the certificates of this authority.
+
 Secrets
 =======
 

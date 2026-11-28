@@ -26,6 +26,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
 use crabby_config::{anime, credentials, library, oidc, usenet};
 use crabby_meta::{Live, Meta, Source};
@@ -126,7 +128,7 @@ impl Backend for Production {
 fn router<B: Backend>(app: App<B>) -> Router {
     type Transport<B> = <B as Backend>::Transport;
     Routes::<App<B>>::new()
-        .get("/health", health)
+        .get("/health", health::<B>)
         .get("/", webui::root)
         .get("/web", webui::root)
         .get("/web/", webui::index)
@@ -443,8 +445,12 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     Ok(served?)
 }
 
-async fn health() -> &'static str {
-    "Healthy"
+async fn health<B: Backend>(State(app): State<App<B>>) -> (StatusCode, &'static str) {
+    if app.store().healthy() {
+        (StatusCode::OK, "Healthy")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "Unhealthy")
+    }
 }
 
 #[cfg(test)]

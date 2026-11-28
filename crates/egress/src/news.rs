@@ -7,7 +7,7 @@ use std::time::Duration;
 use btls::ssl::{SslConnector, SslMethod, SslVersion};
 use btls::x509::X509;
 use btls::x509::store::X509StoreBuilder;
-use crabby_config::usenet;
+use crabby_config::{tls, usenet};
 use tokio::net::{TcpStream, lookup_host};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -27,6 +27,15 @@ fn connector() -> Result<SslConnector, String> {
         roots
             .add_cert(certificate)
             .map_err(|error| error.to_string())?;
+    }
+    for root in tls::EXTRA_ROOTS {
+        for certificate in
+            X509::stack_from_pem(root.as_bytes()).map_err(|error| error.to_string())?
+        {
+            roots
+                .add_cert(certificate)
+                .map_err(|error| error.to_string())?;
+        }
     }
     let mut builder = SslConnector::builder(SslMethod::tls()).map_err(|error| error.to_string())?;
     builder

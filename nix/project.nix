@@ -171,6 +171,21 @@ let
 
   package = packageWithSettings { };
 
+  testAuthority =
+    pkgs.runCommand "crabby-streams-test-authority"
+      {
+        nativeBuildInputs = [
+          jobserver
+          pkgs.openssl
+        ];
+      }
+      ''
+        mkdir -p $out
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+          -subj /CN=crabby-streams-test -keyout $out/authority.key -out $out/authority.pem
+        echo not a certificate > $out/plain.txt
+      '';
+
   refusedSettings =
     name: settings:
     let
@@ -284,6 +299,11 @@ in
     settings-override = packageWithSettings {
       listen = "[::1]:8097";
       media.encoder = "software";
+      tls.extra-roots = [ "${testAuthority}/authority.pem" ];
+    };
+
+    settings-refuse-extra-root = refusedSettings "extra-root" {
+      tls.extra-roots = [ "${testAuthority}/plain.txt" ];
     };
 
     settings-refuse-addon-configuration = refusedSettings "addon-configuration" {

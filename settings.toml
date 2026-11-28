@@ -95,6 +95,9 @@ en-2160p = "anime-remux-1080p"
 de-1080p = "german-anime-hd-bluray-web"
 de-2160p = "german-anime-hd-bluray-web"
 
+[tls]
+extra-roots = []
+
 [segments]
 skipme-url = "https://database.skipme.deno.net/v3"
 duration-tolerance-ms = 5000

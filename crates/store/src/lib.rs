@@ -788,6 +788,13 @@ impl Store {
             .map(Arc::from))
     }
 
+    pub fn healthy(&self) -> bool {
+        self.writer
+            .as_ref()
+            .is_some_and(|writer| !writer.is_finished())
+            && self.reader().query_row("SELECT 1", [], |_| Ok(())).is_ok()
+    }
+
     pub fn close(mut self) {
         self.shut_down();
     }

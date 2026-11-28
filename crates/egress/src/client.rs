@@ -1,10 +1,11 @@
 use std::fmt;
 use std::pin::Pin;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use bytes::Bytes;
 use crabby_config::credentials::{IndexerKey, Secret};
-use crabby_config::{oidc, timeouts, tmdb, torbox};
+use crabby_config::{oidc, timeouts, tls, tmdb, torbox};
 use futures_core::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -14,6 +15,7 @@ use wreq::header::{
     HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, RANGE,
 };
 use wreq::redirect::{Action, Attempt, Policy};
+use wreq::tls::trust::CertStore;
 use wreq::{Method, StatusCode};
 
 include!(concat!(env!("OUT_DIR"), "/profile.rs"));
@@ -109,7 +111,26 @@ fn builder() -> wreq::ClientBuilder {
         .zstd(true)
 }
 
+static ROOTS: LazyLock<Option<Result<CertStore, String>>> = LazyLock::new(|| {
+    (!tls::EXTRA_ROOTS.is_empty()).then(|| {
+        CertStore::builder()
+            .add_der_certs(
+                webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                    .iter()
+                    .map(AsRef::as_ref),
+            )
+            .add_pem_certs(tls::EXTRA_ROOTS.iter().map(|root| root.as_bytes()))
+            .build()
+            .map_err(|error| error.to_string())
+    })
+});
+
 fn build(builder: wreq::ClientBuilder) -> Result<wreq::Client, Error> {
+    let builder = match &*ROOTS {
+        Some(Ok(store)) => builder.tls_cert_store(store.clone()),
+        Some(Err(error)) => return Err(Error::Build(error.clone())),
+        None => builder,
+    };
     builder
         .build()
         .map_err(|error| Error::Build(error.without_uri().to_string()))

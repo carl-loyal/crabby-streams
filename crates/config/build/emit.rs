@@ -149,7 +149,7 @@ fn profile_set(set: &ProfileSet) -> String {
     )
 }
 
-pub fn emit(settings: &Settings) -> String {
+pub fn emit(settings: &Settings, roots: &[String]) -> String {
     let mut code = Code::default();
     code.constant(
         "LISTEN",
@@ -293,6 +293,10 @@ pub fn emit(settings: &Settings) -> String {
                 profile_set(&trash.profiles.anime),
             );
         });
+    });
+
+    code.module("tls", |code| {
+        code.texts("EXTRA_ROOTS", roots);
     });
 
     let segments = &settings.segments;

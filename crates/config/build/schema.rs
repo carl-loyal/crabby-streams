@@ -17,6 +17,7 @@ pub struct Settings {
     pub usenet: Usenet,
     pub sources: Sources,
     pub trash: Trash,
+    pub tls: Tls,
     pub segments: Segments,
     pub media: Media,
     pub cache: Cache,
@@ -164,6 +165,12 @@ pub struct ProfileSet {
     pub de_1080p: String,
     #[serde(rename = "de-2160p")]
     pub de_2160p: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Tls {
+    pub extra_roots: Vec<String>,
 }
 
 #[derive(Deserialize)]

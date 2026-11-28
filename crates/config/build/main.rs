@@ -4,13 +4,14 @@ mod schema;
 #[path = "../src/values.rs"]
 mod values;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
 const SETTINGS_VARIABLE: &str = "CRABBY_SETTINGS";
 const GUIDES_VARIABLE: &str = "CRABBY_TRASH_GUIDES";
 const DEFAULT_SETTINGS: &str = "../../settings.toml";
 const GENERATED_FILE: &str = "settings.rs";
+const CERTIFICATE_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 
 fn main() {
     println!("cargo::rerun-if-env-changed={SETTINGS_VARIABLE}");
@@ -26,14 +27,36 @@ fn main() {
     let settings: schema::Settings = toml::from_str(&text)
         .unwrap_or_else(|error| fail(&[format!("{}: {error}", path.display())]));
 
-    let problems = check::check(&settings, guides.as_deref());
+    let mut problems = check::check(&settings, guides.as_deref());
+    let base = path.parent().unwrap_or(Path::new("."));
+    let roots = extra_roots(&settings.tls.extra_roots, base, &mut problems);
     if !problems.is_empty() {
         fail(&problems);
     }
 
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    fs::write(output.join(GENERATED_FILE), emit::emit(&settings))
+    fs::write(output.join(GENERATED_FILE), emit::emit(&settings, &roots))
         .unwrap_or_else(|error| fail(&[format!("cannot write the settings: {error}")]));
+}
+
+fn extra_roots(entries: &[String], base: &Path, problems: &mut Vec<String>) -> Vec<String> {
+    let mut roots = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let path = base.join(entry);
+        println!("cargo::rerun-if-changed={}", path.display());
+        match fs::read_to_string(&path) {
+            Ok(text) if text.is_ascii() && text.contains(CERTIFICATE_BEGIN) => roots.push(text),
+            Ok(_) => problems.push(format!(
+                "tls.extra-roots: {} has no PEM certificate",
+                path.display()
+            )),
+            Err(error) => problems.push(format!(
+                "tls.extra-roots: cannot read {}: {error}",
+                path.display()
+            )),
+        }
+    }
+    roots
 }
 
 fn manifest_directory() -> PathBuf {

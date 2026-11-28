@@ -191,6 +191,14 @@ fn get(path: &str) -> Request<Body> {
 }
 
 #[tokio::test]
+async fn the_health_endpoint_checks_the_store() {
+    let harness = Harness::new().await;
+    let response = harness.send(get("/health")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(text(response).await, "Healthy");
+}
+
+#[tokio::test]
 async fn the_public_endpoints_answer() {
     let harness = Harness::new().await;
     let response = harness.send(get("/QuickConnect/Enabled")).await;
