@@ -110,7 +110,8 @@ async fn opened<B: Backend>(
 ) -> Result<Arc<Opened<Media<B>>>, StatusCode> {
     let now = web::now();
     let query = web::query(uri);
-    if let Some(play) = own_session(app, viewer, key, &query) {
+    if let Some(play) = own_session(app, viewer, key, &query).filter(|play| !play.opened.expired())
+    {
         return Ok(Arc::clone(&play.opened));
     }
     if let Some(play) = app

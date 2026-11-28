@@ -325,6 +325,7 @@ pub struct Opened<M> {
     candidates: Vec<Found>,
     failed: AtomicBool,
     link_expires: Option<i64>,
+    expired: AtomicBool,
     lease: Option<Lease>,
     used: AtomicI64,
     scripts: Flights<usize, Arc<Script>, String>,
@@ -336,8 +337,13 @@ impl<M> Opened<M> {
         now.saturating_sub(self.used.load(Ordering::Relaxed)) < OPEN_LIFETIME_SECONDS
     }
 
+    pub fn expired(&self) -> bool {
+        self.expired.load(Ordering::Relaxed)
+    }
+
     pub fn fresh(&self, now: i64) -> bool {
         self.recent(now)
+            && !self.expired()
             && self
                 .link_expires
                 .is_none_or(|expires| now < expires.saturating_sub(LINK_MARGIN_SECONDS))
@@ -936,6 +942,7 @@ pub async fn target<S: Source>(meta: &Meta<S>, key: ItemKey, now: i64) -> Option
 struct ProbeFailure {
     reason: String,
     hold: Option<i64>,
+    expired: bool,
 }
 
 impl ProbeFailure {
@@ -943,6 +950,7 @@ impl ProbeFailure {
         Self {
             reason: reason.to_owned(),
             hold: None,
+            expired: false,
         }
     }
 
@@ -952,6 +960,7 @@ impl ProbeFailure {
             None => Self {
                 reason: reason.to_owned(),
                 hold: Some(PROBE_HOLD_SECONDS),
+                expired: false,
             },
         }
     }
@@ -960,6 +969,7 @@ impl ProbeFailure {
         Self {
             hold: (upstream.fault() == Fault::Dead).then_some(DEAD_HOLD_SECONDS),
             reason: upstream.to_string(),
+            expired: upstream.fault() == Fault::Expired,
         }
     }
 }
@@ -980,6 +990,7 @@ fn probe<M: Upstream>(
         None => ProbeFailure {
             reason: error.to_string(),
             hold: Some(PROBE_HOLD_SECONDS),
+            expired: false,
         },
     })?;
     Ok((demuxer.info(), demuxer.keyframes()))
@@ -1090,6 +1101,7 @@ async fn open_release<R: Releases>(
                     candidates: skipped,
                     failed: AtomicBool::new(false),
                     link_expires,
+                    expired: AtomicBool::new(false),
                     lease,
                     used: AtomicI64::new(crate::web::now()),
                     scripts: Flights::new(MAX_SCRIPTS),
@@ -1104,6 +1116,9 @@ async fn open_release<R: Releases>(
                 );
                 if let Some(hold) = failure.hold {
                     marks.mark(key, &release, &failure.reason, hold);
+                }
+                if failure.expired {
+                    releases.forget(&release, wanted);
                 }
                 last = failure.reason;
             }
@@ -1340,8 +1355,12 @@ impl<R: Releases> Playback<R> {
     }
 
     pub fn note(&self, opened: &Opened<R::Media>, error: &crabby_pipeline::Error) {
-        if error.fault() == Fault::Dead {
-            self.fail(opened, &error.to_string());
+        match error.fault() {
+            Fault::Dead => self.fail(opened, &error.to_string()),
+            Fault::Expired if !opened.expired.swap(true, Ordering::Relaxed) => {
+                self.releases.forget(&opened.release, opened.wanted);
+            }
+            _ => {}
         }
     }
 

@@ -127,9 +127,14 @@ pub struct Clips {
     expired: AtomicBool,
     slow: AtomicBool,
     kept: Arc<Mutex<Vec<String>>>,
+    forgotten: Mutex<Vec<String>>,
 }
 
 impl Clips {
+    fn forgotten(&self) -> Vec<String> {
+        self.forgotten.lock().expect("the forgotten links").clone()
+    }
+
     fn searched(&self) -> Vec<(Query, Title)> {
         self.searched.lock().expect("the searches").clone()
     }
@@ -219,6 +224,13 @@ impl Releases for Clips {
                 web::now() - LEASE_AGE_SECONDS,
             )),
         })
+    }
+
+    fn forget(&self, found: &Found, _: Wanted) {
+        self.forgotten
+            .lock()
+            .expect("the forgotten links")
+            .push(found.title.clone());
     }
 }
 
@@ -1190,6 +1202,34 @@ async fn an_expired_link_of_a_remux_reopens_the_same_release() {
     assert_eq!(releases.opens.load(Ordering::SeqCst), opens + 1);
     assert!(!client.marked(movie, EXPIRING_HASH));
     assert_eq!(releases.searched().len(), 1);
+    assert_eq!(releases.forgotten(), vec![EXPIRING.to_owned()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_link_of_a_direct_play_is_forgotten_and_opened_again() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.expiring.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(EXPIRING));
+    let opens = releases.opens.load(Ordering::SeqCst);
+    let response = client.direct(movie).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .is_err()
+    );
+    assert!(eventually(|| releases.forgotten() == vec![EXPIRING.to_owned()]).await);
+    let again = client.direct(movie).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(again.into_body(), BODY_LIMIT)
+        .await
+        .expect("the whole clip");
+    assert_eq!(body.len(), CLIP.len());
+    assert_eq!(releases.opens.load(Ordering::SeqCst), opens + 1);
+    assert!(!client.marked(movie, EXPIRING_HASH));
 }
 
 fn mark(movie: ItemKey, hash: &str) -> String {
