@@ -601,8 +601,14 @@ async fn deferred_writes_commit_after_the_interval() {
 
 #[tokio::test]
 async fn a_full_pending_map_commits_at_once() {
+    const NO_TIMED_FLUSH: std::time::Duration = std::time::Duration::from_secs(3600);
     let directory = TestDirectory::new();
-    let store = open(&directory);
+    let store = Store::open_with(
+        &directory.database(),
+        &Secret::from(TEST_SECRET.to_owned()),
+        NO_TIMED_FLUSH,
+    )
+    .expect("the store opens");
     let before = store.statistics().commits;
     for index in 0..writer::MAX_PENDING {
         store

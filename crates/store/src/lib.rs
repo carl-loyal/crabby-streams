@@ -327,7 +327,7 @@ impl Store {
 
     pub fn statistics(&self) -> WriteStatistics {
         WriteStatistics {
-            commits: self.statistics.commits.load(Ordering::Relaxed),
+            commits: self.statistics.commits.load(Ordering::Acquire),
             dropped: self.statistics.dropped.load(Ordering::Relaxed),
             pending: self.pending.len(),
         }

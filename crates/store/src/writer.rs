@@ -378,9 +378,9 @@ impl Writer {
         }
         match self.apply_all(&batch, &deferred) {
             Ok(()) => {
-                self.statistics.commits.fetch_add(1, Ordering::Relaxed);
-                self.statistics.failing.store(false, Ordering::Relaxed);
                 self.settle(&deferred);
+                self.statistics.failing.store(false, Ordering::Relaxed);
+                self.statistics.commits.fetch_add(1, Ordering::Release);
                 for (_, reply) in batch {
                     let _ = reply.send(Ok(()));
                 }
