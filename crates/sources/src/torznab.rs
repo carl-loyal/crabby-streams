@@ -62,16 +62,13 @@ pub fn id_requests(query: &Query) -> Vec<Parameters> {
         Wanted::Episode {
             season, episode, ..
         } => {
-            if imdb.is_none() && query.tvdb.is_none() {
-                return Vec::new();
-            }
+            let id = match (query.tvdb, imdb) {
+                (Some(tvdb), _) => ("tvdbid", tvdb.to_string()),
+                (None, Some(imdb)) => ("imdbid", imdb),
+                (None, None) => return Vec::new(),
+            };
             let mut season_request = base("tvsearch", TV_CATEGORY);
-            if let Some(tvdb) = query.tvdb {
-                season_request.push(("tvdbid", tvdb.to_string()));
-            }
-            if let Some(imdb) = imdb {
-                season_request.push(("imdbid", imdb));
-            }
+            season_request.push(id);
             season_request.push(("season", season.to_string()));
             let mut episode_request = season_request.clone();
             episode_request.push(("ep", episode.to_string()));

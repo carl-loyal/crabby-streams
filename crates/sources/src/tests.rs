@@ -335,6 +335,27 @@ fn queries_use_ids_then_text() {
     assert!(series[1].contains(&("season", "1".to_owned())));
     assert!(!series[1].iter().any(|(name, _)| *name == "ep"));
     assert!(series[1].contains(&("tvdbid", "121361".to_owned())));
+    assert!(
+        series
+            .iter()
+            .all(|request| request.iter().all(|(name, _)| *name != "imdbid"))
+    );
+    let imdb_only = id_requests(&Query {
+        tvdb: None,
+        ..episode_query()
+    });
+    assert_eq!(imdb_only.len(), 2);
+    assert!(
+        imdb_only
+            .iter()
+            .all(|request| request.contains(&("imdbid", "0944947".to_owned())))
+    );
+    let without_series_ids = Query {
+        tvdb: None,
+        imdb: None,
+        ..episode_query()
+    };
+    assert!(id_requests(&without_series_ids).is_empty());
     let text = text_requests(&episode_query());
     assert!(text[0].contains(&("q", "Game of Thrones S01E02".to_owned())));
     assert!(text[1].contains(&("q", "Game of Thrones S01".to_owned())));
