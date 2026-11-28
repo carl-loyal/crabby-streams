@@ -720,6 +720,34 @@ async fn hls_serves_playlists_and_transport_segments_and_restarts_on_a_seek() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_burned_in_transcode_uses_the_codec_of_the_usable_encoder() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let profile = json!({
+        "SubtitleStreamIndex": SUBTITLE_INDEX,
+        "DeviceProfile": {
+            "DirectPlayProfiles": [{"Container": "mkv", "Type": "Video", "VideoCodec": "h264"}],
+            "TranscodingProfiles": [{
+                "Container": "ts", "Type": "Video", "VideoCodec": "hevc,h264", "AudioCodec": "aac",
+                "Protocol": "hls", "Context": "Streaming", "SegmentLength": 1
+            }],
+            "SubtitleProfiles": [{"Format": "srt", "Method": "Encode"}],
+        }
+    });
+    let (_, source) = client.session(movie, &profile).await;
+    let url = source["TranscodingUrl"]
+        .as_str()
+        .expect("a transcoding URL");
+    let (codec, tag) = match crabby_media::usable_encoder() {
+        crabby_config::Encoder::Software => ("h264", "avc1."),
+        crabby_config::Encoder::Qsv => ("hevc", "hvc1."),
+    };
+    assert!(url.contains(&format!("VideoCodec={codec}&")), "{url}");
+    let master = text(client.fetch("GET", url, None).await).await;
+    assert!(master.contains(&format!("CODECS=\"{tag}")), "{master}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn hls_in_fmp4_serves_the_init_segment() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
