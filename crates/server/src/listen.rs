@@ -86,6 +86,9 @@ pub fn body_status(error: &axum::Error) -> axum::http::StatusCode {
         {
             return axum::http::StatusCode::REQUEST_TIMEOUT;
         }
+        if current.downcast_ref::<hyper::Error>().is_some() {
+            return axum::http::StatusCode::BAD_REQUEST;
+        }
         cause = current.source();
     }
     axum::http::StatusCode::PAYLOAD_TOO_LARGE
@@ -435,5 +438,70 @@ mod tests {
             .await
             .expect("a stop in time")
             .expect("the server task");
+    }
+
+    async fn answer_to(router: Router, request: &[u8]) -> Vec<u8> {
+        let (address, _stop) = started(router).await;
+        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        stream.write_all(request).await.expect("the request");
+        let mut buffer = [0; 256];
+        let read = tokio::time::timeout(WAIT, stream.read(&mut buffer))
+            .await
+            .expect("an answer in time")
+            .expect("an answer");
+        buffer[..read].to_vec()
+    }
+
+    fn reading_router(pause: Duration) -> Router {
+        const BODY_LIMIT: usize = 4;
+        Router::new().route(
+            "/",
+            axum::routing::post(move |body: axum::body::Body| async move {
+                tokio::time::sleep(pause).await;
+                match axum::body::to_bytes(body, BODY_LIMIT).await {
+                    Ok(_) => axum::http::StatusCode::OK,
+                    Err(error) => body_status(&error),
+                }
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_body_timer_starts_when_a_handler_first_waits_for_the_body() {
+        let late = TEST_LIMITS.body * 2;
+        let (address, _stop) = started(reading_router(late)).await;
+        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\na")
+            .await
+            .expect("a head and a part of the body");
+        tokio::time::sleep(late + TEST_LIMITS.body / 4).await;
+        stream.write_all(b"b").await.expect("the rest of the body");
+        let mut buffer = [0; 256];
+        let read = tokio::time::timeout(WAIT, stream.read(&mut buffer))
+            .await
+            .expect("an answer in time")
+            .expect("an answer");
+        assert!(
+            buffer[..read].starts_with(b"HTTP/1.1 200"),
+            "{:?}",
+            &buffer[..read]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_broken_body_gives_a_bad_request_and_a_large_body_a_payload_error() {
+        let broken = answer_to(
+            reading_router(Duration::ZERO),
+            b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+        )
+        .await;
+        assert!(broken.starts_with(b"HTTP/1.1 400"), "{broken:?}");
+        let large = answer_to(
+            reading_router(Duration::ZERO),
+            b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 8\r\n\r\nabcdefgh",
+        )
+        .await;
+        assert!(large.starts_with(b"HTTP/1.1 413"), "{large:?}");
     }
 }
