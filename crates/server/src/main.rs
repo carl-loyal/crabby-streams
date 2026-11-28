@@ -379,7 +379,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     crabby_media::init()?;
     if crabby_media::usable_encoder() != media::ENCODER {
         eprintln!(
-            "{NAME}: the hardware encoder cannot be used, so transcodes use the software encoders"
+            "{NAME}: the hardware encoders for h264 and hevc cannot both be used, so transcodes prefer h264"
         );
     }
     let credentials = credentials::load()?;
