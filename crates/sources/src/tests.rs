@@ -1499,6 +1499,10 @@ async fn a_cached_nzb_uses_the_torbox_download() {
 const GIGABYTE: u64 = 1024 * 1024 * 1024;
 const MOVIE_MINUTES: u32 = 120;
 const EPISODE_MINUTES: u32 = 45;
+const ANIME_MINUTES: u32 = 24;
+const THIRD_HASH: &str = "1111111111111111111111111111111111111111";
+const FOURTH_HASH: &str = "2222222222222222222222222222222222222222";
+const FIFTH_HASH: &str = "3333333333333333333333333333333333333333";
 
 fn sized(title: &str, hash: &str, size: u64, cached: bool) -> Found {
     let mut item = found(
@@ -1526,6 +1530,9 @@ fn titles(ranked: &[Found]) -> Vec<&str> {
 fn releases_are_ranked_with_the_profile_of_the_user() {
     let title = Title {
         wanted: Wanted::Movie,
+        names: Vec::new(),
+        year: None,
+        air_date: None,
         original_language: crabby_parse::Language::from_iso("en"),
         runtime_minutes: MOVIE_MINUTES,
         anime: false,
@@ -1548,16 +1555,11 @@ fn releases_are_ranked_with_the_profile_of_the_user() {
             ),
             sized(
                 "Example.Movie.2011.1080p.WEB-DL.DDP5.1.H.264-GRP",
-                "1111111111111111111111111111111111111111",
+                THIRD_HASH,
                 6 * GIGABYTE,
                 true,
             ),
-            sized(
-                "not a release name",
-                "2222222222222222222222222222222222222222",
-                GIGABYTE,
-                true,
-            ),
+            sized("not a release name", FOURTH_HASH, GIGABYTE, true),
         ],
         &title,
         &profile,
@@ -1579,6 +1581,9 @@ fn episode_releases_must_cover_the_wanted_episode() {
             episode: 2,
             absolute: None,
         },
+        names: Vec::new(),
+        year: None,
+        air_date: None,
         original_language: crabby_parse::Language::from_iso("EN"),
         runtime_minutes: EPISODE_MINUTES,
         anime: false,
@@ -1601,13 +1606,13 @@ fn episode_releases_must_cover_the_wanted_episode() {
             ),
             sized(
                 "Example.Show.S01E03.1080p.WEB-DL.DDP5.1.H.264-GRP",
-                "1111111111111111111111111111111111111111",
+                THIRD_HASH,
                 2 * GIGABYTE,
                 false,
             ),
             sized(
                 "Example.Show.S02E02.1080p.WEB-DL.DDP5.1.H.264-GRP",
-                "2222222222222222222222222222222222222222",
+                FOURTH_HASH,
                 2 * GIGABYTE,
                 false,
             ),
@@ -1643,10 +1648,161 @@ fn anime_titles_use_an_anime_profile() {
             episode: 1,
             absolute: Some(1),
         },
+        names: Vec::new(),
+        year: None,
+        air_date: None,
         original_language: crabby_parse::Language::from_iso("ja"),
-        runtime_minutes: 24,
+        runtime_minutes: ANIME_MINUTES,
         anime: true,
     };
     let profile = profile(&title, english()).expect("a profile");
     assert_eq!(profile.slug(), "anime-remux-1080p");
+}
+
+fn show(season: u16, episode: u16, absolute: Option<u16>, anime: bool) -> Title {
+    Title {
+        wanted: Wanted::Episode {
+            season,
+            episode,
+            absolute,
+        },
+        names: vec!["Example Show".to_owned()],
+        year: None,
+        air_date: None,
+        original_language: crabby_parse::Language::from_iso("en"),
+        runtime_minutes: EPISODE_MINUTES,
+        anime,
+    }
+}
+
+fn covered(name: &str, title: &Title) -> bool {
+    let parsed = crabby_parse::parse_episode_title(name).expect("a parsed name");
+    crate::select::covers(&parsed, title)
+}
+
+#[test]
+fn extras_specials_and_relative_seasons_do_not_cover_an_episode() {
+    assert!(!covered(
+        "The.Series.S03.Extras.02.720p",
+        &show(3, 2, None, false)
+    ));
+    assert!(!covered(
+        "Series Title S01E11.5 [SP]",
+        &show(1, 11, None, false)
+    ));
+    assert!(!covered(
+        "[DeadFish] Another Anime Show - 01 - OVA",
+        &show(1, 1, Some(1), true)
+    ));
+    let relative = "[SubsPlease] Example Anime S2 - 03 (1080p) [ABCD1234].mkv";
+    assert!(!covered(relative, &show(1, 3, Some(3), true)));
+    assert!(covered(relative, &show(2, 3, Some(15), true)));
+    assert!(covered(
+        "[SubsPlease] Example Anime - 15 (1080p) [ABCD1234].mkv",
+        &show(2, 3, Some(15), true)
+    ));
+}
+
+#[test]
+fn daily_releases_match_the_air_date() {
+    let name = "Example.Show.2024.03.05.Guest.1080p.WEB-DL.DDP5.1.H.264-GRP";
+    let mut title = show(2024, 45, None, false);
+    assert!(!covered(name, &title));
+    title.air_date = Some(crabby_parse::Date {
+        year: 2024,
+        month: 3,
+        day: 5,
+    });
+    assert!(covered(name, &title));
+}
+
+#[test]
+fn other_titles_are_dropped_and_the_order_maps_back() {
+    let wanted = show(2, 2, None, false);
+    let profile = profile(&wanted, english()).expect("a profile");
+    let pack = 20 * GIGABYTE;
+    let ranked = order(
+        vec![
+            sized("not a release name", FIFTH_HASH, GIGABYTE, true),
+            sized(
+                "Other.Show.S02E02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                FOURTH_HASH,
+                2 * GIGABYTE,
+                true,
+            ),
+            sized(
+                "Example.Show.S01-S03.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                HASH,
+                pack,
+                false,
+            ),
+            sized(
+                "Example.Show.S02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                OTHER_HASH,
+                pack,
+                false,
+            ),
+            sized(
+                "Example.Show.S02E02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                THIRD_HASH,
+                2 * GIGABYTE,
+                true,
+            ),
+        ],
+        &wanted,
+        &profile,
+    );
+    assert_eq!(
+        titles(&ranked),
+        [
+            "Example.Show.S02E02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+            "Example.Show.S02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+            "Example.Show.S01-S03.1080p.WEB-DL.DDP5.1.H.264-GRP",
+        ]
+    );
+}
+
+#[test]
+fn movies_must_match_the_title_and_the_year() {
+    let title = Title {
+        wanted: Wanted::Movie,
+        names: vec!["Alien".to_owned()],
+        year: Some(1979),
+        air_date: None,
+        original_language: crabby_parse::Language::from_iso("en"),
+        runtime_minutes: MOVIE_MINUTES,
+        anime: false,
+    };
+    let profile = profile(&title, english()).expect("a profile");
+    let ranked = order(
+        vec![
+            sized(
+                "Aliens.1986.1080p.BluRay.x264-GRP",
+                HASH,
+                10 * GIGABYTE,
+                true,
+            ),
+            sized(
+                "Alien.Romulus.2024.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                OTHER_HASH,
+                6 * GIGABYTE,
+                true,
+            ),
+            sized(
+                "Alien.2024.1080p.BluRay.x264-GRP",
+                THIRD_HASH,
+                10 * GIGABYTE,
+                true,
+            ),
+            sized(
+                "The.Alien.1979.1080p.BluRay.x264-GRP",
+                FOURTH_HASH,
+                10 * GIGABYTE,
+                false,
+            ),
+        ],
+        &title,
+        &profile,
+    );
+    assert_eq!(titles(&ranked), ["The.Alien.1979.1080p.BluRay.x264-GRP"]);
 }

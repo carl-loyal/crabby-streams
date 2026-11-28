@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crabby_config::{AnimeAudio as Audio, Language as Spoken, Quality, trash};
 use crabby_parse::{
-    Flavor, Language, ParsedEpisode, ParsedMovie, parse_episode_title, parse_movie_title,
+    Date, Flavor, Language, ParsedEpisode, ParsedMovie, parse_episode_title, parse_movie_title,
 };
 use crabby_trash::{AnimeAudio, Candidate, Profile, Protocol, Release, aggregate_languages};
 use crabby_usenet::Connect;
@@ -12,6 +12,14 @@ use crate::model::{Found, Query, Wanted};
 use crate::resolve::Resolver;
 use crate::search::{Report, configured, search};
 
+const MAX_CANDIDATES: usize = 400;
+const YEAR_TOLERANCE: u32 = 1;
+const SPECIALS_SEASON: u16 = 0;
+const LEADING_ARTICLE: &str = "the";
+const SEASON_WORD: &str = "season";
+const SEASON_PREFIX: char = 's';
+const ORDINAL_SUFFIXES: [&str; 4] = ["st", "nd", "rd", "th"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taste {
     pub language: Spoken,
@@ -19,9 +27,12 @@ pub struct Taste {
     pub anime_audio: Audio,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Title {
     pub wanted: Wanted,
+    pub names: Vec<String>,
+    pub year: Option<u16>,
+    pub air_date: Option<Date>,
     pub original_language: Option<Language>,
     pub runtime_minutes: u32,
     pub anime: bool,
@@ -33,6 +44,72 @@ impl Title {
             Wanted::Movie => Flavor::Movie,
             Wanted::Episode { .. } => Flavor::Series,
         }
+    }
+
+    fn named(&self, candidates: &[String]) -> bool {
+        if self.anime || self.names.is_empty() {
+            return true;
+        }
+        let wanted: Vec<String> = self.names.iter().map(|name| clean(name)).collect();
+        candidates
+            .iter()
+            .map(|name| clean(name))
+            .any(|name| !name.is_empty() && wanted.contains(&name))
+    }
+
+    fn matches_year(&self, year: u32) -> bool {
+        match (self.year, year) {
+            (Some(wanted), found) if found > 0 => {
+                u32::from(wanted).abs_diff(found) <= YEAR_TOLERANCE
+            }
+            _ => true,
+        }
+    }
+}
+
+fn clean(name: &str) -> String {
+    let words: Vec<String> = name
+        .split(|letter: char| !letter.is_alphanumeric() && letter != '&')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            if word == "&" {
+                "and".to_owned()
+            } else {
+                word.to_lowercase()
+            }
+        })
+        .collect();
+    let start = usize::from(words.len() > 1 && words[0] == LEADING_ARTICLE);
+    words[start..].concat()
+}
+
+fn ordinal(word: &str) -> Option<u16> {
+    ORDINAL_SUFFIXES
+        .iter()
+        .find_map(|suffix| word.strip_suffix(suffix))
+        .and_then(|number| number.parse().ok())
+}
+
+fn title_season(title: &str) -> Option<u16> {
+    let words: Vec<String> = title
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let last = words.last()?;
+    if let Some(number) = last.strip_prefix(SEASON_PREFIX)
+        && let Ok(season) = number.parse()
+    {
+        return Some(season);
+    }
+    let before = words
+        .len()
+        .checked_sub(2)
+        .map(|index| words[index].as_str());
+    match before {
+        Some(SEASON_WORD) => last.parse().ok(),
+        Some(word) if last == SEASON_WORD => ordinal(word),
+        _ => None,
     }
 }
 
@@ -63,33 +140,59 @@ enum Parsed {
     Episode(Box<ParsedEpisode>),
 }
 
-fn covers(parsed: &ParsedEpisode, season: u16, episode: u16, absolute: Option<u16>) -> bool {
-    if let Some(absolute) = absolute
-        && parsed.absolute_episodes.contains(&i32::from(absolute))
-    {
-        return true;
+pub(crate) fn covers(parsed: &ParsedEpisode, title: &Title) -> bool {
+    let Wanted::Episode {
+        season,
+        episode,
+        absolute,
+    } = title.wanted
+    else {
+        return false;
+    };
+    if parsed.season_extra || (parsed.special && season != SPECIALS_SEASON) {
+        return false;
     }
-    parsed.seasons.contains(&i32::from(season))
-        && (parsed.full_season || parsed.episodes.contains(&i32::from(episode)))
+    if let Some(date) = parsed.air_date {
+        return title.air_date == Some(date);
+    }
+    let episode = i32::from(episode);
+    let by_absolute = !parsed.absolute_episodes.is_empty()
+        && match title_season(&parsed.title_info.title_without_year) {
+            Some(relative) => relative == season && parsed.absolute_episodes.contains(&episode),
+            None => {
+                absolute.is_some_and(|number| parsed.absolute_episodes.contains(&i32::from(number)))
+            }
+        };
+    by_absolute
+        || (parsed.seasons.contains(&i32::from(season))
+            && (parsed.full_season || parsed.episodes.contains(&episode)))
 }
 
-fn parse(found: &Found, wanted: Wanted) -> Option<Parsed> {
+fn accepts(parsed: &Parsed, title: &Title) -> bool {
+    match parsed {
+        Parsed::Movie(movie) => title.named(&movie.titles) && title.matches_year(movie.year),
+        Parsed::Episode(episode) => {
+            let info = &episode.title_info;
+            let mut names = info.all_titles.clone();
+            names.push(info.title_without_year.clone());
+            covers(episode, title) && title.named(&names)
+        }
+    }
+}
+
+fn parse(found: &Found, title: &Title) -> Option<Parsed> {
     let names = std::iter::once(found.title.as_str()).chain(found.filename.as_deref());
     for name in names {
-        let parsed = match wanted {
+        let parsed = match title.wanted {
             Wanted::Movie => {
                 parse_movie_title(name, false).map(|movie| Parsed::Movie(Box::new(movie)))
             }
-            Wanted::Episode {
-                season,
-                episode,
-                absolute,
-            } => parse_episode_title(name)
-                .filter(|parsed| covers(parsed, season, episode, absolute))
-                .map(|parsed| Parsed::Episode(Box::new(parsed))),
+            Wanted::Episode { .. } => {
+                parse_episode_title(name).map(|parsed| Parsed::Episode(Box::new(parsed)))
+            }
         };
-        if parsed.is_some() {
-            return parsed;
+        if let Some(parsed) = parsed.filter(|parsed| accepts(parsed, title)) {
+            return Some(parsed);
         }
     }
     None
@@ -106,7 +209,7 @@ pub fn order(found: Vec<Found>, title: &Title, profile: &Profile) -> Vec<Found> 
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            let parsed = parse(item, title.wanted)?;
+            let parsed = parse(item, title)?;
             let languages = match &parsed {
                 Parsed::Movie(movie) => &movie.languages,
                 Parsed::Episode(episode) => &episode.languages,
@@ -146,7 +249,11 @@ pub fn order(found: Vec<Found>, title: &Title, profile: &Profile) -> Vec<Found> 
             };
             candidate.special = episode.special;
             candidate.full_season = episode.full_season;
-            candidate.episode_count = numbers.len();
+            candidate.episode_count = if numbers.is_empty() && episode.full_season {
+                episode.seasons.len()
+            } else {
+                numbers.len()
+            };
             candidate.first_episode = first(numbers);
         }
         candidate
@@ -185,8 +292,12 @@ pub async fn select<H: Http, C: Connect>(
     if let Err(error) = resolver.mark_cached(&mut found).await {
         report.failed.push(("cache", error));
     }
-    Selection {
-        ranked: order(found, title, profile),
-        report,
-    }
+    found.sort_by_key(|item| !item.cached);
+    found.truncate(MAX_CANDIDATES);
+    let title = title.clone();
+    let profile = profile.clone();
+    let ranked = tokio::task::spawn_blocking(move || order(found, &title, &profile))
+        .await
+        .unwrap_or_default();
+    Selection { ranked, report }
 }
