@@ -76,6 +76,7 @@ let
       (root + "/settings.toml")
       (root + "/crates/server/helper")
       (root + "/crates/parse/tests/data")
+      (root + "/crates/pipeline/tests/data")
       (root + "/crates/trash/tests/data")
       (root + "/crates/usenet/tests/data")
     ];
@@ -352,7 +353,7 @@ in
           for document in $(find . -name '*.rst'); do
             rst2pseudoxml --exit-status=1 "$document" >/dev/null
           done
-          find . \( -path ./crates/parse/tests/data -o -path ./crates/trash/tests/data -o -path ./crates/usenet/tests/data \) -prune -o -type f -print0 >"$TMPDIR/files"
+          find . \( -path ./crates/parse/tests/data -o -path ./crates/pipeline/tests/data -o -path ./crates/trash/tests/data -o -path ./crates/usenet/tests/data \) -prune -o -type f -print0 >"$TMPDIR/files"
           while IFS= read -r -d "" file; do
             status=0
             LC_ALL=C grep -qP '[^\x00-\x7F]' "$file" || status=$?

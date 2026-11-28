@@ -473,3 +473,38 @@ async fn a_transcode_reports_the_end_and_waits_for_a_free_slot() {
     let refused = Transcoders::new(1, 1).start(stopped, 0, stop).await;
     assert_eq!(refused.map(|_| ()), Err(Error::Stopped));
 }
+
+const CLIP: &[u8] = include_bytes!("../tests/data/clip.mkv");
+const CLIP_KEYFRAMES: usize = 30;
+const CLIP_SECONDS: u64 = 30;
+
+fn probe(reader: Reader<Memory>, stop: &Stop) -> (Option<Duration>, usize) {
+    let demuxer = crabby_media::open(reader, stop.flag()).expect("a demuxer");
+    (demuxer.info().duration, demuxer.keyframes().len())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ffmpeg_probes_through_the_reader_and_reopens_from_memory() {
+    let upstream = Memory::new(Bytes::from_static(CLIP));
+    let spans = Arc::new(Spans::new(LARGE_WINDOW));
+    let stop = Stop::new();
+    let first = reader(&upstream, &spans, &stop).recording();
+    let shared = Arc::clone(&stop);
+    let (duration, keyframes) = tokio::task::spawn_blocking(move || probe(first, &shared))
+        .await
+        .expect("the probe");
+    assert_eq!(keyframes, CLIP_KEYFRAMES);
+    assert_eq!(
+        duration.map(|duration| duration.as_secs()),
+        Some(CLIP_SECONDS)
+    );
+    let fetched = upstream.requests().len();
+    assert!(fetched > 0);
+    let again = reader(&upstream, &spans, &stop);
+    let shared = Arc::clone(&stop);
+    let (_, keyframes) = tokio::task::spawn_blocking(move || probe(again, &shared))
+        .await
+        .expect("the second probe");
+    assert_eq!(keyframes, CLIP_KEYFRAMES);
+    assert_eq!(upstream.requests().len(), fetched);
+}
