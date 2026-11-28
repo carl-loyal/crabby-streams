@@ -10,7 +10,10 @@ use serde_json::{Map, Value};
 
 use crate::app::{App, Backend, Viewer};
 use crate::items::{self, TICKS_PER_SECOND};
+use crate::play::{Play, Releases};
 use crate::web;
+
+type Media<B> = <<B as Backend>::Releases as Releases>::Media;
 
 const MAX_BODY: usize = 256 * 1024;
 const PERCENT: i64 = 100;
@@ -19,6 +22,7 @@ const RESUME_PERCENT: i64 = 5;
 const PRELOAD_PERCENT: i64 = 85;
 const PRELOAD_REMAINING: Duration = Duration::from_secs(5 * 60);
 const SESSION_KEY: &str = "playsessionid";
+const SECONDS_PER_MINUTE: i64 = 60;
 const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
 const TICKS_PER_MICROSECOND: i64 = TICKS_PER_SECOND / MICROSECONDS_PER_SECOND;
 
@@ -86,7 +90,7 @@ fn share(position: i64, runtime: i64, percent: i64) -> bool {
 
 fn next_state(
     previous: Option<WatchState>,
-    position: i64,
+    position: Option<i64>,
     runtime: Option<i64>,
     moment: Moment,
     now: i64,
@@ -98,7 +102,11 @@ fn next_state(
         last_played: None,
     });
     let runtime = runtime.filter(|runtime| *runtime > 0);
-    let finished = runtime.is_some_and(|runtime| share(position, runtime, PLAYED_PERCENT));
+    let finished = match position {
+        Some(position) => runtime.is_some_and(|runtime| share(position, runtime, PLAYED_PERCENT)),
+        None => true,
+    };
+    let position = position.unwrap_or(0);
     let early = runtime.is_some_and(|runtime| !share(position, runtime, RESUME_PERCENT));
     if moment == Moment::Stop && finished {
         return WatchState {
@@ -121,6 +129,39 @@ fn near_end(position: i64, runtime: i64) -> bool {
         || runtime.saturating_sub(position) <= ticks(PRELOAD_REMAINING)
 }
 
+async fn known_runtime<B: Backend>(
+    app: &App<B>,
+    viewer: &Viewer,
+    key: ItemKey,
+    now: i64,
+) -> Option<i64> {
+    let minutes = match key {
+        ItemKey::Episode {
+            show,
+            season,
+            episode,
+        } => {
+            app.meta
+                .episode(show, season, episode, viewer.language, now)
+                .await
+                .ok()?
+                .runtime_minutes
+        }
+        _ => {
+            app.meta
+                .details(key, viewer.language, now)
+                .await
+                .ok()?
+                .runtime_minutes
+        }
+    }?;
+    Some(
+        i64::from(minutes)
+            .saturating_mul(SECONDS_PER_MINUTE)
+            .saturating_mul(TICKS_PER_SECOND),
+    )
+}
+
 async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Moment) -> Response {
     let body = match read(body).await {
         Ok(body) => body,
@@ -130,39 +171,50 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
         return StatusCode::BAD_REQUEST.into_response();
     };
     let now = web::now();
-    if !crate::stream::visible(app, viewer, report.key, now).await {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let play = report
+    if report
         .session
         .as_deref()
-        .and_then(|id| app.play.session(id, viewer.user.id, now))
-        .filter(|play| play.opened.key == report.key);
-    let runtime = play
-        .as_ref()
-        .and_then(|play| play.opened.info.duration)
-        .map(ticks);
-    if let Some(position) = report.position {
+        .is_some_and(|id| app.play.has_ended(id))
+    {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let play = report.session.as_deref().and_then(|id| {
+        app.play
+            .session_of(id, viewer.user.id, Some(report.key), now)
+    });
+    if play.is_none() && !crate::stream::visible(app, viewer, report.key, now).await {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let runtime = match play.as_ref().and_then(|play| play.opened.info.duration) {
+        Some(duration) => Some(ticks(duration)),
+        None => known_runtime(app, viewer, report.key, now).await,
+    };
+    let recorded = report.position.is_some() || moment == Moment::Stop;
+    if recorded && !report.failed {
         let id = items::id(report.key);
         let store = app.store();
-        let previous = store.watch_state(viewer.user.id, &id).ok().flatten();
-        let state = next_state(previous, position, runtime, moment, now);
-        if let Err(error) = store.set_watch_state(viewer.user.id, &id, state) {
+        let stored = {
+            let _serial = app.play.report_lock();
+            let previous = store.watch_state(viewer.user.id, &id).ok().flatten();
+            let state = next_state(previous, report.position, runtime, moment, now);
+            store.set_watch_state(viewer.user.id, &id, state)
+        };
+        if let Err(error) = stored {
             eprintln!("{}: the watch state cannot be stored: {error}", crate::NAME);
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        if moment != Moment::Stop
-            && let (Some(play), Some(runtime)) = (&play, runtime)
-            && near_end(position, runtime)
-            && let ItemKey::Episode {
-                show,
-                season,
-                episode,
-            } = report.key
-            && play.claim_next_preload()
-        {
-            preload_next(app, viewer, show, season, episode, now);
-        }
+    }
+    if moment != Moment::Stop
+        && let (Some(play), Some(runtime), Some(position)) = (&play, runtime, report.position)
+        && near_end(position, runtime)
+        && let ItemKey::Episode {
+            show,
+            season,
+            episode,
+        } = report.key
+        && play.claim_next_preload()
+    {
+        preload_next::<B>(app, viewer, play, (show, season, episode), now);
     }
     if moment == Moment::Stop {
         if report.failed {
@@ -175,7 +227,7 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
                 app.play.fail(&play.active());
             }
         }
-        if let Some(id) = report.session.as_deref() {
+        if let (Some(id), Some(_)) = (report.session.as_deref(), &play) {
             app.play.end(id, viewer.user.id);
         }
     }
@@ -185,20 +237,33 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
 fn preload_next<B: Backend>(
     app: &App<B>,
     viewer: &Viewer,
-    show: u32,
-    season: u16,
-    episode: u16,
+    play: &std::sync::Arc<Play<Media<B>>>,
+    (show, season, episode): (u32, u16, u16),
     now: i64,
 ) {
     let meta = std::sync::Arc::clone(&app.meta);
-    let play = std::sync::Arc::clone(&app.play);
+    let playback = std::sync::Arc::clone(&app.play);
+    let play = std::sync::Arc::clone(play);
     let language = viewer.language;
     let taste = viewer.taste();
     tokio::spawn(async move {
-        if let Some(next) = meta.following(show, season, episode, language, now).await {
-            play.preload(&meta, next.key(), taste);
+        if let Some(next) = meta.following(show, season, episode, language, now).await
+            && !playback.preload(&meta, next.key(), taste)
+        {
+            play.return_next_preload();
         }
     });
+}
+
+pub async fn stop_encoding<B: Backend>(
+    State(app): State<App<B>>,
+    viewer: Viewer,
+    uri: Uri,
+) -> Response {
+    if let Some(id) = web::query(&uri).get(SESSION_KEY) {
+        app.play.end(id, viewer.user.id);
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 pub async fn started<B: Backend>(

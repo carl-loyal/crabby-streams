@@ -48,6 +48,10 @@ const IDLE_TRANSCODE_SECONDS: i64 = 120;
 const PERMIT_WAIT: Duration = Duration::from_secs(20);
 const INIT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_PRELOADS: usize = 4;
+const PRELOAD_HOLD: Duration = Duration::from_secs(120);
+const PRELOAD_RETRY_SECONDS: i64 = 10 * 60;
+const MAX_PRELOAD_FAILURES: usize = 256;
+const MAX_ENDED_SESSIONS: usize = 64;
 const MAX_CANDIDATES: usize = 8;
 const MAX_FAILOVERS: usize = 2;
 const MAX_FAILED_ITEMS: usize = 256;
@@ -170,6 +174,7 @@ struct Lineup {
     wanted: Wanted,
     anime: bool,
     original_language: Option<String>,
+    preload: bool,
 }
 
 enum Pick {
@@ -197,10 +202,13 @@ pub struct Opened<M> {
 }
 
 impl<M> Opened<M> {
+    fn recent(&self, now: i64) -> bool {
+        now.saturating_sub(self.used.load(Ordering::Relaxed)) < OPEN_LIFETIME_SECONDS
+    }
+
     pub fn fresh(&self, now: i64) -> bool {
-        let used = self.used.load(Ordering::Relaxed);
         !self.failed()
-            && now.saturating_sub(used) < OPEN_LIFETIME_SECONDS
+            && self.recent(now)
             && self
                 .link_expires
                 .is_none_or(|expires| now < expires.saturating_sub(LINK_MARGIN_SECONDS))
@@ -221,6 +229,7 @@ impl<M> Opened<M> {
             wanted: self.wanted,
             anime: self.anime,
             original_language: self.original_language.clone(),
+            preload: false,
         }
     }
 }
@@ -325,6 +334,14 @@ pub struct Play<M> {
 impl<M> Play<M> {
     pub fn claim_next_preload(&self) -> bool {
         !self.next_preloaded.swap(true, Ordering::Relaxed)
+    }
+
+    pub fn return_next_preload(&self) {
+        self.next_preloaded.store(false, Ordering::Relaxed);
+    }
+
+    fn streamed(&self) {
+        self.used.fetch_max(crate::web::now(), Ordering::Relaxed);
     }
 
     fn burn(&self) -> Option<usize> {
@@ -533,6 +550,9 @@ struct Failures {
 pub struct Playback<R: Releases> {
     releases: Arc<R>,
     failures: Mutex<Failures>,
+    preload_failures: Mutex<HashMap<(ItemKey, Taste), i64>>,
+    ended: Mutex<VecDeque<String>>,
+    reports: Mutex<()>,
     opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
@@ -691,8 +711,7 @@ async fn probed<M: Upstream>(
 }
 
 fn open_wait() -> Duration {
-    let attempts = u32::try_from(MAX_ATTEMPTS).unwrap_or(u32::MAX);
-    (torbox::UNCACHED_WAIT + PROBE_LIMIT).saturating_mul(attempts) + SEARCH_ALLOWANCE
+    torbox::UNCACHED_WAIT + PROBE_LIMIT + SEARCH_ALLOWANCE
 }
 
 async fn open_release<R: Releases>(
@@ -709,6 +728,7 @@ async fn open_release<R: Releases>(
         wanted,
         anime,
         original_language,
+        preload,
     } = lineup;
     let ranked = match pick {
         Pick::Search(query, title) => {
@@ -725,6 +745,9 @@ async fn open_release<R: Releases>(
     ranked.extend(avoided);
     if ranked.is_empty() {
         return Err("no release was found".to_owned());
+    }
+    if preload && ranked.front().is_some_and(|release| !release.cached) {
+        return Err("the best release is not cached".to_owned());
     }
     let mut last = String::new();
     for _ in 0..MAX_ATTEMPTS {
@@ -778,6 +801,9 @@ impl<R: Releases> Playback<R> {
         Self {
             releases,
             failures: Mutex::new(Failures::default()),
+            preload_failures: Mutex::new(HashMap::new()),
+            ended: Mutex::new(VecDeque::new()),
+            reports: Mutex::new(()),
             opened: Flights::new(MAX_OPENED),
             sessions: Mutex::new(Sessions {
                 entries: HashMap::new(),
@@ -793,18 +819,34 @@ impl<R: Releases> Playback<R> {
         meta: &Arc<Meta<S>>,
         key: ItemKey,
         taste: Taste,
-    ) {
+    ) -> bool {
+        let now = crate::web::now();
+        if lock(&self.preload_failures)
+            .get(&(key, taste))
+            .is_some_and(|failed| now.saturating_sub(*failed) < PRELOAD_RETRY_SECONDS)
+        {
+            return false;
+        }
         let Ok(permit) = Arc::clone(&self.preloads).try_acquire_owned() else {
-            return;
+            return false;
         };
         let playback = Arc::clone(self);
         let meta = Arc::clone(meta);
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(error) = playback.open(&meta, key, taste, crate::web::now()).await {
+            let opened =
+                tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
+                    .await;
+            if let Ok(Err(error)) = opened {
                 eprintln!("{}: a preload failed: {error}", crate::NAME);
+                let mut failures = lock(&playback.preload_failures);
+                if failures.len() >= MAX_PRELOAD_FAILURES {
+                    failures.clear();
+                }
+                failures.insert((key, taste), now);
             }
         });
+        true
     }
 
     pub fn end(&self, id: &str, user: UserId) -> bool {
@@ -821,7 +863,20 @@ impl<R: Releases> Playback<R> {
             sessions.entries.remove(id)
         };
         drop(ended);
+        let mut ended = lock(&self.ended);
+        if ended.len() >= MAX_ENDED_SESSIONS {
+            ended.pop_front();
+        }
+        ended.push_back(id.to_owned());
         true
+    }
+
+    pub fn has_ended(&self, id: &str) -> bool {
+        lock(&self.ended).iter().any(|known| known == id)
+    }
+
+    pub fn report_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        lock(&self.reports)
     }
 
     pub async fn open<S: Source>(
@@ -830,6 +885,17 @@ impl<R: Releases> Playback<R> {
         key: ItemKey,
         taste: Taste,
         now: i64,
+    ) -> Result<Arc<Opened<R::Media>>, String> {
+        self.open_as(meta, key, taste, now, false).await
+    }
+
+    async fn open_as<S: Source>(
+        &self,
+        meta: &Meta<S>,
+        key: ItemKey,
+        taste: Taste,
+        now: i64,
+        preload: bool,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (key, taste);
         let mut previous = None;
@@ -845,10 +911,18 @@ impl<R: Releases> Playback<R> {
                 Err(_) => return Err(SLOW_OPEN.to_owned()),
             }
         }
-        if let Some(previous) =
-            previous.filter(|opened| opened.failed() && !opened.candidates.is_empty())
-        {
-            return self.reopen(&previous, now).await;
+        if let Some(previous) = previous {
+            if previous.failed() && !previous.candidates.is_empty() {
+                return self.reopen(&previous, now).await;
+            }
+            if !previous.failed() && previous.recent(now) {
+                let mut known = Vec::with_capacity(previous.candidates.len() + 1);
+                known.push(previous.release.clone());
+                known.extend(previous.candidates.iter().cloned());
+                return self
+                    .start_open(previous.lineup(), Pick::Known(known), now)
+                    .await;
+            }
         }
         let target = target(meta, key, now)
             .await
@@ -859,6 +933,7 @@ impl<R: Releases> Playback<R> {
             wanted: target.title.wanted,
             anime: target.title.anime,
             original_language: Some(target.original_language).filter(|code| !code.is_empty()),
+            preload,
         };
         self.start_open(lineup, Pick::Search(target.query, target.title), now)
             .await
@@ -1068,15 +1143,24 @@ impl<R: Releases> Playback<R> {
     }
 
     pub fn session(&self, id: &str, user: UserId, now: i64) -> Option<Arc<Play<R::Media>>> {
+        self.session_of(id, user, None, now)
+    }
+
+    pub fn session_of(
+        &self,
+        id: &str,
+        user: UserId,
+        key: Option<ItemKey>,
+        now: i64,
+    ) -> Option<Arc<Play<R::Media>>> {
         let mut sessions = lock(&self.sessions);
         let play = sessions
             .entries
             .get(id)
-            .filter(|play| play.user == user)
+            .filter(|play| play.user == user && key.is_none_or(|key| play.opened.key == key))
             .cloned()?;
         sessions.touch(id);
         drop(sessions);
-        play.used.fetch_max(now, Ordering::Relaxed);
         play.opened.touch(now);
         Some(play)
     }
@@ -1189,6 +1273,7 @@ impl<R: Releases> Playback<R> {
         play: &Play<R::Media>,
         index: usize,
     ) -> Result<Option<Bytes>, String> {
+        play.streamed();
         let mut current = play.transcode.lock().await;
         self.reach(play, &mut current, index).await
     }
@@ -1201,11 +1286,18 @@ impl<R: Releases> Playback<R> {
         let Some(output) = play.decision.output.clone() else {
             return Ok(None);
         };
+        play.streamed();
         {
+            let first = 0;
             let mut current = play.transcode.lock().await;
-            if current.is_none() && ready.borrow().is_none() {
-                let first = 0;
-                *current = Some(self.launch(play, output, first).await?);
+            if ready.borrow().is_none() {
+                match current.as_ref() {
+                    None => *current = Some(self.launch(play, output, first).await?),
+                    Some(transcode) if transcode.ended() => {
+                        self.reach(play, &mut current, first).await?;
+                    }
+                    Some(_) => {}
+                }
             }
         }
         match tokio::time::timeout(INIT_LIMIT, ready.wait_for(Option::is_some)).await {

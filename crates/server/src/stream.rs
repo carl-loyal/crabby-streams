@@ -30,7 +30,22 @@ const INIT_SEGMENT: i64 = -1;
 const TS_EXTENSION: &str = "ts";
 const MP4_EXTENSION: &str = "mp4";
 const IMAGE_SUBTITLES: [&str; 3] = ["sup", "pgssub", "pgs"];
-const FONT_TYPE_WORDS: [&str; 3] = ["font", "truetype", "opentype"];
+const FONT_TYPES: [&str; 14] = [
+    "application/x-truetype-font",
+    "application/x-font-ttf",
+    "application/x-font-truetype",
+    "application/x-font-otf",
+    "application/x-font-opentype",
+    "application/vnd.ms-opentype",
+    "application/font-sfnt",
+    "application/font-woff",
+    "font/ttf",
+    "font/otf",
+    "font/sfnt",
+    "font/woff",
+    "font/woff2",
+    "font/collection",
+];
 const NO_SNIFF: &str = "nosniff";
 const TICKS_PER_MICROSECOND: u64 = 10;
 const CONTAINER_TYPES: [(&str, &str); 7] = [
@@ -84,8 +99,7 @@ fn own_session<B: Backend>(
 ) -> Option<Arc<Play<Media<B>>>> {
     let id = query.get(SESSION_KEY)?;
     app.play
-        .session(id, viewer.user.id, web::now())
-        .filter(|play| play.opened.key == key)
+        .session_of(id, viewer.user.id, Some(key), web::now())
 }
 
 async fn opened<B: Backend>(
@@ -95,12 +109,12 @@ async fn opened<B: Backend>(
     uri: &Uri,
 ) -> Result<Arc<Opened<Media<B>>>, StatusCode> {
     let now = web::now();
-    if !visible(app, viewer, key, now).await {
-        return Err(StatusCode::NOT_FOUND);
-    }
     let query = web::query(uri);
     if let Some(play) = own_session(app, viewer, key, &query) {
         return Ok(Arc::clone(&play.opened));
+    }
+    if !visible(app, viewer, key, now).await {
+        return Err(StatusCode::NOT_FOUND);
     }
     if let Some(play) = app
         .play
@@ -125,9 +139,6 @@ async fn session<B: Backend>(
     key: ItemKey,
     uri: &Uri,
 ) -> Result<Arc<Play<Media<B>>>, StatusCode> {
-    if !visible(app, viewer, key, web::now()).await {
-        return Err(StatusCode::NOT_FOUND);
-    }
     own_session(app, viewer, key, &web::query(uri)).ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -223,9 +234,12 @@ fn passed_on(uri: &Uri) -> String {
     uri.query().unwrap_or_default().replace('"', "%22")
 }
 
-fn font_type(kind: &str) -> bool {
-    let kind = kind.to_ascii_lowercase();
-    FONT_TYPE_WORDS.iter().any(|word| kind.contains(word))
+fn font_type(kind: &str) -> Option<&'static str> {
+    let essence = kind.split(';').next().unwrap_or_default().trim();
+    FONT_TYPES
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(essence))
+        .copied()
 }
 
 pub async fn direct<B: Backend>(
@@ -506,9 +520,10 @@ pub async fn attachment<B: Backend>(
             Kind::Attachment(attachment) if stream.index == index => Some(
                 attachment
                     .mime_type
-                    .clone()
-                    .filter(|kind| font_type(kind))
-                    .unwrap_or_else(|| BINARY_TYPE.to_owned()),
+                    .as_deref()
+                    .and_then(font_type)
+                    .unwrap_or(BINARY_TYPE)
+                    .to_owned(),
             ),
             _ => None,
         })

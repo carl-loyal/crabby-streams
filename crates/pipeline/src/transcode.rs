@@ -142,6 +142,10 @@ impl Transcode {
         self.next
     }
 
+    pub fn ended(&self) -> bool {
+        self.receiver.is_closed()
+    }
+
     fn remember(&mut self, segment: &Segment) {
         if self.recent.len() == RECENT_SEGMENTS {
             self.recent.pop_front();

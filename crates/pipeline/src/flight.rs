@@ -90,10 +90,19 @@ where
     }
 
     pub fn get(&self, key: &K) -> Option<Flight<V, E>> {
-        lock(&self.inner)
-            .entries
-            .get(key)
-            .map(|entry| Flight(entry.receiver.clone()))
+        let mut inner = lock(&self.inner);
+        let Inner { entries, order, .. } = &mut *inner;
+        let entry = entries.get(key)?;
+        let id = entry.id;
+        let flight = Flight(entry.receiver.clone());
+        if let Some(position) = order
+            .iter()
+            .position(|(known, known_id)| known == key && *known_id == id)
+            && let Some(used) = order.remove(position)
+        {
+            order.push_back(used);
+        }
+        Some(flight)
     }
 
     pub fn cancel(&self, key: &K) {

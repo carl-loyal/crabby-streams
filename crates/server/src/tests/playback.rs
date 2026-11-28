@@ -55,6 +55,7 @@ const POLL_ROUNDS: usize = 100;
 const POLL_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const NEAR_END_TENTHS: i64 = 9;
 const TENTHS: i64 = 10;
+const SECONDS_PER_MINUTE: i64 = 60;
 const SHIFT_SECONDS: i64 = 3;
 const LATER_SEGMENT: usize = 3;
 const FIRST_CUE_TICKS: i64 = TICKS_PER_SECOND;
@@ -957,6 +958,12 @@ async fn progress_near_the_end_preloads_the_next_episode() {
     );
     tokio::time::sleep(POLL_PAUSE).await;
     assert_eq!(searched_next(), 1);
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("the session");
+    assert!(!play.claim_next_preload());
 }
 
 async fn flaky_client() -> Client {
@@ -1042,4 +1049,100 @@ async fn a_failure_reported_by_the_client_searches_again_and_tries_the_failed_re
     let (_, again) = client.session(movie, &direct_profile()).await;
     assert_eq!(again["Name"], json!(WORKING));
     assert_eq!(client.harness.releases.searched().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_without_a_session_use_the_known_runtime() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let runtime = ARRIVAL_MINUTES * SECONDS_PER_MINUTE * TICKS_PER_SECOND;
+    let middle = json!({"ItemId": id(movie), "PositionTicks": runtime / 2});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &middle).await,
+        StatusCode::NO_CONTENT
+    );
+    let failed = json!({"ItemId": id(movie), "PositionTicks": 1, "Failed": true});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &failed).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client.watch_state(movie).expect("a state").position_ticks,
+        runtime / 2
+    );
+    let late =
+        json!({"ItemId": id(movie), "PositionTicks": runtime * NEAR_END_TENTHS / TENTHS + 1});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &late).await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(movie).expect("a state");
+    assert!(state.played);
+    assert_eq!(state.position_ticks, 0);
+
+    let other = ItemKey::Movie(BRAVE);
+    let silent = json!({"ItemId": id(other)});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &silent).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(client.watch_state(other).expect("a state").played);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_session_ignores_late_reports_and_other_items() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let user = client.harness.user.id;
+    let (session, _) = client.session(movie, &direct_profile()).await;
+    let elsewhere =
+        json!({"ItemId": id(ItemKey::Movie(BRAVE)), "PlaySessionId": session, "PositionTicks": 1});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &elsewhere).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        client
+            .harness
+            .play
+            .session(&session, user, web::now())
+            .is_some()
+    );
+    let end = CLIP_SECONDS * TICKS_PER_SECOND;
+    let stopped = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": end});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &stopped).await,
+        StatusCode::NO_CONTENT
+    );
+    let late = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": end - 1});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &late).await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(movie).expect("a state");
+    assert!(state.played);
+    assert_eq!(state.position_ticks, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_active_encoding_ends_the_session() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let user = client.harness.user.id;
+    let (session, _) = client.session(movie, &transcode_profile()).await;
+    let response = client
+        .fetch(
+            "DELETE",
+            &format!("/Videos/ActiveEncodings?deviceId=web-1&playSessionId={session}"),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        client
+            .harness
+            .play
+            .session(&session, user, web::now())
+            .is_none()
+    );
 }

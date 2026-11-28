@@ -382,6 +382,20 @@ async fn flights_evict_only_finished_entries() {
 }
 
 #[tokio::test]
+async fn flights_evict_the_least_recently_used_entry() {
+    let flights: Flights<u32, u32, String> = Flights::new(2);
+    for key in [1, 2] {
+        let mut flight = flights.start(key, async move { Ok(key) });
+        assert_eq!(flight.wait().await, Some(Ok(key)));
+    }
+    assert!(flights.get(&1).is_some());
+    let mut third = flights.start(3, async { Ok(3) });
+    assert_eq!(third.wait().await, Some(Ok(3)));
+    assert!(flights.get(&1).is_some());
+    assert!(flights.get(&2).is_none());
+}
+
+#[tokio::test]
 async fn renew_replaces_only_a_stale_value() {
     let flights: Flights<u32, u32, String> = Flights::new(4);
     let mut first = flights.start(1, async { Ok(1) });
