@@ -39,6 +39,8 @@ const FLAKY_NUMERATOR: usize = 3;
 const FLAKY_DENOMINATOR: usize = 4;
 const BROKEN_HASH: &str = "1111111111111111111111111111111111111111";
 const WORKING_HASH: &str = "2222222222222222222222222222222222222222";
+const BUSY: &str = "Busy.Release.2016.1080p.WEB-DL-GRP";
+const BUSY_HASH: &str = "4444444444444444444444444444444444444444";
 const REQUIRED_STREAM_FIELDS: [&str; 10] = [
     "IsOriginal",
     "IsTextSubtitleStream",
@@ -71,6 +73,7 @@ const EMPTY_MOVIE: &str = "Brave Test";
 
 pub struct Clip {
     available: usize,
+    passing: bool,
 }
 
 impl Upstream for Clip {
@@ -85,7 +88,11 @@ impl Upstream for Clip {
             && at < end
         {
             if at >= self.available {
-                return Err(crabby_pipeline::Error::Dead("missing articles".to_owned()));
+                return Err(if self.passing {
+                    crabby_pipeline::Error::Upstream("a busy server".to_owned())
+                } else {
+                    crabby_pipeline::Error::Dead("missing articles".to_owned())
+                });
             }
             let stop = (at + CHUNK_BYTES).min(end).min(self.available);
             sink.push(data.slice(at..stop)).await?;
@@ -100,6 +107,7 @@ pub struct Clips {
     opens: AtomicUsize,
     flaky: AtomicBool,
     uncached: AtomicBool,
+    busy: AtomicBool,
     kept: Arc<AtomicUsize>,
 }
 
@@ -143,6 +151,9 @@ impl Releases for Clips {
         if self.flaky.load(Ordering::SeqCst) {
             ranked.insert(0, found(FLAKY, FLAKY_HASH));
         }
+        if self.busy.load(Ordering::SeqCst) {
+            ranked.insert(0, found(BUSY, BUSY_HASH));
+        }
         ranked
     }
 
@@ -156,12 +167,17 @@ impl Releases for Clips {
         }
         let available = if found.title == FLAKY {
             CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
+        } else if found.title == BUSY {
+            0
         } else {
             CLIP.len()
         };
         let kept = Arc::clone(&self.kept);
         Ok(Opening {
-            media: Clip { available },
+            media: Clip {
+                available,
+                passing: found.title == BUSY,
+            },
             expires: None,
             lease: Some(Lease::new(
                 move |_| {
@@ -921,6 +937,18 @@ async fn playback_reports_update_the_watch_state_and_end_the_session() {
         client.report("/Sessions/Playing/Progress", &hidden).await,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_that_fails_for_a_passing_reason_does_not_mark_the_release() {
+    let client = Client::new().await;
+    client.harness.releases.busy.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert!(eventually(|| client.marked(movie, BROKEN_HASH)).await);
+    tokio::time::sleep(POLL_PAUSE).await;
+    assert!(!client.marked(movie, BUSY_HASH));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -878,30 +878,56 @@ pub async fn target<S: Source>(meta: &Meta<S>, key: ItemKey, now: i64) -> Option
     })
 }
 
+struct ProbeFailure {
+    reason: String,
+    hold: Option<i64>,
+}
+
+impl ProbeFailure {
+    fn passing(reason: &str) -> Self {
+        Self {
+            reason: reason.to_owned(),
+            hold: None,
+        }
+    }
+}
+
 fn probe<M: Upstream>(
     upstream: Arc<M>,
     spans: Arc<Spans>,
     stop: Arc<Stop>,
     runtime: Handle,
-) -> Result<(MediaInfo, Vec<Duration>), String> {
+) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
     let flag = stop.flag();
-    let reader = Reader::new(upstream, spans, stop, runtime).recording();
-    let demuxer = crabby_media::open(reader, flag).map_err(|error| error.to_string())?;
+    let cause = Arc::new(Cause::default());
+    let reader = Reader::new(upstream, spans, stop, runtime)
+        .recording()
+        .reporting(Arc::clone(&cause));
+    let demuxer = crabby_media::open(reader, flag).map_err(|error| match cause.take() {
+        Some(upstream) => ProbeFailure {
+            hold: (upstream.fault() == Fault::Dead).then_some(DEAD_HOLD_SECONDS),
+            reason: upstream.to_string(),
+        },
+        None => ProbeFailure {
+            reason: error.to_string(),
+            hold: Some(PROBE_HOLD_SECONDS),
+        },
+    })?;
     Ok((demuxer.info(), demuxer.keyframes()))
 }
 
 async fn probed<M: Upstream>(
     upstream: Arc<M>,
     spans: Arc<Spans>,
-) -> Result<(MediaInfo, Vec<Duration>), String> {
+) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
     let stop = Stop::new();
     let _halt = Halt(Arc::clone(&stop));
     let runtime = Handle::current();
     let work = tokio::task::spawn_blocking(move || probe(upstream, spans, stop, runtime));
     match tokio::time::timeout(PROBE_LIMIT, work).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("the probe stopped".to_owned()),
-        Err(_) => Err("the probe took too long".to_owned()),
+        Ok(Err(_)) => Err(ProbeFailure::passing("the probe stopped")),
+        Err(_) => Err(ProbeFailure::passing("the probe took too long")),
     }
 }
 
@@ -993,10 +1019,16 @@ async fn open_release<R: Releases>(
                     pictures: Flights::new(MAX_PICTURES),
                 }));
             }
-            Err(error) => {
-                eprintln!("{}: a release cannot be probed: {error}", crate::NAME);
-                marks.mark(key, &release, &error, PROBE_HOLD_SECONDS);
-                last = error;
+            Err(failure) => {
+                eprintln!(
+                    "{}: a release cannot be probed: {}",
+                    crate::NAME,
+                    failure.reason
+                );
+                if let Some(hold) = failure.hold {
+                    marks.mark(key, &release, &failure.reason, hold);
+                }
+                last = failure.reason;
             }
         }
     }
