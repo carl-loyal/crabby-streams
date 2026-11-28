@@ -32,7 +32,7 @@ pub use hls::{Variant, boundaries, copy_boundaries, master_playlist, media_playl
 pub use info::{
     Attachment, Audio, Chapter, Dovi, Kind, MediaInfo, Range, StreamInfo, Subtitle, Video,
 };
-pub use marks::{MediaSegment, SegmentType, chapter_segments};
+pub use marks::{MediaSegment, SegmentType, chapter_segments, tidy};
 pub use overlay::Burn;
 pub use probe::{Demuxer, init, open};
 pub use profile::{

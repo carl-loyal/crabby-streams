@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use crabby_media::{MediaSegment, SegmentType, chapter_segments};
+use crabby_media::{MediaSegment, SegmentType, chapter_segments, tidy};
 use crabby_meta::{ItemKey, Skip, Timestamp};
 use serde_json::{Value, json};
 
@@ -92,10 +92,7 @@ fn decode(data: &[u8]) -> Option<Stored> {
 }
 
 fn close(first: Option<Duration>, second: Option<Duration>) -> bool {
-    match (first, second) {
-        (Some(first), Some(second)) => first.abs_diff(second) <= DURATION_TOLERANCE,
-        _ => true,
-    }
+    matches!((first, second), (Some(first), Some(second)) if first.abs_diff(second) <= DURATION_TOLERANCE)
 }
 
 fn segment(mark: Timestamp) -> MediaSegment {
@@ -139,7 +136,7 @@ async fn looked_up<B: Backend>(
     let lookup = tokio::spawn(async move {
         match app.meta.skips(key, duration, language, now).await {
             Ok(marks) => {
-                let segments: Vec<MediaSegment> = marks.into_iter().map(segment).collect();
+                let segments = tidy(marks.into_iter().map(segment).collect(), duration);
                 store(
                     &app,
                     &items::id(key),
@@ -168,15 +165,23 @@ async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<M
         .or_else(|| app.play.known(key, viewer.taste()));
     let duration = opened.as_ref().and_then(|opened| opened.info.duration);
     let id = items::id(key);
+    let kept = stored(app, &id);
     if let Some(opened) = &opened {
         let segments = chapter_segments(&opened.info.chapters, duration);
         if !segments.is_empty() {
-            store(app, &id, encode(duration, &segments, None));
+            let unchanged = kept.as_ref().is_some_and(|stored| {
+                stored.checked.is_none()
+                    && stored.duration == duration
+                    && stored.segments == segments
+            });
+            if !unchanged {
+                store(app, &id, encode(duration, &segments, None));
+            }
             return segments;
         }
     }
     let now = web::now();
-    let kept = stored(app, &id).filter(|stored| close(stored.duration, duration));
+    let kept = kept.filter(|stored| close(stored.duration, duration));
     let current = kept.as_ref().is_some_and(|stored| {
         stored
             .checked
@@ -188,7 +193,10 @@ async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<M
     {
         return segments;
     }
-    kept.map(|stored| stored.segments).unwrap_or_default()
+    match (kept, duration) {
+        (Some(stored), Some(duration)) => tidy(stored.segments, duration),
+        _ => Vec::new(),
+    }
 }
 
 fn wanted(uri: &Uri) -> Option<Vec<SegmentType>> {
@@ -229,12 +237,12 @@ pub async fn media_segments<B: Backend>(
     let list: Vec<Value> = found(&app, &viewer, key)
         .await
         .into_iter()
-        .filter(|segment| {
+        .enumerate()
+        .filter(|(_, segment)| {
             wanted
                 .as_ref()
                 .is_none_or(|wanted| wanted.contains(&segment.kind))
         })
-        .enumerate()
         .map(|(index, segment)| {
             json!({
                 "Id": segment_id(&item, index),

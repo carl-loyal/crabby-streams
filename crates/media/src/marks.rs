@@ -28,7 +28,7 @@ pub struct MediaSegment {
     pub end: Duration,
 }
 
-const NAMES: [(&str, SegmentType); 22] = [
+const NAMES: [(&str, SegmentType); 28] = [
     ("intro", SegmentType::Intro),
     ("introduction", SegmentType::Intro),
     ("opening", SegmentType::Intro),
@@ -37,9 +37,11 @@ const NAMES: [(&str, SegmentType); 22] = [
     ("opening song", SegmentType::Intro),
     ("op", SegmentType::Intro),
     ("title sequence", SegmentType::Intro),
+    ("vorspann", SegmentType::Intro),
     ("recap", SegmentType::Recap),
     ("previously", SegmentType::Recap),
     ("previously on", SegmentType::Recap),
+    ("r\u{fc}ckblick", SegmentType::Recap),
     ("outro", SegmentType::Outro),
     ("ending", SegmentType::Outro),
     ("ending credits", SegmentType::Outro),
@@ -49,11 +51,17 @@ const NAMES: [(&str, SegmentType); 22] = [
     ("closing credits", SegmentType::Outro),
     ("credits", SegmentType::Outro),
     ("ed", SegmentType::Outro),
+    ("abspann", SegmentType::Outro),
     ("preview", SegmentType::Preview),
     ("next episode", SegmentType::Preview),
+    ("next episode preview", SegmentType::Preview),
+    ("next time", SegmentType::Preview),
+    ("vorschau", SegmentType::Preview),
 ];
 
+const SEPARATORS: [char; 6] = ['-', ':', '|', '(', '[', '/'];
 const MAX_SHARE_PERCENT: u128 = 50;
+const HALF_PERCENT: u128 = 50;
 const PERCENT: u128 = 100;
 
 fn words(title: &str) -> String {
@@ -70,21 +78,43 @@ fn words(title: &str) -> String {
     normal
 }
 
-fn kind(title: &str) -> Option<SegmentType> {
-    let normal = words(title);
+fn unnumbered(normal: &str) -> &str {
+    let trimmed = normal.trim_end_matches(|character: char| character.is_ascii_digit());
+    trimmed.trim_end()
+}
+
+fn named(normal: &str) -> Option<SegmentType> {
+    let bare = unnumbered(normal);
     NAMES
         .iter()
-        .filter(|(name, _)| {
-            normal == *name
-                || normal
-                    .strip_prefix(name)
-                    .is_some_and(|rest| rest.starts_with(' '))
-        })
-        .max_by_key(|(name, _)| name.len())
+        .find(|(name, _)| normal == *name || bare == *name)
         .map(|(_, kind)| *kind)
 }
 
+fn kind(title: &str) -> Option<SegmentType> {
+    named(&words(title)).or_else(|| {
+        let (head, rest) = title.split_once(SEPARATORS)?;
+        (!words(rest).is_empty())
+            .then(|| named(&words(head)))
+            .flatten()
+    })
+}
+
+fn share(part: Duration, whole: Duration, percent: u128) -> bool {
+    part.as_millis() * PERCENT > whole.as_millis() * percent
+}
+
+fn placed(kind: SegmentType, start: Duration, end: Duration, duration: Duration) -> bool {
+    match kind {
+        SegmentType::Intro | SegmentType::Recap => !share(start, duration, HALF_PERCENT),
+        SegmentType::Outro | SegmentType::Preview => share(end, duration, HALF_PERCENT),
+    }
+}
+
 pub fn chapter_segments(chapters: &[Chapter], duration: Option<Duration>) -> Vec<MediaSegment> {
+    let Some(duration) = duration.filter(|duration| !duration.is_zero()) else {
+        return Vec::new();
+    };
     let mut found = Vec::new();
     for (index, chapter) in chapters.iter().enumerate() {
         let Some(kind) = chapter.title.as_deref().and_then(kind) else {
@@ -92,21 +122,11 @@ pub fn chapter_segments(chapters: &[Chapter], duration: Option<Duration>) -> Vec
         };
         let end = if chapter.end > chapter.start {
             chapter.end
-        } else if let Some(next) = chapters.get(index + 1) {
-            next.start
-        } else if let Some(duration) = duration {
-            duration
         } else {
-            continue;
+            chapters.get(index + 1).map_or(duration, |next| next.start)
         };
-        let end = duration.map_or(end, |duration| end.min(duration));
-        if end <= chapter.start {
-            continue;
-        }
-        let length = end - chapter.start;
-        if duration.is_some_and(|duration| {
-            length.as_millis() * PERCENT > duration.as_millis() * MAX_SHARE_PERCENT
-        }) {
+        let end = end.min(duration);
+        if end <= chapter.start || !placed(kind, chapter.start, end, duration) {
             continue;
         }
         found.push(MediaSegment {
@@ -115,7 +135,25 @@ pub fn chapter_segments(chapters: &[Chapter], duration: Option<Duration>) -> Vec
             end,
         });
     }
-    found
+    tidy(found, duration)
+}
+
+pub fn tidy(mut segments: Vec<MediaSegment>, duration: Duration) -> Vec<MediaSegment> {
+    segments.sort_by_key(|segment| (segment.start, segment.end));
+    let mut kept: Vec<MediaSegment> = Vec::with_capacity(segments.len());
+    let mut covered = Duration::ZERO;
+    for segment in segments {
+        if kept.last().is_some_and(|last| segment.start < last.end) {
+            continue;
+        }
+        let total = covered + (segment.end - segment.start);
+        if share(total, duration, MAX_SHARE_PERCENT) {
+            continue;
+        }
+        covered = total;
+        kept.push(segment);
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -157,6 +195,58 @@ mod tests {
                 segment(SegmentType::Intro, 60, 150),
                 segment(SegmentType::Outro, 1300, 1390),
                 segment(SegmentType::Preview, 1390, EPISODE_SECONDS),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_whole_name_or_a_name_before_a_separator_is_clear() {
+        for title in [
+            "Opening Night",
+            "Ed's Story",
+            "Ed and Lorraine",
+            "Op Center",
+            "Intro to Pat",
+            "Introduction of the Hero",
+            "Ending of the War",
+            "Credits Scene",
+        ] {
+            assert_eq!(kind(title), None, "{title}");
+        }
+        assert_eq!(kind("OP1"), Some(SegmentType::Intro));
+        assert_eq!(kind("Opening 2"), Some(SegmentType::Intro));
+        assert_eq!(kind("ED: Some Song"), Some(SegmentType::Outro));
+        assert_eq!(kind("Vorschau"), Some(SegmentType::Preview));
+        assert_eq!(kind("R\u{dc}ckblick"), Some(SegmentType::Recap));
+    }
+
+    #[test]
+    fn segments_are_placed_sorted_and_cover_at_most_half() {
+        let duration = Some(Duration::from_secs(EPISODE_SECONDS));
+        let chapters = [
+            chapter(1300, 1390, "Credits"),
+            chapter(60, 150, "Opening"),
+            chapter(100, 200, "Intro"),
+            chapter(1000, 1100, "Recap"),
+            chapter(10, 30, "Ending"),
+        ];
+        assert_eq!(
+            chapter_segments(&chapters, duration),
+            [
+                segment(SegmentType::Intro, 60, 150),
+                segment(SegmentType::Outro, 1300, 1390),
+            ]
+        );
+        let halves = [
+            chapter(0, 500, "Intro"),
+            chapter(500, 1000, "Recap"),
+            chapter(1000, 1200, "Preview"),
+        ];
+        assert_eq!(
+            chapter_segments(&halves, duration),
+            [
+                segment(SegmentType::Intro, 0, 500),
+                segment(SegmentType::Preview, 1000, 1200),
             ]
         );
     }

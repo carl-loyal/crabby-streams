@@ -1307,6 +1307,7 @@ async fn media_segments_come_from_the_stored_results_of_a_file_of_the_same_lengt
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
     let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["HasSegments"], json!(true));
     let runtime = source["RunTimeTicks"].as_i64().expect("a runtime");
     let client = &client;
     let stored = |duration: i64| {
@@ -1336,6 +1337,7 @@ async fn media_segments_come_from_the_stored_results_of_a_file_of_the_same_lengt
     let outros = list("?includeSegmentTypes=Outro").await;
     assert_eq!(outros["TotalRecordCount"], json!(1));
     assert_eq!(outros["Items"][0]["Type"], json!("Outro"));
+    assert_eq!(outros["Items"][0]["Id"], all["Items"][1]["Id"]);
     stored(runtime + LONGER_FILE_SECONDS * TICKS_PER_SECOND);
     let looked_up = list("").await;
     assert_eq!(looked_up["TotalRecordCount"], json!(2), "{looked_up}");

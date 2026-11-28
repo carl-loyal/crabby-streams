@@ -470,7 +470,7 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
             .subtitle
             .as_ref()
             .map_or(NO_STREAM, |subtitle| i64::try_from(subtitle.index).unwrap_or(NO_STREAM)),
-        "HasSegments": false,
+        "HasSegments": true,
         "TranscodingSubProtocol": HTTP,
     });
     if let Some(output) = &decision.output {
