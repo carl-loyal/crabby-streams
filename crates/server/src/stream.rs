@@ -113,9 +113,6 @@ async fn opened<B: Backend>(
     if let Some(play) = own_session(app, viewer, key, &query) {
         return Ok(Arc::clone(&play.opened));
     }
-    if !visible(app, viewer, key, now).await {
-        return Err(StatusCode::NOT_FOUND);
-    }
     if let Some(play) = app
         .play
         .latest(viewer.user.id, key)
@@ -123,6 +120,9 @@ async fn opened<B: Backend>(
     {
         app.play.used(&play.opened, now);
         return Ok(Arc::clone(&play.opened));
+    }
+    if !visible(app, viewer, key, now).await {
+        return Err(StatusCode::NOT_FOUND);
     }
     app.play
         .open(&app.meta, key, viewer.taste(), now)
