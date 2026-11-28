@@ -125,7 +125,9 @@ let
       }
       ''
         import base64
+        import hashlib
         import json
+        import re
         import secrets
         import ssl
         import struct
@@ -165,9 +167,15 @@ let
         PNG_TRUE_COLOUR = 2
         GREY_PIXEL = b"\x80\x80\x80"
         NO_FILTER = b"\x00"
-        BODY_LOG_BYTES = 400
+        PNG_DEFLATE = 0
+        PNG_ADAPTIVE_FILTER = 0
+        PNG_NO_INTERLACE = 0
         BASIC = "Basic "
         BEARER = "Bearer "
+        PKCE_METHOD = "S256"
+        ISSUED_NAME = "oidc-issued"
+        ENCODED_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
+        BASE64_BLOCK = 4
 
         with open(CREDENTIALS) as source:
             CREDENTIAL = json.load(source)
@@ -176,6 +184,7 @@ let
             MEDIA_BYTES = source.read()
         SIGNING = ec.generate_private_key(ec.SECP256R1())
         codes = {}
+        issued = {"access": set(), "refresh": set()}
         created = []
 
 
@@ -185,7 +194,7 @@ let
 
         def poster():
             rows = b"".join(NO_FILTER + GREY_PIXEL * POSTER_WIDTH for _ in range(POSTER_HEIGHT))
-            header = struct.pack(">IIBBBBB", POSTER_WIDTH, POSTER_HEIGHT, PNG_BIT_DEPTH, PNG_TRUE_COLOUR, 0, 0, 0)
+            header = struct.pack(">IIBBBBB", POSTER_WIDTH, POSTER_HEIGHT, PNG_BIT_DEPTH, PNG_TRUE_COLOUR, PNG_DEFLATE, PNG_ADAPTIVE_FILTER, PNG_NO_INTERLACE)
             return PNG_SIGNATURE + png_chunk(b"IHDR", header) + png_chunk(b"IDAT", zlib.compress(rows)) + png_chunk(b"IEND", b"")
 
 
@@ -204,7 +213,33 @@ let
                 return given == BEARER + CREDENTIAL["torbox"] or query.get("token") == CREDENTIAL["torbox"]
             if host == "idm.example.org" and path == "/oauth2/token":
                 return given == basic(CLIENT_ID + ":" + CREDENTIAL["oidc"])
+            if host == "idm.example.org" and path.endswith("/userinfo"):
+                return given.startswith(BEARER) and given[len(BEARER):] in issued["access"]
             return True
+
+
+        def known_secrets():
+            pairs = list(CREDENTIAL.items())
+            pairs += [(ISSUED_NAME, value) for kind in issued.values() for value in kind]
+            return sorted(pairs, key=lambda pair: -len(pair[1]))
+
+
+        def decodings(text):
+            found = []
+            for token in ENCODED_TOKEN.findall(text):
+                padded = token + "=" * (-len(token) % BASE64_BLOCK)
+                for decode in (base64.b64decode, base64.urlsafe_b64decode):
+                    try:
+                        value = decode(padded).decode("utf-8")
+                    except ValueError:
+                        continue
+                    if value and value.isprintable():
+                        found.append(value)
+            return found
+
+
+        def challenge_of(verifier):
+            return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
 
 
         def readable(name, value):
@@ -243,7 +278,11 @@ let
 
 
         def tokens(nonce):
-            return {"access_token": "vm-access-" + secrets.token_hex(8), "token_type": "Bearer", "expires_in": TOKEN_SECONDS, "refresh_token": "vm-refresh-" + secrets.token_hex(8), "id_token": id_token(nonce)}
+            access = "vm-access-" + secrets.token_hex(8)
+            refresh = "vm-refresh-" + secrets.token_hex(8)
+            issued["access"].add(access)
+            issued["refresh"].add(refresh)
+            return {"access_token": access, "token_type": "Bearer", "expires_in": TOKEN_SECONDS, "refresh_token": refresh, "id_token": id_token(nonce)}
 
 
         def entry():
@@ -288,11 +327,16 @@ let
                 return 200, claims()
             if path == "/oauth2/token":
                 if form.get("grant_type") == "authorization_code":
-                    code = form.get("code", "")
-                    if code not in codes:
+                    granted = codes.pop(form.get("code", ""), None)
+                    if granted is None:
                         return 400, {"error": "invalid_grant"}
-                    return 200, tokens(codes.pop(code))
-                return 200, tokens(None)
+                    nonce, challenge, redirect = granted
+                    if form.get("redirect_uri") != redirect or challenge_of(form.get("code_verifier", "")) != challenge:
+                        return 400, {"error": "invalid_grant"}
+                    return 200, tokens(nonce)
+                if form.get("grant_type") == "refresh_token" and form.get("refresh_token") in issued["refresh"]:
+                    return 200, tokens(None)
+                return 400, {"error": "invalid_grant"}
             return 404, {}
 
 
@@ -355,15 +399,22 @@ let
                 pass
 
             def record(self, host, path, query, body):
+                raw = body.decode("utf-8", "replace")
                 request = {
-                    "method": self.command, "host": host, "path": path, "query": query,
+                    "method": self.command, "host": host, "target": self.path, "path": path, "query": query,
                     "headers": [[name, readable(name, value)] for name, value in self.headers.items()],
-                    "body": body[:BODY_LOG_BYTES].decode("utf-8", "replace"),
+                    "body": raw,
                 }
                 text = json.dumps(request)
-                found = sorted(name for name, value in CREDENTIAL.items() if value in text)
-                for name in found:
-                    text = text.replace(CREDENTIAL[name], "<" + name + ">")
+                request["decoded"] = [urllib.parse.unquote_plus(self.path), urllib.parse.unquote_plus(raw)] + decodings(text)
+                text = json.dumps(request)
+                pairs = known_secrets()
+                found = sorted({name for name, value in pairs if value.lower() in text.lower()})
+                for token in ENCODED_TOKEN.findall(text):
+                    if any(value.lower() in decoded.lower() for decoded in decodings(token) for _, value in pairs):
+                        text = text.replace(token, "<encoded>")
+                for name, value in pairs:
+                    text = re.sub(re.escape(value), "<" + name + ">", text, flags=re.IGNORECASE)
                 print("mock: " + json.dumps({"credentials": found, "request": json.loads(text)}), flush=True)
 
             def send(self, status, body, content_type="application/json", extra=None):
@@ -408,8 +459,11 @@ let
                     self.media()
                     return
                 if host == "idm.example.org" and parsed.path == "/ui/oauth2":
+                    if query.get("code_challenge_method") != PKCE_METHOD or not query.get("code_challenge"):
+                        self.send(400, b"{}")
+                        return
                     code = secrets.token_hex(16)
-                    codes[code] = query.get("nonce")
+                    codes[code] = (query.get("nonce"), query["code_challenge"], query["redirect_uri"])
                     target = query["redirect_uri"] + "?" + urllib.parse.urlencode({"code": code, "state": query.get("state", "")})
                     self.send(302, b"", "text/plain", {"Location": target})
                     return
@@ -450,6 +504,7 @@ let
         import time
         import urllib.error
         import urllib.request
+        import uuid
 
         CHROMIUM, CHROMEDRIVER, SPKI = sys.argv[1:4]
         BASE = "http://127.0.0.1:8096"
@@ -461,6 +516,8 @@ let
         INTRO_END = 20
         SKIP_POLL_MS = 50
         SKIP_LEAD = 4
+        SKIP_SPEEDUP = 2
+        SKIP_LANDING = 1
         MILLISECONDS = 1000
         CLIENT_VALUES = "${clientValues}"
         RESUMED_AFTER = 15
@@ -673,10 +730,9 @@ let
             views = browser.api(BASE + "/UserViews")
             movies = next(view["Id"] for view in views["Items"] if view.get("CollectionType") == "movies")
             client = browser.run("const s = JSON.parse(localStorage.getItem('jellyfin_credentials')).Servers[0]; return [s.AccessToken, s.Id, localStorage.getItem('_deviceId2')];")
-            user = browser.until("the user id", "return window.ApiClient && window.ApiClient.getCurrentUserId();").replace("-", "")
-            dashed = "-".join([user[0:8], user[8:12], user[12:16], user[16:20], user[20:32]])
+            user = uuid.UUID(browser.until("the user id", "return window.ApiClient && window.ApiClient.getCurrentUserId();"))
             with open(CLIENT_VALUES, "w") as target:
-                json.dump([value for value in client + [user, dashed] if value], target)
+                json.dump(client + [user.hex, str(user)], target)
             browser.go(BASE + "/web/#/movies?topParentId=" + movies + "&collectionType=movies")
             browser.shows(TITLE)
 
@@ -702,7 +758,8 @@ let
             skip = browser.until("a jump after the click on the skip button", "const w = window.skipWatch; return w.jumped !== undefined ? w : null;")
             natural = INTRO_END - 1 - skip["before"]
             waited = (skip["jumped"] - skip["clicked"]) / MILLISECONDS
-            assert natural > SKIP_LEAD and waited * 2 < natural, skip
+            assert natural > SKIP_LEAD and waited * SKIP_SPEEDUP < natural, skip
+            assert abs(skip["after"] - INTRO_END) < SKIP_LANDING, skip
             print("web check: skipped from " + str(skip["before"]) + " to " + str(skip["after"]) + " in " + str(waited) + " s", flush=True)
             browser.playing(after=INTRO_END + 3)
             browser.stop()
@@ -805,14 +862,19 @@ in
 
     import json
 
-    owners = {"tmdb": "api.themoviedb.org", "torbox": "api.torbox.app", "oidc": "idm.example.org"}
+    owners = {"tmdb": "api.themoviedb.org", "torbox": "api.torbox.app", "oidc": "idm.example.org",
+              "oidc-issued": "idm.example.org"}
     public = {"torrentio.strem.fun", "image.tmdb.org", "raw.githubusercontent.com",
               "database.skipme.deno.net", "${cdnHost}"}
-    server_persona = {"image.tmdb.org", "raw.githubusercontent.com", "idm.example.org"}
+    metadata_persona = {"api.themoviedb.org"}
+    server_persona = {"image.tmdb.org", "raw.githubusercontent.com", "idm.example.org", "database.skipme.deno.net"}
     browser_persona = {"torrentio.strem.fun", "api.torbox.app", "${cdnHost}"}
-    client_headers = ("cookie", "x-forwarded-for", "x-real-ip", "forwarded", "x-emby", "x-mediabrowser")
+    indexer_persona = {"search-api.torbox.app"}
+    client_headers = ("cookie", "x-forwarded", "x-real-ip", "x-client-ip", "true-client-ip", "forwarded", "via",
+                      "referer", "origin", "x-emby", "x-mediabrowser")
+    client_value_count = 7
     client = json.loads(machine.succeed("cat ${clientValues}")) + ["${subject}", "${userName}"]
-    assert len(client) >= 6, client
+    assert len(client) == client_value_count and all(client), client
     records = [
         json.loads(line[len("mock: "):])
         for line in machine.succeed("journalctl -u mock --no-pager -o cat").splitlines()
@@ -822,28 +884,35 @@ in
     for expected in ["idm.example.org", "api.themoviedb.org", "api.torbox.app", "torrentio.strem.fun",
                      "image.tmdb.org", "raw.githubusercontent.com", "${cdnHost}"]:
         assert expected in hosts, (expected, hosts)
+    assert any(record["request"]["host"] == "image.tmdb.org" and record["request"]["path"].endswith("/vmposter.png")
+               for record in records), "the server did not get the poster"
     for record in records:
         request = record["request"]
         host = request["host"]
+        assert host in metadata_persona | server_persona | browser_persona | indexer_persona, request
+        names = [name.lower() for name, _ in request["headers"]]
         headers = {name.lower(): value for name, value in request["headers"]}
         for name in record["credentials"]:
             assert owners.get(name) == host, (name, request)
-        text = json.dumps(request)
+        text = json.dumps(request).lower()
         for value in client:
-            assert value not in text, (value, request)
-        assert not any(name.startswith(client_headers) for name in headers), request
+            assert value.lower() not in text, (value, request)
+        assert not any(name.startswith(client_headers) for name in names), request
         if host in public:
             assert "authorization" not in headers and not record["credentials"], request
         if host == "idm.example.org" and request["path"] == "/ui/oauth2":
             continue
+        assert names.count("user-agent") <= 1, request
         agent = headers.get("user-agent")
-        if host == "api.themoviedb.org":
+        if host in metadata_persona:
             assert agent is None, request
         elif host in server_persona:
             assert agent and agent.startswith("Jellyfin-Server/") and "sec-ch-ua" not in headers, request
         elif host in browser_persona:
             assert agent and agent.startswith("Mozilla/5.0 ") and "Chrome/" in agent, request
             assert "HeadlessChrome" not in agent and "sec-ch-ua" in headers, request
+        else:
+            assert agent and agent.startswith("Prowlarr/") and "sec-ch-ua" not in headers, request
 
     journal = machine.succeed("journalctl -b --no-pager")
     for secret in ${builtins.toJSON secretValues}:
