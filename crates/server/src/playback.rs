@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::app::{App, Backend, Viewer};
 use crate::items::{self, TICKS_PER_SECOND};
-use crate::play::{Opened, Request as Remembered};
+use crate::play::{Choice, Opened, Request as Remembered};
 use crate::web;
 
 const MAX_BODY: usize = 256 * 1024;
@@ -615,6 +615,13 @@ pub async fn playback_info<B: Backend>(
         transcodable,
     });
     let (audio, subtitle, max_bitrate) = (request.audio, request.subtitle, request.max_bitrate);
+    let choice = Choice {
+        allow: request.allow,
+        burn_in: request.burn_in,
+        max_audio_channels: request.max_audio_channels,
+        language: viewer.language,
+        anime_audio: viewer.anime_audio,
+    };
     app.play.remember(Remembered {
         id: session.clone(),
         user: viewer.user.id,
@@ -624,6 +631,7 @@ pub async fn playback_info<B: Backend>(
         audio,
         subtitle,
         max_bitrate,
+        choice,
     });
     Json(json!({
         "MediaSources": [source],

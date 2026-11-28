@@ -258,13 +258,18 @@ pub async fn direct<B: Backend>(
     let body = if method == Method::HEAD || start == end {
         Body::empty()
     } else {
-        Body::from_stream(Feed::start(
-            Arc::clone(&opened.upstream),
-            Some(Arc::clone(&opened.spans)),
-            start,
-            end,
-            media::READ_AHEAD_BYTES,
-        ))
+        let playback = Arc::clone(&app.play);
+        let failed = Arc::clone(&opened);
+        Body::from_stream(
+            Feed::start(
+                Arc::clone(&opened.upstream),
+                Some(Arc::clone(&opened.spans)),
+                start,
+                end,
+                media::READ_AHEAD_BYTES,
+            )
+            .on_failure(move || playback.fail(&failed)),
+        )
     };
     let mut response = Response::new(body);
     *response.status_mut() = status;

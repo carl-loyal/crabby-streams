@@ -95,12 +95,21 @@ impl Sink {
     }
 }
 
+struct Notice(Box<dyn FnOnce() + Send>);
+
+impl std::fmt::Debug for Notice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Notice")
+    }
+}
+
 #[derive(Debug)]
 pub struct Feed {
     receiver: mpsc::Receiver<Item>,
     next: u64,
     end: u64,
     ended: bool,
+    failure: Option<Notice>,
     _task: Task<()>,
 }
 
@@ -136,8 +145,15 @@ impl Feed {
             next: start,
             end,
             ended: false,
+            failure: None,
             _task: task,
         }
+    }
+
+    #[must_use]
+    pub fn on_failure(mut self, notice: impl FnOnce() + Send + 'static) -> Self {
+        self.failure = Some(Notice(Box::new(notice)));
+        self
     }
 
     pub fn next_offset(&self) -> u64 {
@@ -164,6 +180,11 @@ impl Feed {
         if !matches!(accepted, Some(Ok(_))) {
             self.ended = true;
             self.receiver.close();
+        }
+        if matches!(&accepted, Some(Err(error)) if !matches!(error, Error::Stopped))
+            && let Some(Notice(notice)) = self.failure.take()
+        {
+            notice();
         }
         accepted
     }

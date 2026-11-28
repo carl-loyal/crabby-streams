@@ -443,7 +443,12 @@ async fn poll_feed(feed: &mut Feed) -> Option<Result<Bytes, Error>> {
 
 #[tokio::test]
 async fn a_feed_ends_after_its_first_error() {
-    let mut feed = Feed::start(Arc::new(Broken), None, 0, FILE_BYTES as u64, LARGE_WINDOW);
+    let failures = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&failures);
+    let mut feed = Feed::start(Arc::new(Broken), None, 0, FILE_BYTES as u64, LARGE_WINDOW)
+        .on_failure(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
     assert!(matches!(poll_feed(&mut feed).await, Some(Ok(_))));
     assert!(matches!(
         poll_feed(&mut feed).await,
@@ -452,6 +457,7 @@ async fn a_feed_ends_after_its_first_error() {
     assert!(poll_feed(&mut feed).await.is_none());
     assert!(poll_feed(&mut feed).await.is_none());
     assert!(feed.recv().await.is_none());
+    assert_eq!(failures.load(Ordering::SeqCst), 1);
 }
 
 #[test]

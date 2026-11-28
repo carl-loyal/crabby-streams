@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode, header};
@@ -32,6 +32,10 @@ const BODY_LIMIT: usize = 1 << 20;
 const CHUNK_BYTES: usize = 1024;
 const BROKEN: &str = "Broken.Release.2016.1080p.WEB-DL-GRP";
 const WORKING: &str = "Working.Release.2016.1080p.WEB-DL-GRP";
+const FLAKY: &str = "Flaky.Release.2016.1080p.WEB-DL-GRP";
+const FLAKY_HASH: &str = "3333333333333333333333333333333333333333";
+const FLAKY_NUMERATOR: usize = 3;
+const FLAKY_DENOMINATOR: usize = 4;
 const BROKEN_HASH: &str = "1111111111111111111111111111111111111111";
 const WORKING_HASH: &str = "2222222222222222222222222222222222222222";
 const REQUIRED_STREAM_FIELDS: [&str; 10] = [
@@ -60,7 +64,9 @@ const SESSION_DIGITS: usize = 32;
 const EPISODE_MINUTES: u32 = 50;
 const EMPTY_MOVIE: &str = "Brave Test";
 
-pub struct Clip;
+pub struct Clip {
+    available: usize,
+}
 
 impl Upstream for Clip {
     fn size(&self) -> u64 {
@@ -73,8 +79,13 @@ impl Upstream for Clip {
         while let Ok(at) = usize::try_from(sink.offset())
             && at < end
         {
-            sink.push(data.slice(at..(at + CHUNK_BYTES).min(end)))
-                .await?;
+            if at >= self.available {
+                return Err(crabby_pipeline::Error::Upstream(
+                    "missing articles".to_owned(),
+                ));
+            }
+            let stop = (at + CHUNK_BYTES).min(end).min(self.available);
+            sink.push(data.slice(at..stop)).await?;
         }
         Ok(())
     }
@@ -84,6 +95,7 @@ impl Upstream for Clip {
 pub struct Clips {
     searched: Mutex<Vec<(Query, Title)>>,
     opens: AtomicUsize,
+    flaky: AtomicBool,
 }
 
 impl Clips {
@@ -120,7 +132,11 @@ impl Releases for Clips {
         if empty {
             return Vec::new();
         }
-        vec![found(BROKEN, BROKEN_HASH), found(WORKING, WORKING_HASH)]
+        let mut ranked = vec![found(BROKEN, BROKEN_HASH), found(WORKING, WORKING_HASH)];
+        if self.flaky.load(Ordering::SeqCst) {
+            ranked.insert(0, found(FLAKY, FLAKY_HASH));
+        }
+        ranked
     }
 
     async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Opening<Clip>, String> {
@@ -128,8 +144,13 @@ impl Releases for Clips {
         if found.title == BROKEN {
             return Err("a dead link".to_owned());
         }
+        let available = if found.title == FLAKY {
+            CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
+        } else {
+            CLIP.len()
+        };
         Ok(Opening {
-            media: Clip,
+            media: Clip { available },
             expires: None,
         })
     }
@@ -936,4 +957,89 @@ async fn progress_near_the_end_preloads_the_next_episode() {
     );
     tokio::time::sleep(POLL_PAUSE).await;
     assert_eq!(searched_next(), 1);
+}
+
+async fn flaky_client() -> Client {
+    let client = Client::new().await;
+    client.harness.releases.flaky.store(true, Ordering::SeqCst);
+    client
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_release_changes_to_the_next_candidate_during_a_transcode() {
+    let client = flaky_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let mut encoded = segment_profile("ts");
+    encoded["AllowVideoStreamCopy"] = json!(false);
+    encoded["AllowAudioStreamCopy"] = json!(false);
+    let (_, source) = client.session(movie, &encoded).await;
+    assert_eq!(source["Name"], json!(FLAKY));
+    let url = source["TranscodingUrl"]
+        .as_str()
+        .expect("a transcoding URL");
+    let master = text(client.fetch("GET", url, None).await).await;
+    let main = lines(&master)[0].to_owned();
+    let base = format!("/videos/{}/", id(movie));
+    let playlist = text(client.fetch("GET", &format!("{base}{main}"), None).await).await;
+    let segments = lines(&playlist);
+    assert!(!segments.is_empty());
+    for (index, segment) in segments.iter().enumerate() {
+        let response = client.fetch("GET", &format!("{base}{segment}"), None).await;
+        assert_eq!(response.status(), StatusCode::OK, "segment {index}");
+        let body = data(response).await;
+        assert_eq!(body.first(), Some(&TRANSPORT_SYNC), "segment {index}");
+    }
+    let releases = &client.harness.releases;
+    assert_eq!(releases.searched().len(), 1);
+    let (_, again) = client.session(movie, &encoded).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_direct_play_records_the_failure_for_the_next_open() {
+    let client = flaky_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(FLAKY));
+    let response = client
+        .fetch(
+            "GET",
+            &format!(
+                "/Videos/{}/stream?static=true&PlaySessionId={session}",
+                id(movie)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .is_err()
+    );
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(client.harness.releases.searched().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_reported_by_the_client_searches_again_and_tries_the_failed_release_last() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    let stopped = json!({
+        "ItemId": id(movie),
+        "PlaySessionId": session,
+        "PositionTicks": TICKS_PER_SECOND,
+        "Failed": true,
+    });
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &stopped).await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(client.harness.releases.searched().len(), 2);
 }
