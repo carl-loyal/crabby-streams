@@ -377,6 +377,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     crabby_media::init()?;
     let credentials = credentials::load()?;
     let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
+    crabby_egress::check_roots()?;
     let egress = Egress::new(credentials.oidc_client_secret)?;
     let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
     let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));

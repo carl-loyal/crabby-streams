@@ -184,10 +184,16 @@ let
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
           -subj /CN=crabby-streams-test -keyout $out/authority.key -out $out/authority.pem
         echo not a certificate > $out/plain.txt
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+          -subj /CN=crabby-streams-second -keyout $out/second.key -out $out/second.pem
+        { printf '# B\303\274ndel\n'; cat $out/authority.pem $out/second.pem; } > $out/bundle.pem
+        sed 's/^M/M%/' $out/authority.pem > $out/broken.pem
       '';
 
-  refusedSettings =
-    name: settings:
+  refusedSettings = name: settings: refusedSettingsWith name settings "invalid build setting";
+
+  refusedSettingsWith =
+    name: settings: message:
     let
       attempt = packageWithSettings settings;
     in
@@ -197,7 +203,7 @@ let
         failure = pkgs.testers.testBuildFailure attempt;
       }
       ''
-        grep -q 'invalid build setting' $failure/testBuildFailure.log
+        grep -qF '${message}' $failure/testBuildFailure.log
         touch $out
       '';
 
@@ -299,12 +305,19 @@ in
     settings-override = packageWithSettings {
       listen = "[::1]:8097";
       media.encoder = "software";
-      tls.extra-roots = [ "${testAuthority}/authority.pem" ];
+      tls.extra-roots = [
+        "${testAuthority}/authority.pem"
+        "${testAuthority}/bundle.pem"
+      ];
     };
 
-    settings-refuse-extra-root = refusedSettings "extra-root" {
+    settings-refuse-extra-root = refusedSettingsWith "extra-root" {
       tls.extra-roots = [ "${testAuthority}/plain.txt" ];
-    };
+    } "has no valid PEM certificate";
+
+    settings-refuse-broken-extra-root = refusedSettingsWith "broken-extra-root" {
+      tls.extra-roots = [ "${testAuthority}/broken.pem" ];
+    } "has no valid PEM certificate";
 
     settings-refuse-addon-configuration = refusedSettings "addon-configuration" {
       sources.stremio = [

@@ -12,6 +12,7 @@ const GUIDES_VARIABLE: &str = "CRABBY_TRASH_GUIDES";
 const DEFAULT_SETTINGS: &str = "../../settings.toml";
 const GENERATED_FILE: &str = "settings.rs";
 const CERTIFICATE_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const CERTIFICATE_END: &str = "-----END CERTIFICATE-----";
 
 fn main() {
     println!("cargo::rerun-if-env-changed={SETTINGS_VARIABLE}");
@@ -44,10 +45,10 @@ fn extra_roots(entries: &[String], base: &Path, problems: &mut Vec<String>) -> V
     for entry in entries {
         let path = base.join(entry);
         println!("cargo::rerun-if-changed={}", path.display());
-        match fs::read_to_string(&path) {
-            Ok(text) if text.is_ascii() && text.contains(CERTIFICATE_BEGIN) => roots.push(text),
-            Ok(_) => problems.push(format!(
-                "tls.extra-roots: {} has no PEM certificate",
+        match fs::read_to_string(&path).map(|text| certificates(&text)) {
+            Ok(Some(found)) => roots.extend(found),
+            Ok(None) => problems.push(format!(
+                "tls.extra-roots: {} has no valid PEM certificate",
                 path.display()
             )),
             Err(error) => problems.push(format!(
@@ -57,6 +58,27 @@ fn extra_roots(entries: &[String], base: &Path, problems: &mut Vec<String>) -> V
         }
     }
     roots
+}
+
+fn certificates(text: &str) -> Option<Vec<String>> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(CERTIFICATE_BEGIN) {
+        let block = &rest[start..];
+        let end = block.find(CERTIFICATE_END)? + CERTIFICATE_END.len();
+        let body = &block[CERTIFICATE_BEGIN.len()..end - CERTIFICATE_END.len()];
+        let encoded = body.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || character.is_ascii_whitespace()
+                || matches!(character, '+' | '/' | '=')
+        });
+        if !encoded || body.trim().is_empty() {
+            return None;
+        }
+        found.push(format!("{}\n", &block[..end]));
+        rest = &block[end..];
+    }
+    (!found.is_empty()).then_some(found)
 }
 
 fn manifest_directory() -> PathBuf {

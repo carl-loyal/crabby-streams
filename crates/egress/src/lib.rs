@@ -5,7 +5,7 @@ mod news;
 pub use bytes::Bytes;
 pub use client::{Anonymous, Body, Credentialed, Error, PROFILE, Placement, Request, Response};
 pub use limiter::{RateLimiter, acquire_all, retry_after, send_limited};
-pub use news::{NewsStream, interleave, news_server};
+pub use news::{NewsStream, check_roots, interleave, news_server};
 pub use wreq::{Method, StatusCode, header};
 
 #[cfg(test)]

@@ -29,13 +29,10 @@ fn connector() -> Result<SslConnector, String> {
             .map_err(|error| error.to_string())?;
     }
     for root in tls::EXTRA_ROOTS {
-        for certificate in
-            X509::stack_from_pem(root.as_bytes()).map_err(|error| error.to_string())?
-        {
-            roots
-                .add_cert(certificate)
-                .map_err(|error| error.to_string())?;
-        }
+        let certificate = X509::from_pem(root.as_bytes()).map_err(|error| error.to_string())?;
+        roots
+            .add_cert(certificate)
+            .map_err(|error| error.to_string())?;
     }
     let mut builder = SslConnector::builder(SslMethod::tls()).map_err(|error| error.to_string())?;
     builder
@@ -45,6 +42,13 @@ fn connector() -> Result<SslConnector, String> {
         .set_verify_cert_store(roots.build())
         .map_err(|error| error.to_string())?;
     Ok(builder.build())
+}
+
+pub fn check_roots() -> Result<(), crate::Error> {
+    CONNECTOR.as_ref().map(|_| ()).map_err(|error| {
+        crate::Error::Build(format!("an extra TLS root cannot be used: {error}"))
+    })?;
+    crate::client::roots()
 }
 
 pub fn interleave(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {

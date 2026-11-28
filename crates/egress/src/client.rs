@@ -125,6 +125,13 @@ static ROOTS: LazyLock<Option<Result<CertStore, String>>> = LazyLock::new(|| {
     })
 });
 
+pub(crate) fn roots() -> Result<(), Error> {
+    match &*ROOTS {
+        Some(Err(error)) => Err(Error::Build(error.clone())),
+        _ => Ok(()),
+    }
+}
+
 fn build(builder: wreq::ClientBuilder) -> Result<wreq::Client, Error> {
     let builder = match &*ROOTS {
         Some(Ok(store)) => builder.tls_cert_store(store.clone()),
