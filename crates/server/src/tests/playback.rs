@@ -61,6 +61,7 @@ const POLL_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const NEAR_END_TENTHS: i64 = 9;
 const TENTHS: i64 = 10;
 const SECONDS_PER_MINUTE: i64 = 60;
+const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1000;
 const LONGER_FILE_SECONDS: i64 = 60;
 const MARK_SECONDS: i64 = 60;
@@ -1280,6 +1281,44 @@ async fn a_report_just_after_the_end_does_not_resume_a_played_item() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_stop_of_a_rewatch_is_recorded() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let runtime = ARRIVAL_MINUTES * SECONDS_PER_MINUTE * TICKS_PER_SECOND;
+    let earlier = web::now() - SECONDS_PER_HOUR;
+    client
+        .harness
+        .app()
+        .store()
+        .set_watch_state(
+            client.harness.user.id,
+            &id(movie),
+            crabby_store::WatchState {
+                position_ticks: 0,
+                played: true,
+                play_count: 1,
+                last_played: Some(earlier),
+            },
+        )
+        .expect("a stored state");
+    let near_end =
+        json!({"ItemId": id(movie), "PositionTicks": runtime * NEAR_END_TENTHS / TENTHS});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &near_end).await,
+        StatusCode::NO_CONTENT
+    );
+    let end = json!({"ItemId": id(movie), "PositionTicks": runtime});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &end).await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(movie).expect("a state");
+    assert!(state.played);
+    assert_eq!(state.position_ticks, 0);
+    assert_eq!(state.play_count, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stop_after_the_encoding_is_deleted_is_recorded() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
@@ -1299,7 +1338,8 @@ async fn a_stop_after_the_encoding_is_deleted_is_recorded() {
         StatusCode::NO_CONTENT
     );
     assert!(client.watch_state(movie).expect("a state").played);
-    let late = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": end / 2});
+    let middle = ARRIVAL_MINUTES * SECONDS_PER_MINUTE * TICKS_PER_SECOND / 2;
+    let late = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": middle});
     assert_eq!(
         client.report("/Sessions/Playing/Progress", &late).await,
         StatusCode::NO_CONTENT
@@ -1373,7 +1413,8 @@ async fn a_stopped_session_ignores_late_reports_and_other_items() {
         client.report("/Sessions/Playing/Stopped", &stopped).await,
         StatusCode::NO_CONTENT
     );
-    let late = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": end - 1});
+    let middle = ARRIVAL_MINUTES * SECONDS_PER_MINUTE * TICKS_PER_SECOND / 2;
+    let late = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": middle});
     assert_eq!(
         client.report("/Sessions/Playing/Progress", &late).await,
         StatusCode::NO_CONTENT

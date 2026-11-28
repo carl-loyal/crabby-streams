@@ -93,9 +93,10 @@ fn late(previous: Option<&WatchState>, moment: Moment, now: i64) -> bool {
     moment != Moment::Start
         && previous.is_some_and(|state| {
             state.played
-                && state
-                    .last_played
-                    .is_some_and(|played| now.saturating_sub(played) < LATE_REPORT_SECONDS)
+                && state.position_ticks == 0
+                && state.last_played.is_some_and(|played| {
+                    (0..LATE_REPORT_SECONDS).contains(&now.saturating_sub(played))
+                })
         })
 }
 
