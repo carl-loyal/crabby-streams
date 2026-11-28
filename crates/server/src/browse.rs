@@ -23,24 +23,32 @@ const SEARCH_LIMIT: usize = 20;
 const RECOMMENDATION_ROWS: usize = 5;
 const RECOMMENDATION_ITEMS: usize = 8;
 const DESCENDING: &str = "descending";
+const MAX_FANOUT: usize = 100;
+const MAX_RECOMMENDATION_ROWS: usize = 10;
+const MAX_RESUME_KEYS: usize = 200;
 
-struct Params(HashMap<String, String>);
+struct Params(HashMap<String, Vec<String>>);
 
 impl Params {
     fn new(uri: &Uri) -> Self {
-        Self(web::query(uri))
+        Self(web::repeated(uri))
     }
 
-    fn text(&self, name: &str) -> Option<&str> {
+    fn values(&self, name: &str) -> impl Iterator<Item = &str> {
         self.0
             .get(name)
+            .into_iter()
+            .flatten()
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())
     }
 
+    fn text(&self, name: &str) -> Option<&str> {
+        self.values(name).last()
+    }
+
     fn list(&self, name: &str) -> Vec<&str> {
-        self.text(name)
-            .into_iter()
+        self.values(name)
             .flat_map(|value| value.split([',', '|']))
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -141,6 +149,25 @@ impl Types {
             Kind::Movie => self.wants("movie"),
             Kind::Show => self.wants("series"),
         }
+    }
+
+    fn wants_search(&self) -> bool {
+        self.wants("movie") || self.wants("series") || self.named("person")
+    }
+}
+
+fn library_kind(library: LibraryKind, kind: Option<Kind>) -> Option<Kind> {
+    match (library, kind) {
+        (LibraryKind::Anime, Some(Kind::Show)) => None,
+        _ => kind,
+    }
+}
+
+fn in_library(parent: Option<ItemKey>, library: LibraryKind) -> bool {
+    match parent {
+        None => true,
+        Some(ItemKey::Library(wanted)) => wanted == library,
+        Some(_) => false,
     }
 }
 
@@ -290,13 +317,25 @@ impl<'a, B: Backend> Context<'a, B> {
     }
 
     async fn resolve_all(&self, keys: &[ItemKey], full: bool) -> Vec<Value> {
-        let mut found = Vec::new();
-        for key in keys {
-            if let Some(item) = self.resolve(*key, full).await {
-                found.push(item);
-            }
-        }
-        found
+        crabby_meta::join::all(keys.iter().map(|key| self.resolve(*key, full)).collect())
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    async fn library_of(&self, key: ItemKey) -> Option<LibraryKind> {
+        let title = match key {
+            ItemKey::Movie(_) | ItemKey::Show(_) => key,
+            ItemKey::Season { show, .. } | ItemKey::Episode { show, .. } => ItemKey::Show(show),
+            _ => return None,
+        };
+        let summary = self
+            .meta()
+            .summary(title, self.language(), self.now)
+            .await
+            .ok()?;
+        (!hidden(self.viewer, &summary)).then(|| crabby_meta::library_for(&summary))
     }
 
     fn library(&self, kind: LibraryKind) -> Value {
@@ -366,10 +405,19 @@ impl<'a, B: Backend> Context<'a, B> {
     }
 
     fn marked_titles(&self) -> Vec<ItemKey> {
-        let mut keys: Vec<ItemKey> = self.marks.favourites().to_vec();
-        keys.extend(self.marks.played());
-        keys.retain(|key| matches!(key, ItemKey::Movie(_) | ItemKey::Show(_)));
-        keys
+        self.marks
+            .favourites()
+            .iter()
+            .copied()
+            .chain(self.marks.played())
+            .filter_map(|key| match key {
+                ItemKey::Movie(_) | ItemKey::Show(_) => Some(key),
+                ItemKey::Season { show, .. } | ItemKey::Episode { show, .. } => {
+                    Some(ItemKey::Show(show))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     async fn titles(
@@ -439,23 +487,26 @@ impl<'a, B: Backend> Context<'a, B> {
                 .collect(),
         };
         let dto = self.dto();
-        let mut found = Vec::new();
-        for number in numbers {
-            let Ok(season) = self
-                .meta()
-                .season(show, number, self.language(), self.now)
-                .await
-            else {
-                continue;
-            };
-            found.extend(
-                season
-                    .episodes
-                    .iter()
-                    .map(|episode| dto.episode(&details.summary, episode)),
-            );
-        }
-        Some(found)
+        let seasons = crabby_meta::join::all(
+            numbers
+                .iter()
+                .map(|number| self.meta().season(show, *number, self.language(), self.now))
+                .collect(),
+        )
+        .await;
+        Some(
+            seasons
+                .into_iter()
+                .flatten()
+                .flat_map(|season| {
+                    season
+                        .episodes
+                        .iter()
+                        .map(|episode| dto.episode(&details.summary, episode))
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        )
     }
 
     async fn filmography(&self, person: u32, types: &Types) -> Vec<Value> {
@@ -489,10 +540,13 @@ impl<'a, B: Backend> Context<'a, B> {
 
     async fn listing(&self, params: &Params) -> (Vec<Value>, usize) {
         let types = params.types();
+        let mut seen = HashSet::new();
         let ids: Vec<ItemKey> = params
             .list("ids")
             .into_iter()
             .filter_map(items::key)
+            .filter(|key| seen.insert(*key))
+            .take(MAX_FANOUT)
             .collect();
         if !ids.is_empty() {
             return params.window(self.resolve_all(&ids, false).await);
@@ -503,8 +557,11 @@ impl<'a, B: Backend> Context<'a, B> {
                     if !visible_libraries(self.viewer).contains(&library) {
                         return (Vec::new(), 0);
                     }
-                    let kind = types.title_kind().unwrap_or(None);
-                    self.titles(params, &[library], kind, None).await
+                    let Some(kind) = types.title_kind() else {
+                        return (Vec::new(), 0);
+                    };
+                    self.titles(params, &[library], library_kind(library, kind), None)
+                        .await
                 }
                 Some(ItemKey::Show(show)) => {
                     let found = if types.named("episode") {
@@ -535,6 +592,9 @@ impl<'a, B: Backend> Context<'a, B> {
             return params.window(self.filmography(person, &types).await);
         }
         if let Some(term) = params.text("searchterm") {
+            if !types.wants_search() {
+                return (Vec::new(), 0);
+            }
             let dto = self.dto();
             let found = self
                 .search(term)
@@ -657,18 +717,20 @@ pub async fn image_list<B: Backend>(
 pub async fn latest<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: Uri) -> Response {
     let params = Params::new(&uri);
     let context = Context::load(&app, &viewer).await;
-    let kind = params.types().title_kind().unwrap_or(None);
-    let libraries = match params.key("parentid") {
+    let Some(kind) = params.types().title_kind() else {
+        return Json(Vec::<Value>::new()).into_response();
+    };
+    let (libraries, kind) = match params.key("parentid") {
         Some(ItemKey::Library(library)) if visible_libraries(&viewer).contains(&library) => {
-            vec![library]
+            (vec![library], library_kind(library, kind))
         }
-        Some(_) => Vec::new(),
-        None => libraries_for(&viewer, kind),
+        Some(_) => (Vec::new(), kind),
+        None => (libraries_for(&viewer, kind), kind),
     };
     let query = Query {
         sort: Sort::Date,
         descending: true,
-        limit: Some(params.limit().unwrap_or(LATEST_LIMIT)),
+        limit: Some(params.limit().unwrap_or(LATEST_LIMIT).min(MAX_FANOUT)),
         kind,
         ..Query::default()
     };
@@ -696,20 +758,22 @@ pub async fn resume<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: 
         .marks
         .resumable()
         .into_iter()
-        .filter(|key| match (key, parent) {
-            (ItemKey::Movie(_), None | Some(ItemKey::Library(LibraryKind::Movies))) => {
-                types.wants("movie")
-            }
-            (
-                ItemKey::Episode { .. },
-                None | Some(ItemKey::Library(LibraryKind::Shows | LibraryKind::Anime)),
-            ) => types.wants("episode"),
+        .filter(|key| match key {
+            ItemKey::Movie(_) => types.wants("movie"),
+            ItemKey::Episode { .. } => types.wants("episode"),
             _ => false,
         })
+        .take(MAX_RESUME_KEYS)
         .collect();
-    let (shown, total) = params.window(keys);
-    let found = context.resolve_all(&shown, true).await;
-    page(found, total, params.start())
+    let libraries =
+        crabby_meta::join::all(keys.iter().map(|key| context.library_of(*key)).collect()).await;
+    let kept: Vec<ItemKey> = keys
+        .into_iter()
+        .zip(libraries)
+        .filter_map(|(key, library)| in_library(parent, library?).then_some(key))
+        .collect();
+    let found = context.resolve_all(&kept, true).await;
+    shown_page(&params, params.window(found))
 }
 
 pub async fn next_up<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: Uri) -> Response {
@@ -719,7 +783,9 @@ pub async fn next_up<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri:
     if let Some(series) = params.key("seriesid") {
         watched.retain(|(key, _)| key.show().is_some() && key.show() == series.show());
     }
-    let wanted = params.start() + params.limit().unwrap_or(NEXT_UP_LIMIT);
+    let wanted = params
+        .start()
+        .saturating_add(params.limit().unwrap_or(NEXT_UP_LIMIT).min(MAX_FANOUT));
     let episodes = app
         .meta
         .next_up(&watched, viewer.language, viewer.anime, wanted, context.now)
@@ -997,8 +1063,12 @@ pub async fn recommendations<B: Backend>(
     let context = Context::load(&app, &viewer).await;
     let rows = params
         .number("categorylimit")
-        .unwrap_or(RECOMMENDATION_ROWS);
-    let per_row = params.number("itemlimit").unwrap_or(RECOMMENDATION_ITEMS);
+        .unwrap_or(RECOMMENDATION_ROWS)
+        .min(MAX_RECOMMENDATION_ROWS);
+    let per_row = params
+        .number("itemlimit")
+        .unwrap_or(RECOMMENDATION_ITEMS)
+        .min(MAX_FANOUT);
     let recent: Vec<ItemKey> = context
         .marks
         .watched()

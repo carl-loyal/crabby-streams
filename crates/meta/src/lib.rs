@@ -1,7 +1,7 @@
 mod anime;
 mod cache;
 mod image;
-mod join;
+pub mod join;
 mod key;
 mod library;
 mod model;
@@ -22,7 +22,7 @@ use serde_json::Value;
 pub use anime::{AnimeEpisode, AnimeIds, Mapping, Numbering, Verdict, verdict};
 pub use image::{ImageKind, content_type};
 pub use key::{Guid, ItemKey, Kind, LibraryKind};
-pub use library::{Libraries, Library, Localized, Page, Query, Sort, sort_name};
+pub use library::{Libraries, Library, Localized, Page, Query, Sort, library_for, sort_name};
 pub use model::{
     Credit, Details, Episode, ExternalIds, Genre, Images, Person, Role, SearchHit, Season,
     SeasonSummary, Summary,
@@ -41,6 +41,8 @@ const FLAGS_CAPACITY: usize = 65_536;
 const ERRORS_CAPACITY: usize = 4096;
 const MAX_CACHED_IMAGE: usize = 64 * 1024;
 const ERROR_LIFETIME_SECONDS: i64 = 300;
+const LOOKUP_SLACK: usize = 8;
+const MAX_EXTRA_TITLES: usize = 200;
 const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
 const MAX_IDLE_PAGES: usize = 3;
@@ -56,6 +58,7 @@ pub enum Error {
     Transport(String),
     Malformed(&'static str),
     NotFound,
+    RecentlyFailed,
 }
 
 impl fmt::Display for Error {
@@ -64,6 +67,7 @@ impl fmt::Display for Error {
             Self::Transport(reason) => write!(formatter, "the metadata request failed: {reason}"),
             Self::Malformed(reason) => write!(formatter, "the metadata is not valid: {reason}"),
             Self::NotFound => formatter.write_str("the item is not on TMDB"),
+            Self::RecentlyFailed => formatter.write_str("the metadata request failed recently"),
         }
     }
 }
@@ -100,6 +104,8 @@ pub struct Meta<S> {
     genres: Cache<(Kind, Language), Arc<[Genre]>>,
     anime_flags: Cache<ItemKey, bool>,
     anime_errors: Cache<ItemKey, ()>,
+    detail_errors: Cache<(ItemKey, Language), ()>,
+    genre_errors: Cache<(Kind, Language), ()>,
     images: Cache<(&'static str, String), Bytes>,
 }
 
@@ -152,6 +158,8 @@ impl<S: Source> Meta<S> {
             genres: Cache::new(GENRES_CAPACITY, lifetime),
             anime_flags: Cache::new(FLAGS_CAPACITY, lifetime),
             anime_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
+            detail_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
+            genre_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             images: Cache::new(IMAGE_ENTRIES, lifetime),
         }
     }
@@ -280,12 +288,21 @@ impl<S: Source> Meta<S> {
         if let Some(details) = self.details.get(&(key, language), now) {
             return Ok(details);
         }
+        if self.detail_errors.get(&(key, language), now).is_some() {
+            return Err(Error::RecentlyFailed);
+        }
         let appends = match kind {
             Kind::Movie => MOVIE_APPENDS,
             Kind::Show => SHOW_APPENDS,
         };
         let path = format!("{}/{id}", kind.path());
-        let (value, fallback) = self.localized(&path, appends, language).await?;
+        let (value, fallback) = match self.localized(&path, appends, language).await {
+            Ok(found) => found,
+            Err(error) => {
+                self.detail_errors.insert((key, language), (), now);
+                return Err(error);
+            }
+        };
         let mut details = tmdb::details(&value, kind, fallback.as_ref(), language)
             .ok_or(Error::Malformed("the details have no ID"))?;
         if let Some(fallback) = &fallback {
@@ -368,8 +385,17 @@ impl<S: Source> Meta<S> {
         if let Some(genres) = self.genres.get(&(kind, language), now) {
             return Ok(genres);
         }
+        if self.genre_errors.get(&(kind, language), now).is_some() {
+            return Err(Error::RecentlyFailed);
+        }
         let path = format!("genre/{}/list", kind.path());
-        let (value, fallback) = self.localized(&path, "", language).await?;
+        let (value, fallback) = match self.localized(&path, "", language).await {
+            Ok(found) => found,
+            Err(error) => {
+                self.genre_errors.insert((kind, language), (), now);
+                return Err(error);
+            }
+        };
         let english_name = |id: u32| {
             fallback
                 .as_ref()?
@@ -559,11 +585,18 @@ impl<S: Source> Meta<S> {
         }
         let wanted = |key: &ItemKey| {
             !present.contains(key)
-                && title_parts(*key).is_ok()
+                && title_parts(*key)
+                    .is_ok_and(|(kind, _)| query.kind.is_none_or(|wanted| wanted == kind))
                 && query.only.as_ref().is_none_or(|only| only.contains(key))
                 && !query.except.contains(key)
         };
-        let missing: Vec<ItemKey> = extra.iter().copied().filter(wanted).collect();
+        let mut seen = HashSet::new();
+        let missing: Vec<ItemKey> = extra
+            .iter()
+            .copied()
+            .filter(|key| wanted(key) && seen.insert(*key))
+            .take(MAX_EXTRA_TITLES)
+            .collect();
         let found = join::all(
             missing
                 .iter()
@@ -872,7 +905,8 @@ impl<S: Source> Meta<S> {
             now,
         };
         let mut found = Vec::new();
-        for (show, Progress { latest, .. }) in shows {
+        let budget = limit.saturating_add(LOOKUP_SLACK);
+        for (show, Progress { latest, .. }) in shows.into_iter().take(budget) {
             let (season, episode) = latest;
             if found.len() >= limit {
                 break;
@@ -900,8 +934,10 @@ impl<S: Source> Meta<S> {
     ) -> Vec<(Summary, Vec<Summary>)> {
         let mut seen = HashSet::new();
         let mut found = Vec::new();
+        let mut lookups = 0;
+        let budget = rows.saturating_add(LOOKUP_SLACK);
         for key in recent {
-            if found.len() >= rows {
+            if found.len() >= rows || lookups >= budget {
                 break;
             }
             let title = match *key {
@@ -912,6 +948,7 @@ impl<S: Source> Meta<S> {
             if !seen.insert(title) {
                 continue;
             }
+            lookups += 1;
             let Ok(details) = self.details(title, language, now).await else {
                 continue;
             };

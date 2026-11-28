@@ -12,6 +12,7 @@ use crate::items;
 use crate::web;
 
 const MAX_BODY: usize = 16 * 1024;
+const MAX_MARKED_ITEMS: usize = 2000;
 
 fn markable(id: &str) -> Option<ItemKey> {
     items::key(id).filter(|key| {
@@ -39,37 +40,48 @@ fn answer<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Response {
     Json(items::user_data(key, state, favourite, None)).into_response()
 }
 
-async fn episodes<B: Backend>(
+async fn descendants<B: Backend>(
     app: &App<B>,
     viewer: &Viewer,
     key: ItemKey,
     now: i64,
-) -> Vec<ItemKey> {
+) -> Option<Vec<ItemKey>> {
     let (show, only) = match key {
         ItemKey::Show(show) => (show, None),
         ItemKey::Season { show, season } => (show, Some(season)),
-        _ => return Vec::new(),
+        _ => return Some(Vec::new()),
     };
-    let numbers: Vec<u16> = match only {
-        Some(season) => vec![season],
-        None => match app
-            .meta
-            .details(ItemKey::Show(show), viewer.language, now)
-            .await
-        {
-            Ok(details) => details
-                .seasons
-                .iter()
-                .map(|season| season.number)
-                .filter(|number| *number > 0)
-                .collect(),
-            Err(_) => Vec::new(),
-        },
-    };
+    let details = app
+        .meta
+        .details(ItemKey::Show(show), viewer.language, now)
+        .await
+        .ok()?;
+    let numbers: Vec<u16> = details
+        .seasons
+        .iter()
+        .map(|season| season.number)
+        .filter(|number| only.map_or(*number > 0, |wanted| wanted == *number))
+        .collect();
+    if only.is_some() && numbers.is_empty() {
+        return None;
+    }
+    let seasons = crabby_meta::join::all(
+        numbers
+            .iter()
+            .map(|number| app.meta.season(show, *number, viewer.language, now))
+            .collect(),
+    )
+    .await;
     let today = crabby_meta::date(now);
     let mut found = Vec::new();
-    for number in numbers {
-        if let Ok(season) = app.meta.season(show, number, viewer.language, now).await {
+    for (number, season) in numbers.iter().zip(seasons) {
+        if only.is_none() {
+            found.push(ItemKey::Season {
+                show,
+                season: *number,
+            });
+        }
+        if let Ok(season) = season {
             found.extend(
                 season
                     .episodes
@@ -79,7 +91,8 @@ async fn episodes<B: Backend>(
             );
         }
     }
-    found
+    found.truncate(MAX_MARKED_ITEMS);
+    Some(found)
 }
 
 fn played_state(previous: Option<WatchState>, played: bool, now: i64) -> Option<WatchState> {
@@ -107,7 +120,9 @@ async fn set_played<B: Backend>(app: &App<B>, viewer: &Viewer, id: &str, played:
         return StatusCode::NOT_FOUND.into_response();
     };
     let now = web::now();
-    let mut targets = episodes(app, viewer, key, now).await;
+    let Some(mut targets) = descendants(app, viewer, key, now).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     targets.push(key);
     let store = app.store();
     for target in targets {

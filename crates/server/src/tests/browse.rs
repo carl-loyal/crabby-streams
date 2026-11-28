@@ -460,3 +460,40 @@ async fn browse_needs_a_signed_in_device() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
     }
 }
+
+#[tokio::test]
+async fn item_types_repeat_and_played_shows_mark_their_seasons() {
+    let client = Client::new().await;
+    let both = client
+        .names("/Items?IncludeItemTypes=Movie&IncludeItemTypes=Series&Recursive=true")
+        .await;
+    assert!(both.iter().any(|name| name == "Coastline"), "{both:?}");
+    assert!(both.iter().any(|name| name == "Arrival Test"), "{both:?}");
+    let movies = library(LibraryKind::Movies);
+    assert!(
+        client
+            .names(&format!("/Items?ParentId={movies}&IncludeItemTypes=BoxSet"))
+            .await
+            .is_empty()
+    );
+    let unknown = id(ItemKey::Show(COASTLINE + 1000));
+    let (status, _) = client
+        .call(
+            "POST",
+            &format!("/UserPlayedItems/{unknown}"),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let show = id(ItemKey::Show(COASTLINE));
+    let (status, _) = client
+        .call("POST", &format!("/UserPlayedItems/{show}"), Body::empty())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let season = id(ItemKey::Season {
+        show: COASTLINE,
+        season: 1,
+    });
+    let data = client.get(&format!("/UserItems/{season}/UserData")).await;
+    assert_eq!(data["Played"], json!(true));
+}

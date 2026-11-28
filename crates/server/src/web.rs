@@ -26,6 +26,17 @@ pub fn query(uri: &Uri) -> HashMap<String, String> {
     pairs(uri.query().unwrap_or_default())
 }
 
+pub fn repeated(uri: &Uri) -> HashMap<String, Vec<String>> {
+    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        found
+            .entry(key.to_ascii_lowercase())
+            .or_default()
+            .push(value.into_owned());
+    }
+    found
+}
+
 pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all("cookie")
