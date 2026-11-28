@@ -1495,3 +1495,158 @@ async fn a_cached_nzb_uses_the_torbox_download() {
     assert!(body_text(upload).contains("add_only_if_cached"));
     assert!(upload.timeout.is_some());
 }
+
+const GIGABYTE: u64 = 1024 * 1024 * 1024;
+const MOVIE_MINUTES: u32 = 120;
+const EPISODE_MINUTES: u32 = 45;
+
+fn sized(title: &str, hash: &str, size: u64, cached: bool) -> Found {
+    let mut item = found(
+        title,
+        Identity::Torrent(InfoHash::parse(hash).expect("a hash")),
+    );
+    item.size = size;
+    item.cached = cached;
+    item
+}
+
+fn english() -> Taste {
+    Taste {
+        language: crabby_config::Language::En,
+        quality: crabby_config::Quality::P1080,
+        anime_audio: crabby_config::AnimeAudio::Sub,
+    }
+}
+
+fn titles(ranked: &[Found]) -> Vec<&str> {
+    ranked.iter().map(|item| item.title.as_str()).collect()
+}
+
+#[test]
+fn releases_are_ranked_with_the_profile_of_the_user() {
+    let title = Title {
+        wanted: Wanted::Movie,
+        original_language: crabby_parse::Language::from_iso("en"),
+        runtime_minutes: MOVIE_MINUTES,
+        anime: false,
+    };
+    let profile = profile(&title, english()).expect("a profile");
+    assert_eq!(profile.slug(), "hd-bluray-web");
+    let ranked = order(
+        vec![
+            sized(
+                "Example.Movie.2011.720p.HDTV.x264-GRP",
+                HASH,
+                4 * GIGABYTE,
+                false,
+            ),
+            sized(
+                "Example.Movie.2011.1080p.BluRay.x264-GRP",
+                OTHER_HASH,
+                10 * GIGABYTE,
+                false,
+            ),
+            sized(
+                "Example.Movie.2011.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                "1111111111111111111111111111111111111111",
+                6 * GIGABYTE,
+                true,
+            ),
+            sized(
+                "not a release name",
+                "2222222222222222222222222222222222222222",
+                GIGABYTE,
+                true,
+            ),
+        ],
+        &title,
+        &profile,
+    );
+    assert_eq!(
+        titles(&ranked),
+        [
+            "Example.Movie.2011.1080p.WEB-DL.DDP5.1.H.264-GRP",
+            "Example.Movie.2011.1080p.BluRay.x264-GRP",
+        ]
+    );
+}
+
+#[test]
+fn episode_releases_must_cover_the_wanted_episode() {
+    let title = Title {
+        wanted: Wanted::Episode {
+            season: 1,
+            episode: 2,
+            absolute: None,
+        },
+        original_language: crabby_parse::Language::from_iso("EN"),
+        runtime_minutes: EPISODE_MINUTES,
+        anime: false,
+    };
+    let profile = profile(&title, english()).expect("a profile");
+    let pack = 20 * GIGABYTE;
+    let ranked = order(
+        vec![
+            sized(
+                "Example.Show.S01E02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                HASH,
+                2 * GIGABYTE,
+                false,
+            ),
+            sized(
+                "Example.Show.S01.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                OTHER_HASH,
+                pack,
+                false,
+            ),
+            sized(
+                "Example.Show.S01E03.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                "1111111111111111111111111111111111111111",
+                2 * GIGABYTE,
+                false,
+            ),
+            sized(
+                "Example.Show.S02E02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+                "2222222222222222222222222222222222222222",
+                2 * GIGABYTE,
+                false,
+            ),
+        ],
+        &title,
+        &profile,
+    );
+    let mut names = titles(&ranked);
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "Example.Show.S01.1080p.WEB-DL.DDP5.1.H.264-GRP",
+            "Example.Show.S01E02.1080p.WEB-DL.DDP5.1.H.264-GRP",
+        ]
+    );
+}
+
+#[test]
+fn iso_codes_give_parser_languages() {
+    use crabby_parse::Language;
+    assert_eq!(Language::from_iso("de"), Some(Language::German));
+    assert_eq!(Language::from_iso("ja"), Some(Language::Japanese));
+    assert_eq!(Language::from_iso("nb"), Some(Language::Norwegian));
+    assert_eq!(Language::from_iso("xx"), None);
+}
+
+#[test]
+fn anime_titles_use_an_anime_profile() {
+    let title = Title {
+        wanted: Wanted::Episode {
+            season: 1,
+            episode: 1,
+            absolute: Some(1),
+        },
+        original_language: crabby_parse::Language::from_iso("ja"),
+        runtime_minutes: 24,
+        anime: true,
+    };
+    let profile = profile(&title, english()).expect("a profile");
+    assert_eq!(profile.slug(), "anime-remux-1080p");
+}

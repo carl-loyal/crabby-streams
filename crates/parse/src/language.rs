@@ -168,6 +168,70 @@ const LANGUAGES: [Entry; 63] = [
     entry(L::Original, "Original", Some(-2), Some(-2)),
 ];
 
+const ISO_CODES: [(&str, Language); 61] = [
+    ("en", L::English),
+    ("fr", L::French),
+    ("es", L::Spanish),
+    ("de", L::German),
+    ("it", L::Italian),
+    ("da", L::Danish),
+    ("nl", L::Dutch),
+    ("ja", L::Japanese),
+    ("is", L::Icelandic),
+    ("zh", L::Chinese),
+    ("cn", L::Chinese),
+    ("ru", L::Russian),
+    ("pl", L::Polish),
+    ("vi", L::Vietnamese),
+    ("sv", L::Swedish),
+    ("no", L::Norwegian),
+    ("nb", L::Norwegian),
+    ("nn", L::Norwegian),
+    ("fi", L::Finnish),
+    ("tr", L::Turkish),
+    ("pt", L::Portuguese),
+    ("el", L::Greek),
+    ("ko", L::Korean),
+    ("hu", L::Hungarian),
+    ("he", L::Hebrew),
+    ("lt", L::Lithuanian),
+    ("cs", L::Czech),
+    ("hi", L::Hindi),
+    ("ro", L::Romanian),
+    ("th", L::Thai),
+    ("bg", L::Bulgarian),
+    ("ar", L::Arabic),
+    ("uk", L::Ukrainian),
+    ("fa", L::Persian),
+    ("bn", L::Bengali),
+    ("sk", L::Slovak),
+    ("lv", L::Latvian),
+    ("ca", L::Catalan),
+    ("hr", L::Croatian),
+    ("sr", L::Serbian),
+    ("bs", L::Bosnian),
+    ("et", L::Estonian),
+    ("ta", L::Tamil),
+    ("id", L::Indonesian),
+    ("te", L::Telugu),
+    ("mk", L::Macedonian),
+    ("sl", L::Slovenian),
+    ("ml", L::Malayalam),
+    ("kn", L::Kannada),
+    ("sq", L::Albanian),
+    ("af", L::Afrikaans),
+    ("mr", L::Marathi),
+    ("tl", L::Tagalog),
+    ("ur", L::Urdu),
+    ("rm", L::Romansh),
+    ("mn", L::Mongolian),
+    ("ka", L::Georgian),
+    ("ga", L::Irish),
+    ("az", L::Azerbaijani),
+    ("uz", L::Uzbek),
+    ("ms", L::Malay),
+];
+
 impl Language {
     fn entry(self) -> &'static Entry {
         let index = LANGUAGES
@@ -194,6 +258,13 @@ impl Language {
             .iter()
             .find(|entry| entry.language.id(flavor) == Some(id))
             .map(|entry| entry.language)
+    }
+
+    pub fn from_iso(code: &str) -> Option<Self> {
+        ISO_CODES
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(code))
+            .map(|(_, language)| *language)
     }
 
     pub fn from_name(name: &str) -> Option<Self> {

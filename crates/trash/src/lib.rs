@@ -10,7 +10,7 @@ use crabby_parse::Flavor;
 pub use format::{CustomFormat, Release, ReleaseType};
 pub use profile::{AnimeAudio, Profile, SizeLimits, profile, profiles};
 pub use rank::{
-    Candidate, Decision, Protocol, Rejection, aggregate_languages, compare, evaluate, rank,
+    Candidate, Decision, Protocol, Rejection, aggregate_languages, compare, evaluate, rank, ranked,
 };
 
 static DATA: LazyLock<data::Data> = LazyLock::new(|| {

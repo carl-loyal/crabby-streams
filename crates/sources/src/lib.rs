@@ -9,6 +9,7 @@ mod nzb;
 mod pick;
 mod resolve;
 mod search;
+mod select;
 mod stremio;
 mod torbox;
 mod torznab;
@@ -22,6 +23,7 @@ pub use model::{Found, Identity, InfoHash, NzbLink, Query, Wanted};
 pub use nzb::parse_nzb;
 pub use resolve::{Resolved, Resolver};
 pub use search::{Report, Source, configured, dedupe, search};
+pub use select::{Selection, Taste, Title, order, preferred_protocol, profile, select};
 pub use torbox::{Download, RemoteFile, TorBox};
 pub use torznab::{Endpoint, Feed};
 

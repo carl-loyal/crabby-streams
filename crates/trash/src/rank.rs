@@ -269,17 +269,18 @@ pub fn compare(
         .then_with(|| size_score(profile, left).cmp(&size_score(profile, right)))
 }
 
-pub fn rank<'a>(
+pub fn ranked<'a>(
     profile: &Profile,
     preferred: Protocol,
     candidates: impl IntoIterator<Item = Candidate<'a>>,
-) -> Vec<Decision<'a>> {
-    let mut decisions: Vec<Decision<'a>> = candidates
+) -> Vec<(usize, Decision<'a>)> {
+    let mut decisions: Vec<(usize, Decision<'a>)> = candidates
         .into_iter()
         .map(|candidate| evaluate(profile, candidate))
-        .filter(Decision::accepted)
+        .enumerate()
+        .filter(|(_, decision)| decision.accepted())
         .collect();
-    decisions.sort_by(|left, right| {
+    decisions.sort_by(|(_, left), (_, right)| {
         right
             .candidate
             .available
@@ -287,4 +288,15 @@ pub fn rank<'a>(
             .then_with(|| compare(profile, preferred, right, left))
     });
     decisions
+}
+
+pub fn rank<'a>(
+    profile: &Profile,
+    preferred: Protocol,
+    candidates: impl IntoIterator<Item = Candidate<'a>>,
+) -> Vec<Decision<'a>> {
+    ranked(profile, preferred, candidates)
+        .into_iter()
+        .map(|(_, decision)| decision)
+        .collect()
 }
