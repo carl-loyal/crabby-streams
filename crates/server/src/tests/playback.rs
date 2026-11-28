@@ -126,6 +126,7 @@ pub struct Clips {
     expiring: AtomicBool,
     expired: AtomicBool,
     probe_expiring: AtomicBool,
+    always_expiring: AtomicBool,
     vanishing: AtomicBool,
     slow: AtomicBool,
     kept: Arc<Mutex<Vec<String>>>,
@@ -205,7 +206,9 @@ impl Releases for Clips {
         }
         let available = if found.title == FLAKY {
             CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
-        } else if found.title == BUSY {
+        } else if found.title == BUSY
+            || (found.title == EXPIRING && self.always_expiring.load(Ordering::SeqCst))
+        {
             0
         } else if found.title == EXPIRING && !self.expired.swap(true, Ordering::SeqCst) {
             if self.probe_expiring.load(Ordering::SeqCst) {
@@ -1726,4 +1729,16 @@ async fn an_own_session_with_an_expired_link_gets_no_other_file() {
     releases.vanishing.store(true, Ordering::SeqCst);
     let again = client.fetch("GET", &path, None).await;
     assert_eq!(again.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_expires_at_each_probe_is_renewed_only_once() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.expiring.store(true, Ordering::SeqCst);
+    releases.always_expiring.store(true, Ordering::SeqCst);
+    let _ = client
+        .info(ItemKey::Movie(ARRIVAL), &direct_profile())
+        .await;
+    assert_eq!(releases.forgotten(), vec![EXPIRING.to_owned()]);
 }
