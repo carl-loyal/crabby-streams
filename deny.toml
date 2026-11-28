@@ -35,9 +35,7 @@ deny = [
   { crate = "curl-sys" },
   { crate = "ehttp" },
   { crate = "h3" },
-  { crate = "h2", wrappers = [
-    "hyper",
-  ] },
+  { crate = "h2" },
   { crate = "http2", wrappers = [
     "wreq",
     "wreq-proto",
