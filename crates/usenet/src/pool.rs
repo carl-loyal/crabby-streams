@@ -45,6 +45,15 @@ enum Answer {
     Stat(Vec<bool>),
 }
 
+impl Answer {
+    fn complete(&self, command: Command<'_>) -> bool {
+        match (self, command) {
+            (Self::Stat(present), Command::Stat(ids)) => present.len() == ids.len(),
+            _ => true,
+        }
+    }
+}
+
 pub struct Pool<C: Connect> {
     connector: C,
     login: Option<NntpLogin>,
@@ -117,7 +126,9 @@ impl<C: Connect> Pool<C> {
             .unwrap_or(Err(Error::Timeout));
             match answer {
                 Ok(answer) => {
-                    self.give_back(connection);
+                    if answer.complete(command) {
+                        self.give_back(connection);
+                    }
                     return Ok(answer);
                 }
                 Err(error) if error.keeps_connection() => {
@@ -177,6 +188,9 @@ pub async fn stat_all<C: Connect>(pool: &Arc<Pool<C>>, ids: Vec<String>) -> Resu
     while let Some(result) = tasks.join_next().await {
         let present = result.map_err(|_| Error::Protocol)??;
         missing += present.iter().filter(|&&present| !present).count();
+        if missing > 0 {
+            break;
+        }
     }
     Ok(missing)
 }

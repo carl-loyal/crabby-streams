@@ -280,7 +280,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         for _ in ids {
             match self.status().await? {
                 ARTICLE_EXISTS => present.push(true),
-                NO_SUCH_ARTICLE => present.push(false),
+                NO_SUCH_ARTICLE => {
+                    present.push(false);
+                    break;
+                }
                 code => {
                     present.push(false);
                     failure.get_or_insert(refusal(code));

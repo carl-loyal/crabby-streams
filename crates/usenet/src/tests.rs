@@ -257,7 +257,7 @@ async fn a_connection_logs_in_and_reads_articles() {
         "gone@test",
         file.segments[2].id.as_str(),
     ];
-    assert_eq!(connection.stat(&ids).await, Ok(vec![true, false, true]));
+    assert_eq!(connection.stat(&ids).await, Ok(vec![true, false]));
     let refused = Connection::open(
         local.connect().await.expect("a stream"),
         login("other").as_ref(),
@@ -317,7 +317,14 @@ async fn the_pool_bounds_and_reuses_connections() {
         .map(|segment| segment.id.clone())
         .collect();
     server.remove(&ids[4]);
-    assert_eq!(stat_all(&pool, ids).await, Ok(1));
+    assert_eq!(stat_all(&pool, ids.clone()).await, Ok(1));
+    for id in &ids[5..8] {
+        assert_eq!(
+            pool.body(id).await.map(|article| article.data.len()),
+            Ok(PART)
+        );
+    }
+    assert!(server.most.load(Ordering::SeqCst) <= 3);
 }
 
 #[tokio::test]
