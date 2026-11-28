@@ -630,7 +630,27 @@ const NEW_ALPS_EXTENSION: u16 = 0x44cd;
 const ECH_EXTENSION: u16 = 0xfe0d;
 const GREASE_MASK: u16 = 0x0f0f;
 const GREASE_PATTERN: u16 = 0x0a0a;
-const OPENSSL_TLS13_CIPHERS: [u16; 3] = [0x1302, 0x1303, 0x1301];
+const DOTNET_CIPHER_IDS: [u16; 11] = [
+    0x1302, 0x1303, 0x1301, 0xc02c, 0xc02b, 0xc030, 0xc02f, 0xc024, 0xc023, 0xc028, 0xc027,
+];
+const RENEGOTIATION_INFO: u16 = 0xff01;
+const EC_POINT_FORMATS: u16 = 0x000b;
+const SUPPORTED_GROUPS: u16 = 0x000a;
+const SESSION_TICKET: u16 = 0x0023;
+const STATUS_REQUEST: u16 = 0x0005;
+const EXTENDED_MASTER_SECRET: u16 = 0x0017;
+const SIGNATURE_ALGORITHMS: u16 = 0x000d;
+const SUPPORTED_VERSIONS: u16 = 0x002b;
+const PSK_KEY_EXCHANGE_MODES: u16 = 0x002d;
+const KEY_SHARE: u16 = 0x0033;
+const DOTNET_GROUP_IDS: [u16; 5] = [0x11ec, 0x001d, 0x0017, 0x0018, 0x0019];
+const DOTNET_KEY_SHARE_IDS: [u16; 2] = [0x11ec, 0x001d];
+const DOTNET_SIGNATURE_IDS: [u16; 10] = [
+    0x0403, 0x0503, 0x0603, 0x0807, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601,
+];
+const LIST_LENGTH_BYTES: usize = 2;
+const KEY_SHARE_ENTRY_HEADER_BYTES: usize = 4;
+const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 const H2_AND_HTTP1: &[u8] = b"\x00\x0c\x02h2\x08http/1.1";
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const FRAME_HEADER_BYTES: usize = 9;
@@ -697,7 +717,66 @@ async fn client_hello(persona: Persona) -> Hello {
         .expect("valid")
         .send();
     let _ = tokio::time::timeout(NO_CONNECTION_WAIT, request).await;
-    parse_hello(&capture.await.expect("capture the hello"))
+    parse_hello(&captured(capture).await)
+}
+
+async fn captured<T>(capture: tokio::task::JoinHandle<T>) -> T {
+    tokio::time::timeout(CAPTURE_WAIT, capture)
+        .await
+        .expect("the client connects in time")
+        .expect("capture the bytes")
+}
+
+fn frame_length(header: &[u8]) -> usize {
+    let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+    usize::try_from(length).expect("a frame length fits")
+}
+
+fn extension(hello: &Hello, wanted: u16) -> &[u8] {
+    hello
+        .extensions
+        .iter()
+        .find(|(kind, _)| *kind == wanted)
+        .map_or(&[][..], |(_, data)| data.as_slice())
+}
+
+fn listed(data: &[u8]) -> Vec<u16> {
+    data.get(LIST_LENGTH_BYTES..)
+        .unwrap_or_default()
+        .chunks(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect()
+}
+
+fn key_share_groups(data: &[u8]) -> Vec<u16> {
+    let mut groups = Vec::new();
+    let mut at = LIST_LENGTH_BYTES;
+    while at + KEY_SHARE_ENTRY_HEADER_BYTES <= data.len() {
+        groups.push(number(data, at));
+        at += KEY_SHARE_ENTRY_HEADER_BYTES + usize::from(number(data, at + 2));
+    }
+    groups
+}
+
+fn openssl_extension_order(multiplexed: bool) -> Vec<u16> {
+    let mut order = vec![
+        RENEGOTIATION_INFO,
+        EC_POINT_FORMATS,
+        SUPPORTED_GROUPS,
+        SESSION_TICKET,
+        STATUS_REQUEST,
+    ];
+    if multiplexed {
+        order.push(ALPN_EXTENSION);
+    }
+    order.extend([
+        EXTENDED_MASTER_SECRET,
+        SIGNATURE_ALGORITHMS,
+        SUPPORTED_VERSIONS,
+        PSK_KEY_EXCHANGE_MODES,
+        KEY_SHARE,
+    ]);
+    order
 }
 
 fn kinds(hello: &Hello) -> Vec<u16> {
@@ -726,7 +805,24 @@ async fn the_service_personas_send_a_plain_client_hello_without_browser_extensio
         ] {
             assert!(!kinds.contains(&browser_only), "{persona:?} {kinds:?}");
         }
-        assert_eq!(hello.ciphers[..3], OPENSSL_TLS13_CIPHERS, "{persona:?}");
+        assert_eq!(hello.ciphers, DOTNET_CIPHER_IDS, "{persona:?}");
+        assert_eq!(
+            kinds,
+            openssl_extension_order(persona == Persona::IndexerManager),
+            "{persona:?}"
+        );
+        assert_eq!(
+            listed(extension(&hello, SUPPORTED_GROUPS)),
+            DOTNET_GROUP_IDS
+        );
+        assert_eq!(
+            key_share_groups(extension(&hello, KEY_SHARE)),
+            DOTNET_KEY_SHARE_IDS
+        );
+        assert_eq!(
+            listed(extension(&hello, SIGNATURE_ALGORITHMS)),
+            DOTNET_SIGNATURE_IDS
+        );
         let alpn = hello
             .extensions
             .iter()
@@ -771,7 +867,7 @@ async fn raw_head(persona: Persona) -> String {
         .await
         .expect("get the response");
     assert_eq!(response.status(), 200);
-    capture.await.expect("capture the head")
+    captured(capture).await
 }
 
 #[tokio::test]
@@ -812,10 +908,10 @@ async fn the_indexer_persona_opens_http2_with_the_settings_of_dotnet() {
         let (mut stream, _) = listener.accept().await.expect("accept the connection");
         let preface = read_exactly(&mut stream, H2_PREFACE.len()).await;
         let settings_header = read_exactly(&mut stream, FRAME_HEADER_BYTES).await;
-        let length = usize::from(number(&settings_header, 1));
+        let length = frame_length(&settings_header);
         let settings = read_exactly(&mut stream, length).await;
         let update_header = read_exactly(&mut stream, FRAME_HEADER_BYTES).await;
-        let update = read_exactly(&mut stream, usize::from(number(&update_header, 1))).await;
+        let update = read_exactly(&mut stream, frame_length(&update_header)).await;
         (preface, settings_header, settings, update_header, update)
     });
     let client =
@@ -825,8 +921,7 @@ async fn the_indexer_persona_opens_http2_with_the_settings_of_dotnet() {
         .expect("valid")
         .send();
     let _ = tokio::time::timeout(NO_CONNECTION_WAIT, request).await;
-    let (preface, settings_header, settings, update_header, update) =
-        capture.await.expect("capture the preface");
+    let (preface, settings_header, settings, update_header, update) = captured(capture).await;
     assert_eq!(preface, H2_PREFACE);
     assert_eq!(settings_header[3], SETTINGS_FRAME);
     let entries: Vec<(u16, u32)> = settings

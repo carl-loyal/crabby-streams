@@ -18,7 +18,7 @@ use wreq::header::{
 use wreq::http2::{Http2Options, PseudoId, PseudoOrder, SettingId, SettingsOrder};
 use wreq::redirect::{Action, Attempt, Policy};
 use wreq::tls::trust::CertStore;
-use wreq::tls::{AlpnProtocol, KeyShare, TlsOptions, TlsVersion};
+use wreq::tls::{AlpnProtocol, ExtensionType, KeyShare, TlsOptions, TlsVersion};
 use wreq::{Method, StatusCode};
 
 include!(concat!(env!("OUT_DIR"), "/profile.rs"));
@@ -43,8 +43,23 @@ const DOTNET_KEY_SHARES: &[KeyShare] = &[KeyShare::X25519_MLKEM768, KeyShare::X2
 const DOTNET_SIGNATURES: &str = concat!(
     "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:ed25519:",
     "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:",
-    "rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512:ecdsa_sha1:rsa_pkcs1_sha1",
+    "rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512",
 );
+const OPENSSL_EXTENSION_ORDER: &[ExtensionType] = &[
+    ExtensionType::RENEGOTIATE,
+    ExtensionType::SERVER_NAME,
+    ExtensionType::EC_POINT_FORMATS,
+    ExtensionType::SUPPORTED_GROUPS,
+    ExtensionType::SESSION_TICKET,
+    ExtensionType::STATUS_REQUEST,
+    ExtensionType::APPLICATION_LAYER_PROTOCOL_NEGOTIATION,
+    ExtensionType::EXTENDED_MASTER_SECRET,
+    ExtensionType::SIGNATURE_ALGORITHMS,
+    ExtensionType::SUPPORTED_VERSIONS,
+    ExtensionType::PSK_KEY_EXCHANGE_MODES,
+    ExtensionType::KEY_SHARE,
+    ExtensionType::PRE_SHARED_KEY,
+];
 const DOTNET_STREAM_WINDOW: u32 = 65_535;
 const DOTNET_CONNECTION_WINDOW: u32 = 64 * 1024 * 1024;
 const DOTNET_HEADER_ORDER: [&str; 9] = [
@@ -164,7 +179,9 @@ fn dotnet_tls(multiplexed: bool) -> TlsOptions {
         .grease_enabled(false)
         .permute_extensions(false)
         .enable_ech_grease(false)
-        .renegotiation(false)
+        .renegotiation(true)
+        .enable_ocsp_stapling(true)
+        .extension_permutation(OPENSSL_EXTENSION_ORDER)
         .alpn_protocols([AlpnProtocol::HTTP2, AlpnProtocol::HTTP1])
         .build();
     if !multiplexed {
