@@ -12,10 +12,11 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::{get, post};
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
-use crabby_config::{anime, credentials, library, oidc};
+use crabby_config::{anime, credentials, library, oidc, usenet};
 use crabby_meta::{Live, Meta, Source};
 use crabby_sources::Resolver;
 use crabby_store::Store;
+use crabby_usenet::{NewsServer, Pool};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
@@ -283,7 +284,15 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         credentials.torbox_api_key,
         credentials.indexer_keys,
     )?);
-    let resolver = Arc::new(Resolver::new(sources, Arc::clone(&store)));
+    let resolver = Resolver::new(sources, Arc::clone(&store));
+    let resolver = Arc::new(match credentials.nntp {
+        Some(login) if usenet::DIRECT_STREAMING => resolver.with_direct(Arc::new(Pool::new(
+            NewsServer,
+            Some(login),
+            usenet::CONNECTIONS,
+        ))),
+        _ => resolver,
+    });
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (stop, stop_receiver) = watch::channel(false);

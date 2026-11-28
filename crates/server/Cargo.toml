@@ -13,6 +13,7 @@ crabby-config.workspace = true
 crabby-meta.workspace = true
 crabby-sources.workspace = true
 crabby-store.workspace = true
+crabby-usenet.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true

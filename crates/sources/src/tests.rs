@@ -7,7 +7,9 @@ use crabby_config::credentials::Secret;
 use crabby_config::torbox;
 use crabby_egress::Bytes;
 use crabby_store::{DownloadKind, Store};
+use crabby_usenet::{Connect, Pool};
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 
 use crate::date::rfc2822;
 use crate::links::Links;
@@ -677,6 +679,8 @@ async fn a_torrent_is_added_waited_for_and_linked() {
     let link = resolver
         .resolve(&release, episode(), NOW)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     assert_eq!(link.url, "https://cdn.example.org/11");
     assert_eq!(link.size, 200);
@@ -693,6 +697,8 @@ async fn a_torrent_is_added_waited_for_and_linked() {
     let again = resolver
         .resolve(&release, episode(), NOW + 60)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     assert_eq!(again, link);
     assert_eq!(mock.count("requestdl"), 1);
@@ -753,6 +759,8 @@ async fn an_owned_torrent_is_reused_and_kept() {
     let link = resolver
         .resolve(&releases[0], Wanted::Movie, NOW)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     assert_eq!(link.url, "https://cdn.example.org/owned");
     assert_eq!(mock.count("createtorrent"), 0);
@@ -797,6 +805,8 @@ async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
     let link = resolver
         .resolve(&release, Wanted::Movie, NOW)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     assert_eq!(link.url, "https://cdn.example.org/usenet");
     let calls = mock.calls();
@@ -823,6 +833,8 @@ async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
     other
         .resolve(&release, Wanted::Movie, NOW + 1)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     assert_eq!(mock.count("createusenetdownload"), 1);
 }
@@ -838,7 +850,10 @@ async fn a_download_that_never_finishes_times_out() {
         ..found("Show", Identity::Torrent(hash()))
     };
     assert_eq!(
-        resolver.resolve(&release, episode(), NOW).await,
+        resolver
+            .resolve(&release, episode(), NOW)
+            .await
+            .map(Resolved::into_link),
         Err(Error::Timeout)
     );
 }
@@ -1047,10 +1062,14 @@ async fn different_nzbs_with_similar_titles_have_their_own_downloads() {
     let one = resolver
         .resolve(&first, Wanted::Movie, NOW)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     let two = resolver
         .resolve(&second, Wanted::Movie, NOW)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     assert_ne!(one.url, two.url);
     assert_eq!(created.load(Ordering::SeqCst), 2);
@@ -1090,7 +1109,10 @@ async fn a_queued_torrent_is_adopted_when_it_starts() {
     let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
     let release = found("Show.S01", Identity::Torrent(hash()));
     assert_eq!(
-        resolver.resolve(&release, episode(), NOW).await,
+        resolver
+            .resolve(&release, episode(), NOW)
+            .await
+            .map(Resolved::into_link),
         Err(Error::Queued(5))
     );
     assert!(
@@ -1103,6 +1125,8 @@ async fn a_queued_torrent_is_adopted_when_it_starts() {
     let link = resolver
         .resolve(&release, episode(), NOW + 10)
         .await
+        .expect("a link")
+        .into_link()
         .expect("a link");
     assert_eq!(link.download, 88);
     assert!(
@@ -1146,4 +1170,305 @@ async fn the_download_list_is_read_in_pages() {
         .expect("downloads");
     assert_eq!(downloads.len(), 1001);
     assert_eq!(mock.count("torrents/mylist"), 2);
+}
+
+const NEWS_PIPE: usize = 1 << 16;
+const YENC_LINE: usize = 128;
+const YENC_OFFSET: u8 = 42;
+const YENC_ESCAPE_OFFSET: u8 = 64;
+const YENC_CRITICAL: [u8; 7] = [0x00, 0x0A, 0x0D, b'=', b'.', b'\t', b' '];
+const CRC_POLYNOMIAL: u32 = 0xEDB8_8320;
+const MOVIE_PART: usize = 600;
+const MOVIE_SIZE: usize = 1000;
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ CRC_POLYNOMIAL
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn yenc_part(
+    name: &str,
+    data: &[u8],
+    number: usize,
+    parts: usize,
+    total: usize,
+    begin: usize,
+) -> Vec<u8> {
+    let mut body = format!(
+        "=ybegin part={number} total={parts} line={YENC_LINE} size={total} name={name}\r\n=ypart begin={} end={}\r\n",
+        begin + 1,
+        begin + data.len()
+    )
+    .into_bytes();
+    let mut column = 0;
+    for byte in data {
+        let encoded = byte.wrapping_add(YENC_OFFSET);
+        if YENC_CRITICAL.contains(&encoded) {
+            body.push(b'=');
+            body.push(encoded.wrapping_add(YENC_ESCAPE_OFFSET));
+            column += 2;
+        } else {
+            body.push(encoded);
+            column += 1;
+        }
+        if column >= YENC_LINE {
+            body.extend_from_slice(b"\r\n");
+            column = 0;
+        }
+    }
+    if column > 0 {
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(
+        format!(
+            "=yend size={} part={number} pcrc32={:08x}\r\n",
+            data.len(),
+            crc32(data)
+        )
+        .as_bytes(),
+    );
+    body
+}
+
+#[derive(Default)]
+struct NewsMock {
+    articles: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+}
+
+impl NewsMock {
+    async fn serve(self: Arc<Self>, stream: DuplexStream) {
+        let (read, mut write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read).lines();
+        let _ = write.write_all(b"200 ready\r\n").await;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut reply = Vec::new();
+            let id = |command: &str| {
+                line.strip_prefix(command)
+                    .and_then(|rest| rest.strip_prefix('<'))
+                    .and_then(|rest| rest.strip_suffix('>'))
+                    .map(str::to_owned)
+            };
+            if let Some(id) = id("BODY ") {
+                match self.articles.lock().expect("articles").get(&id) {
+                    Some(body) => {
+                        reply.extend_from_slice(format!("222 0 <{id}>\r\n").as_bytes());
+                        reply.extend_from_slice(body);
+                        reply.extend_from_slice(b".\r\n");
+                    }
+                    None => reply.extend_from_slice(b"430 no\r\n"),
+                }
+            } else if let Some(id) = id("STAT ") {
+                if self.articles.lock().expect("articles").contains_key(&id) {
+                    reply.extend_from_slice(format!("223 0 <{id}>\r\n").as_bytes());
+                } else {
+                    reply.extend_from_slice(b"430 no\r\n");
+                }
+            } else if line == "QUIT" {
+                let _ = write.write_all(b"205 bye\r\n").await;
+                return;
+            } else {
+                reply.extend_from_slice(b"500 what\r\n");
+            }
+            if write.write_all(&reply).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+struct LocalNews(Arc<NewsMock>);
+
+impl Connect for LocalNews {
+    type Stream = DuplexStream;
+
+    async fn connect(&self) -> std::io::Result<DuplexStream> {
+        let (client, server) = duplex(NEWS_PIPE);
+        tokio::spawn(Arc::clone(&self.0).serve(server));
+        Ok(client)
+    }
+}
+
+const MOVIE_NAME: &str = "Movie.2020.1080p.WEB-DL.mkv";
+
+fn movie_bytes() -> Vec<u8> {
+    (0..MOVIE_SIZE)
+        .map(|index| u8::try_from(index * 7 % 256).expect("a byte"))
+        .collect()
+}
+
+fn movie_nzb() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="iso-8859-1" ?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <file poster="p" date="1" subject="{MOVIE_NAME} yEnc (1/2)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments>
+   <segment bytes="900" number="2">part2@test</segment>
+   <segment bytes="900" number="1">part1@test</segment>
+  </segments>
+ </file>
+ <file poster="p" date="1" subject="Movie.2020.1080p.WEB-DL.nfo yEnc (1/1)">
+  <segments><segment bytes="10" number="1">nfo@test</segment></segments>
+ </file>
+</nzb>"#
+    )
+}
+
+fn news_with(parts: &[usize]) -> Arc<NewsMock> {
+    let data = movie_bytes();
+    let mock = NewsMock::default();
+    let count = MOVIE_SIZE.div_ceil(MOVIE_PART);
+    for &number in parts {
+        let begin = (number - 1) * MOVIE_PART;
+        let end = (begin + MOVIE_PART).min(MOVIE_SIZE);
+        mock.articles.lock().expect("articles").insert(
+            format!("part{number}@test"),
+            yenc_part(
+                MOVIE_NAME,
+                &data[begin..end],
+                number,
+                count,
+                MOVIE_SIZE,
+                begin,
+            ),
+        );
+    }
+    Arc::new(mock)
+}
+
+fn usenet_mock(cached: Option<String>) -> Arc<Mock> {
+    Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, movie_nzb())
+        } else if url.ends_with("usenet/checkcached") {
+            match &cached {
+                Some(hash) => data(json!([{"hash": hash, "name": "x", "size": 1}])),
+                None => data(json!([])),
+            }
+        } else if url.ends_with("usenet/createusenetdownload") {
+            data(json!({"usenetdownload_id": 9, "hash": "h", "auth_id": "x"}))
+        } else if url.ends_with("usenet/mylist") {
+            data(
+                json!({"id": 9, "hash": "h", "download_present": true, "files": [{"id": 1, "name": MOVIE_NAME, "size": 5}]}),
+            )
+        } else if url.ends_with("usenet/requestdl") {
+            data(json!("https://cdn.example.org/usenet"))
+        } else {
+            reply(404, "")
+        }
+    })
+}
+
+fn movie_release() -> Found {
+    Found {
+        nzb: Some(NzbLink {
+            route: Route::Indexer(0),
+            url: NZB_LINK.to_owned(),
+        }),
+        ..found("Movie.2020.1080p.WEB-DL", Identity::nzb(NZB_LINK))
+    }
+}
+
+#[test]
+fn nzb_files_give_ordered_segments() {
+    let files = parse_nzb(&movie_nzb()).expect("files");
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].name(), MOVIE_NAME);
+    let numbers: Vec<u32> = files[0]
+        .segments
+        .iter()
+        .map(|segment| segment.number)
+        .collect();
+    assert_eq!(numbers, vec![1, 2]);
+    assert_eq!(files[0].segments[0].id, "part1@test");
+    assert_eq!(files[0].segments[0].bytes, 900);
+    assert_eq!(
+        parse_nzb("<nzb><file subject=\"x\"><segments></segments></file></nzb>"),
+        Err(Error::Malformed("the NZB has no files"))
+    );
+    assert_eq!(
+        parse_nzb("not xml"),
+        Err(Error::Malformed("the NZB has no files"))
+    );
+}
+
+#[tokio::test]
+async fn an_uncached_nzb_streams_from_the_news_server() {
+    let directory = TestDirectory::new();
+    let mock = usenet_mock(None);
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
+    let resolved = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .await
+        .expect("a source");
+    let Resolved::Direct(direct) = resolved else {
+        panic!("expected a direct source, got {resolved:?}");
+    };
+    assert_eq!(direct.name(), MOVIE_NAME);
+    assert_eq!(direct.size(), 1000);
+    let data = movie_bytes();
+    let mut read = Vec::new();
+    while read.len() < MOVIE_SIZE {
+        let offset = u64::try_from(read.len()).expect("an offset");
+        let chunk = direct.read(offset, MOVIE_SIZE).await.expect("bytes");
+        assert!(!chunk.is_empty());
+        read.extend_from_slice(&chunk);
+    }
+    assert_eq!(read, data);
+    let middle = direct.read(650, 100).await.expect("bytes");
+    assert_eq!(&middle[..], &data[650..650 + middle.len()]);
+    assert_eq!(mock.count("createusenetdownload"), 0);
+    assert_eq!(mock.count("usenet/checkcached"), 1);
+}
+
+#[tokio::test]
+async fn missing_articles_refuse_the_direct_route() {
+    let directory = TestDirectory::new();
+    let mock = usenet_mock(None);
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
+    let result = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(result, Err(Error::Incomplete(1)));
+    assert_eq!(mock.count("createusenetdownload"), 0);
+}
+
+#[tokio::test]
+async fn a_cached_nzb_uses_the_torbox_download() {
+    let directory = TestDirectory::new();
+    let digest = btls::hash::hash(btls::hash::MessageDigest::md5(), movie_nzb().as_bytes())
+        .expect("a digest");
+    let mock = usenet_mock(Some(crate::model::hex(&digest).to_ascii_uppercase()));
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store())
+        .with_poll(Duration::from_millis(5))
+        .with_direct(pool);
+    let link = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.url, "https://cdn.example.org/usenet");
+    let calls = mock.calls();
+    let upload = calls
+        .iter()
+        .find(|call| call.url.ends_with("createusenetdownload"))
+        .expect("an upload");
+    assert!(body_text(upload).contains("add_only_if_cached"));
+    assert!(upload.timeout.is_some());
 }

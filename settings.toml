@@ -51,7 +51,7 @@ search-url = "https://search-api.torbox.app"
 credential-hosts = [
   "api.torbox.app",
   "search-api.torbox.app",
-  "news.torbox.app",
+  "nntp.torbox.app",
 ]
 requests-per-minute = 300
 uncached-creates-per-hour = 60
@@ -60,15 +60,15 @@ idle-removal-minutes = 120
 cache-check-batch = 100
 
 [usenet]
-nntp-host = "news.torbox.app"
+nntp-host = "nntp.torbox.app"
 nntp-port = 563
-connections = 20
+connections = 10
 direct-streaming = false
 
 [sources]
 deadline-ms = 8000
 source-timeout-ms = 6000
-include-torbox-search = true
+include-torbox-search = false
 
 [[sources.stremio]]
 name = "torrentio"

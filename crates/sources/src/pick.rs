@@ -23,7 +23,7 @@ fn base_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-fn is_video(file: &RemoteFile) -> bool {
+pub fn is_video(file: &RemoteFile) -> bool {
     base_name(&file.name)
         .rsplit_once('.')
         .is_some_and(|(_, extension)| {
@@ -83,9 +83,18 @@ pub fn pick<'a>(
     wanted: Wanted,
     hint: Option<&str>,
 ) -> Option<&'a RemoteFile> {
+    pick_with(files, wanted, hint, is_video)
+}
+
+pub fn pick_with<'a>(
+    files: &'a [RemoteFile],
+    wanted: Wanted,
+    hint: Option<&str>,
+    video: impl Fn(&RemoteFile) -> bool,
+) -> Option<&'a RemoteFile> {
     let videos: Vec<&RemoteFile> = files
         .iter()
-        .filter(|file| is_video(file) && !is_extra(file))
+        .filter(|file| video(file) && !is_extra(file))
         .collect();
     if let Some(hint) = hint.map(base_name)
         && let Some(file) = videos

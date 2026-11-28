@@ -14,6 +14,8 @@ pub enum Error {
     NoFile,
     NoLink,
     Store(String),
+    Usenet(crabby_usenet::Error),
+    Incomplete(usize),
 }
 
 impl fmt::Display for Error {
@@ -31,6 +33,10 @@ impl fmt::Display for Error {
             Self::NoFile => formatter.write_str("the release has no matching video file"),
             Self::NoLink => formatter.write_str("the release has no NZB link"),
             Self::Store(reason) => write!(formatter, "the store failed: {reason}"),
+            Self::Usenet(error) => write!(formatter, "the news server read failed: {error}"),
+            Self::Incomplete(count) => {
+                write!(formatter, "the news server does not have {count} articles")
+            }
         }
     }
 }

@@ -270,6 +270,7 @@ dependencies = [
 name = "crabby-egress"
 version = "0.1.0"
 dependencies = [
+ "btls",
  "bytes",
  "crabby-config",
  "futures-core",
@@ -277,7 +278,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-btls",
  "url",
+ "webpki-root-certs",
  "wreq",
  "wreq-util",
 ]
@@ -317,6 +320,7 @@ dependencies = [
  "crabby-parse",
  "crabby-store",
  "crabby-trash",
+ "crabby-usenet",
  "serde_json",
  "tokio",
 ]
@@ -342,6 +346,7 @@ dependencies = [
  "crabby-meta",
  "crabby-sources",
  "crabby-store",
+ "crabby-usenet",
  "serde_json",
  "tokio",
  "tower",
@@ -356,6 +361,16 @@ dependencies = [
  "crabby-regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "crabby-usenet"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crabby-config",
+ "crabby-egress",
+ "tokio",
 ]
 
 [[package]]

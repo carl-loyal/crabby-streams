@@ -1,0 +1,726 @@
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crabby_config::credentials::NntpLogin;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+
+use crate::crc::Crc32;
+use crate::window::{Memory, Stop};
+use crate::yenc::{Decoder, encode};
+use crate::*;
+
+const PART: usize = 1000;
+const PIPE: usize = 64 * 1024;
+const USER: &str = "user";
+const PASSWORD: &str = "password";
+
+#[derive(Default)]
+struct Server {
+    articles: Mutex<HashMap<String, Vec<u8>>>,
+    open: AtomicUsize,
+    most: AtomicUsize,
+    connections: AtomicUsize,
+    commands_per_connection: Option<usize>,
+    greeting: Option<&'static str>,
+    limit: Option<usize>,
+}
+
+impl Server {
+    fn with(articles: HashMap<String, Vec<u8>>) -> Arc<Self> {
+        Arc::new(Self {
+            articles: Mutex::new(articles),
+            ..Self::default()
+        })
+    }
+
+    fn remove(&self, id: &str) {
+        self.articles.lock().expect("articles").remove(id);
+    }
+
+    async fn serve(self: Arc<Self>, stream: DuplexStream) {
+        let now = self.open.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        self.connections.fetch_add(1, Ordering::SeqCst);
+        let (read, mut write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read).lines();
+        let greeting = self.greeting.unwrap_or("200 ready");
+        let _ = write.write_all(format!("{greeting}\r\n").as_bytes()).await;
+        let mut served = 0;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut reply = Vec::new();
+            if let Some(user) = line.strip_prefix("AUTHINFO USER ") {
+                reply.extend_from_slice(if user == USER {
+                    b"381 more\r\n"
+                } else {
+                    b"481 no\r\n"
+                });
+            } else if let Some(password) = line.strip_prefix("AUTHINFO PASS ") {
+                let full = self.open.load(Ordering::SeqCst) > self.limit.unwrap_or(usize::MAX);
+                reply.extend_from_slice(if full {
+                    b"481 Too many connections for this account\r\n"
+                } else if password == PASSWORD {
+                    b"281 ok\r\n"
+                } else {
+                    b"481 no\r\n"
+                });
+            } else if let Some(id) = line
+                .strip_prefix("BODY <")
+                .and_then(|rest| rest.strip_suffix('>'))
+            {
+                served += 1;
+                match self.articles.lock().expect("articles").get(id) {
+                    Some(body) => {
+                        reply.extend_from_slice(b"222 0 body\r\n");
+                        for text in body.split_inclusive(|&byte| byte == b'\n') {
+                            if text.starts_with(b".") {
+                                reply.push(b'.');
+                            }
+                            reply.extend_from_slice(text);
+                        }
+                        reply.extend_from_slice(b".\r\n");
+                    }
+                    None => reply.extend_from_slice(b"430 no such article\r\n"),
+                }
+            } else if let Some(id) = line
+                .strip_prefix("STAT <")
+                .and_then(|rest| rest.strip_suffix('>'))
+            {
+                let present = self.articles.lock().expect("articles").contains_key(id);
+                reply.extend_from_slice(if present {
+                    b"223 0 x\r\n"
+                } else {
+                    b"430 no\r\n"
+                });
+            } else if line == "QUIT" {
+                let _ = write.write_all(b"205 bye\r\n").await;
+                break;
+            } else {
+                reply.extend_from_slice(b"500 what\r\n");
+            }
+            if write.write_all(&reply).await.is_err() {
+                break;
+            }
+            if self
+                .commands_per_connection
+                .is_some_and(|limit| served >= limit)
+            {
+                break;
+            }
+        }
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone)]
+struct Local(Arc<Server>);
+
+impl Connect for Local {
+    type Stream = DuplexStream;
+
+    async fn connect(&self) -> io::Result<DuplexStream> {
+        let (client, server) = duplex(PIPE);
+        tokio::spawn(Arc::clone(&self.0).serve(server));
+        Ok(client)
+    }
+}
+
+fn login(user: &str) -> Option<NntpLogin> {
+    Some(NntpLogin {
+        username: user.to_owned().into(),
+        password: PASSWORD.to_owned().into(),
+    })
+}
+
+fn pool(server: &Arc<Server>, size: usize) -> Arc<Pool<Local>> {
+    Arc::new(Pool::new(Local(Arc::clone(server)), login(USER), size))
+}
+
+fn data(length: usize, seed: u8) -> Vec<u8> {
+    (0..length)
+        .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+fn post(articles: &mut HashMap<String, Vec<u8>>, name: &str, bytes: &[u8]) -> NzbFile {
+    let total = bytes.len() as u64;
+    let chunks: Vec<&[u8]> = bytes.chunks(PART).collect();
+    let segments = chunks
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            let id = format!("{name}-{index}@test");
+            let begin = (index * PART) as u64;
+            articles.insert(id.clone(), encode(chunk, begin, total, chunks.len() > 1));
+            Segment {
+                number: u32::try_from(index + 1).expect("a number"),
+                bytes: chunk.len() as u64,
+                id,
+            }
+        })
+        .collect();
+    NzbFile {
+        subject: format!("[1/1] - \"{name}\" yEnc (1/{})", chunks.len()),
+        segments,
+    }
+}
+
+async fn read_all(pool: &Pool<Local>, media: &Media) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while (bytes.len() as u64) < media.size() {
+        let chunk = media
+            .read(pool, bytes.len() as u64, 777)
+            .await
+            .expect("a read");
+        assert!(!chunk.is_empty());
+        bytes.extend_from_slice(&chunk);
+    }
+    bytes
+}
+
+#[test]
+fn crc32_matches_the_standard_check_value() {
+    assert_eq!(Crc32::of(b"123456789"), 0xCBF4_3926);
+    let long = data(10_000, 7);
+    let mut split = Crc32::default();
+    split.update(&long[..3]);
+    split.update(&long[3..]);
+    assert_eq!(split.finish(), Crc32::of(&long));
+}
+
+fn decode(article: &[u8]) -> Result<(Part, Vec<u8>), Error> {
+    let mut decoder = Decoder::default();
+    let mut output = bytes::BytesMut::new();
+    for line in article.split(|&byte| byte == b'\n') {
+        let mut line = line.strip_suffix(b"\r").unwrap_or(line).to_vec();
+        if line.is_empty() {
+            continue;
+        }
+        decoder.line(&mut line, &mut output)?;
+    }
+    Ok((decoder.finish()?, output.to_vec()))
+}
+
+#[test]
+fn yenc_parts_decode_with_checksums() {
+    let all: Vec<u8> = (0..=255u8).cycle().take(3000).collect();
+    let (part, bytes) = decode(&encode(&all, 0, 3000, false)).expect("a single part");
+    assert_eq!(bytes, all);
+    assert_eq!((part.begin, part.end, part.total), (0, 3000, 3000));
+    let (part, bytes) = decode(&encode(&all[1000..2000], 1000, 3000, true)).expect("a part");
+    assert_eq!(bytes, &all[1000..2000]);
+    assert_eq!((part.begin, part.end), (1000, 2000));
+    let mut broken = encode(&all[..100], 0, 100, false);
+    let position = broken
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .expect("a line")
+        + 5;
+    broken[position] = broken[position].wrapping_add(1);
+    assert_eq!(decode(&broken).map(|_| ()), Err(Error::Checksum));
+    let long = encode(&all[..200], 0, 100, false);
+    assert!(matches!(decode(&long), Err(Error::Yenc(_))));
+    let short = b"=ybegin line=128 size=10 name=x\r\n=yend size=10\r\n";
+    assert!(matches!(decode(short), Err(Error::Yenc(_))));
+}
+
+#[tokio::test]
+async fn a_connection_logs_in_and_reads_articles() {
+    let mut articles = HashMap::new();
+    let original = data(2500, 3);
+    let file = post(&mut articles, "movie.mkv", &original);
+    let server = Server::with(articles);
+    let local = Local(Arc::clone(&server));
+    let mut connection = Connection::open(
+        local.connect().await.expect("a stream"),
+        login(USER).as_ref(),
+    )
+    .await
+    .expect("a connection");
+    let article = connection
+        .body(&file.segments[1].id)
+        .await
+        .expect("an article");
+    assert_eq!(article.data.as_ref(), &original[PART..2 * PART]);
+    assert_eq!(
+        connection.body("gone@test").await.map(|_| ()),
+        Err(Error::Missing)
+    );
+    assert_eq!(
+        connection.body("bad id").await.map(|_| ()),
+        Err(Error::BadId)
+    );
+    let ids = [
+        file.segments[0].id.as_str(),
+        "gone@test",
+        file.segments[2].id.as_str(),
+    ];
+    assert_eq!(connection.stat(&ids).await, Ok(vec![true, false, true]));
+    let refused = Connection::open(
+        local.connect().await.expect("a stream"),
+        login("other").as_ref(),
+    )
+    .await;
+    assert_eq!(refused.map(|_| ()), Err(Error::Login));
+    let busy = Arc::new(Server {
+        greeting: Some("502 too many connections"),
+        ..Server::default()
+    });
+    let refused = Connection::open(Local(busy).connect().await.expect("a stream"), None).await;
+    assert_eq!(refused.map(|_| ()), Err(Error::Busy));
+    let limited = Arc::new(Server {
+        limit: Some(1),
+        ..Server::default()
+    });
+    let first = Connection::open(
+        Local(Arc::clone(&limited))
+            .connect()
+            .await
+            .expect("a stream"),
+        login(USER).as_ref(),
+    )
+    .await;
+    assert!(first.is_ok());
+    let second = Connection::open(
+        Local(limited).connect().await.expect("a stream"),
+        login(USER).as_ref(),
+    )
+    .await;
+    assert_eq!(second.map(|_| ()), Err(Error::Busy));
+}
+
+#[tokio::test]
+async fn the_pool_bounds_and_reuses_connections() {
+    let mut articles = HashMap::new();
+    let file = post(&mut articles, "movie.mkv", &data(20 * PART, 1));
+    let server = Server::with(articles);
+    let pool = pool(&server, 3);
+    let mut tasks = tokio::task::JoinSet::new();
+    for segment in file.segments.clone() {
+        let pool = Arc::clone(&pool);
+        tasks.spawn(async move {
+            pool.body(&segment.id)
+                .await
+                .map(|article| article.data.len())
+        });
+    }
+    while let Some(result) = tasks.join_next().await {
+        assert_eq!(result.expect("a task"), Ok(PART));
+    }
+    assert!(server.most.load(Ordering::SeqCst) <= 3);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 3);
+    let ids: Vec<String> = file
+        .segments
+        .iter()
+        .map(|segment| segment.id.clone())
+        .collect();
+    server.remove(&ids[4]);
+    assert_eq!(stat_all(&pool, ids).await, Ok(1));
+}
+
+#[tokio::test]
+async fn a_closed_idle_connection_is_replaced() {
+    let mut articles = HashMap::new();
+    let file = post(&mut articles, "movie.mkv", &data(3 * PART, 1));
+    let server = Arc::new(Server {
+        articles: Mutex::new(articles),
+        commands_per_connection: Some(1),
+        ..Server::default()
+    });
+    let pool = pool(&server, 1);
+    for segment in &file.segments {
+        assert!(pool.body(&segment.id).await.is_ok());
+    }
+    assert_eq!(server.connections.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn file_names_and_sets_come_from_subjects() {
+    let file = |subject: &str| NzbFile {
+        subject: subject.to_owned(),
+        segments: vec![Segment {
+            number: 1,
+            bytes: 60 * 1024 * 1024,
+            id: "a@b".to_owned(),
+        }],
+    };
+    let files = vec![
+        file("[01/09] - \"Show.S01E02.part02.rar\" yEnc (1/50)"),
+        file("[01/09] - \"Show.S01E02.part01.rar\" yEnc (1/50)"),
+        file("[02/09] - \"Show.S01E02.par2\" yEnc (1/1)"),
+        file("Movie.2010.r00 yEnc (1/40)"),
+        file("Movie.2010.rar yEnc (1/40)"),
+        file("\"Clip.2011.mkv\" yEnc (1/10)"),
+        file("\"Pack.7z.002\" yEnc"),
+        file("\"Pack.7z.001\" yEnc"),
+        file("\"a8f3c2d9e1b7\" yEnc (1/90)"),
+    ];
+    assert_eq!(files[3].name(), "Movie.2010.r00");
+    let sets = sets(&files);
+    let summary: Vec<(Kind, &str, Vec<usize>)> = sets
+        .iter()
+        .map(|set| (set.kind, set.name.as_str(), set.files.clone()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (Kind::Plain, "Clip.2011.mkv", vec![5]),
+            (Kind::Unknown, "a8f3c2d9e1b7", vec![8]),
+            (Kind::Rar, "Movie.2010", vec![4, 3]),
+            (Kind::SevenZip, "Pack", vec![7, 6]),
+            (Kind::Rar, "Show.S01E02", vec![1, 0]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_plain_file_reads_back_and_reports_missing_articles() {
+    let mut articles = HashMap::new();
+    let original = data(5 * PART + 123, 9);
+    let files = vec![post(&mut articles, "Clip.2011.mkv", &original)];
+    let server = Server::with(articles);
+    let pool = pool(&server, 2);
+    let set = &sets(&files)[0];
+    let opened = open(&pool, &files, set).await.expect("opened");
+    assert_eq!(opened.entries[0].name, "Clip.2011.mkv");
+    let media = opened.media(0).expect("media");
+    assert_eq!(read_all(&pool, &media).await, original);
+    assert_eq!(missing(&pool, &media).await, Ok(0));
+    server.remove(&files[0].segments[3].id);
+    assert_eq!(missing(&pool, &media).await, Ok(1));
+    assert_eq!(
+        media.read(&pool, 3 * PART as u64 + 5, 10).await,
+        Err(Error::Missing)
+    );
+    assert_eq!(
+        media.read(&pool, media.size(), 10).await,
+        Err(Error::OutOfRange)
+    );
+}
+
+fn rar4_header(kind: u8, flags: u16, body: &[u8]) -> Vec<u8> {
+    let size = u16::try_from(7 + body.len()).expect("a size");
+    let mut header = vec![0, 0, kind];
+    header.extend_from_slice(&flags.to_le_bytes());
+    header.extend_from_slice(&size.to_le_bytes());
+    header.extend_from_slice(body);
+    let crc = (Crc32::of(&header[2..]) & 0xFFFF) as u16;
+    header[..2].copy_from_slice(&crc.to_le_bytes());
+    header
+}
+
+fn rar4_volumes(name: &str, content: &[u8], volumes: usize, method: u8) -> Vec<Vec<u8>> {
+    let chunk = content.len().div_ceil(volumes);
+    content
+        .chunks(chunk)
+        .enumerate()
+        .map(|(index, piece)| {
+            let mut volume = b"Rar!\x1a\x07\x00".to_vec();
+            let main_flags: u16 = if index == 0 { 0x0101 } else { 0x0001 };
+            volume.extend(rar4_header(0x73, main_flags, &[0; 6]));
+            let mut flags: u16 = 0x8000;
+            if index > 0 {
+                flags |= 0x0001;
+            }
+            if index + 1 < volumes {
+                flags |= 0x0002;
+            }
+            let mut body = Vec::new();
+            body.extend_from_slice(&(piece.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(content.len() as u32).to_le_bytes());
+            body.push(3);
+            body.extend_from_slice(&Crc32::of(piece).to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&[29, method]);
+            body.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(name.as_bytes());
+            volume.extend(rar4_header(0x74, flags, &body));
+            volume.extend_from_slice(piece);
+            volume.extend(rar4_header(0x7B, 0, &[]));
+            volume
+        })
+        .collect()
+}
+
+fn vint(mut value: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn rar5_header(fields: &[u8]) -> Vec<u8> {
+    let mut size = Vec::new();
+    vint(fields.len() as u64, &mut size);
+    let mut checked = size;
+    checked.extend_from_slice(fields);
+    let mut header = Crc32::of(&checked).to_le_bytes().to_vec();
+    header.extend(checked);
+    header
+}
+
+fn rar5_volumes(name: &str, content: &[u8], volumes: usize, encrypted: bool) -> Vec<Vec<u8>> {
+    let chunk = content.len().div_ceil(volumes);
+    content
+        .chunks(chunk)
+        .enumerate()
+        .map(|(index, piece)| {
+            let mut volume = b"Rar!\x1a\x07\x01\x00".to_vec();
+            volume.extend(rar5_header(&[1, 0, 1]));
+            let mut flags = 0x0002u64;
+            if index > 0 {
+                flags |= 0x0008;
+            }
+            if index + 1 < volumes {
+                flags |= 0x0010;
+            }
+            let mut extra = Vec::new();
+            if encrypted {
+                extra.extend_from_slice(&[2, 1, 0]);
+                flags |= 0x0001;
+            }
+            let mut fields = Vec::new();
+            vint(2, &mut fields);
+            vint(flags, &mut fields);
+            if encrypted {
+                vint(extra.len() as u64, &mut fields);
+            }
+            vint(piece.len() as u64, &mut fields);
+            vint(0, &mut fields);
+            vint(content.len() as u64, &mut fields);
+            vint(0, &mut fields);
+            vint(0, &mut fields);
+            vint(1, &mut fields);
+            vint(name.len() as u64, &mut fields);
+            fields.extend_from_slice(name.as_bytes());
+            fields.extend_from_slice(&extra);
+            volume.extend(rar5_header(&fields));
+            volume.extend_from_slice(piece);
+            volume.extend(rar5_header(&[5, 0, 0]));
+            volume
+        })
+        .collect()
+}
+
+fn number7(value: u64, out: &mut Vec<u8>) {
+    for extra in 0..8u32 {
+        let bits = 8 * extra + (7 - extra);
+        if value < (1u64 << bits) {
+            let mask = !(0xFFu8 >> extra);
+            out.push(mask | (value >> (8 * extra)) as u8);
+            out.extend_from_slice(&value.to_le_bytes()[..extra as usize]);
+            return;
+        }
+    }
+    out.push(0xFF);
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn streams7(out: &mut Vec<u8>, position: u64, sizes: &[u64], coder: &[u8]) {
+    let total: u64 = sizes.iter().sum();
+    out.push(0x06);
+    number7(position, out);
+    out.extend_from_slice(&[1, 0x09]);
+    number7(total, out);
+    out.extend_from_slice(&[0x00, 0x07, 0x0B, 1, 0, 1]);
+    out.extend_from_slice(coder);
+    out.push(0x0C);
+    number7(total, out);
+    out.push(0x00);
+    if sizes.len() > 1 {
+        out.push(0x08);
+        out.push(0x0D);
+        number7(sizes.len() as u64, out);
+        out.push(0x09);
+        for &size in &sizes[..sizes.len() - 1] {
+            number7(size, out);
+        }
+        out.push(0x00);
+    }
+    out.push(0x00);
+}
+
+fn sevenzip(files: &[(&str, &[u8])], coder: &[u8], encode_header: bool) -> Vec<u8> {
+    let mut packed: Vec<u8> = files
+        .iter()
+        .flat_map(|(_, content)| content.iter().copied())
+        .collect();
+    let sizes: Vec<u64> = files
+        .iter()
+        .map(|(_, content)| content.len() as u64)
+        .collect();
+    let mut header = vec![0x01, 0x04];
+    streams7(&mut header, 0, &sizes, coder);
+    header.extend_from_slice(&[0x05]);
+    number7(files.len() as u64, &mut header);
+    let mut names = vec![0];
+    for (name, _) in files {
+        for unit in name.encode_utf16() {
+            names.extend_from_slice(&unit.to_le_bytes());
+        }
+        names.extend_from_slice(&[0, 0]);
+    }
+    header.push(0x11);
+    number7(names.len() as u64, &mut header);
+    header.extend(names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    if encode_header {
+        let position = packed.len() as u64;
+        packed.extend_from_slice(&header);
+        let mut encoded = vec![0x17];
+        streams7(
+            &mut encoded,
+            position,
+            &[header.len() as u64],
+            &[0x01, 0x00],
+        );
+        header = encoded;
+    }
+    let mut start = Vec::new();
+    start.extend_from_slice(&(packed.len() as u64).to_le_bytes());
+    start.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    start.extend_from_slice(&Crc32::of(&header).to_le_bytes());
+    let mut archive = b"7z\xBC\xAF\x27\x1C\x00\x04".to_vec();
+    archive.extend_from_slice(&Crc32::of(&start).to_le_bytes());
+    archive.extend(start);
+    archive.extend(packed);
+    archive.extend(header);
+    archive
+}
+
+fn members_of_rar(volumes: Vec<Vec<u8>>) -> Result<Vec<rar::Member>, Stop> {
+    rar::members(&Memory(volumes))
+}
+
+#[test]
+fn rar_headers_give_stored_pieces() {
+    let content = data(10_000, 4);
+    let members =
+        members_of_rar(rar4_volumes("Movie.2010.mkv", &content, 3, 0x30)).expect("members");
+    assert_eq!(members.len(), 1);
+    assert!(members[0].stored && members[0].complete());
+    assert_eq!(members[0].pieces.len(), 3);
+    let members =
+        members_of_rar(rar4_volumes("Movie.2010.mkv", &content, 2, 0x33)).expect("members");
+    assert!(!members[0].stored);
+    let members =
+        members_of_rar(rar5_volumes("Movie.2010.mkv", &content, 4, false)).expect("members");
+    assert_eq!(members[0].pieces.len(), 4);
+    assert!(members[0].stored && members[0].complete());
+    let members =
+        members_of_rar(rar5_volumes("Movie.2010.mkv", &content, 1, true)).expect("members");
+    assert!(members[0].encrypted);
+    let mut volumes = rar4_volumes("Movie.2010.mkv", &content, 3, 0x30);
+    volumes.remove(1);
+    assert!(matches!(members_of_rar(volumes), Ok(members) if !members[0].complete()));
+    let mut volumes = rar5_volumes("Movie.2010.mkv", &content, 2, false);
+    volumes[0][12] ^= 1;
+    assert!(matches!(
+        members_of_rar(volumes),
+        Err(Stop::Fail(Error::Archive(_)))
+    ));
+}
+
+#[test]
+fn sevenzip_headers_give_stored_pieces() {
+    let first = data(3000, 1);
+    let second = data(500, 2);
+    let archive = sevenzip(
+        &[("a.mkv", &first), ("b.nfo", &second)],
+        &[0x01, 0x00],
+        false,
+    );
+    let half = archive.len() / 2;
+    let volumes = Memory(vec![archive[..half].to_vec(), archive[half..].to_vec()]);
+    let members = sevenzip::members(&volumes).expect("members");
+    assert_eq!(members.len(), 2);
+    assert_eq!((members[0].name.as_str(), members[0].size), ("a.mkv", 3000));
+    assert!(members[0].stored);
+    let encoded = sevenzip(&[("a.mkv", &first)], &[0x01, 0x00], true);
+    let members = sevenzip::members(&Memory(vec![encoded])).expect("members");
+    assert_eq!(members[0].name, "a.mkv");
+    let lzma = sevenzip(&[("a.mkv", &first)], &[0x03, 0x03, 0x01, 0x01], false);
+    let members = sevenzip::members(&Memory(vec![lzma])).expect("members");
+    assert!(!members[0].stored && !members[0].encrypted);
+    let aes = sevenzip(&[("a.mkv", &first)], &[0x04, 0x06, 0xF1, 0x07, 0x01], false);
+    let members = sevenzip::members(&Memory(vec![aes])).expect("members");
+    assert!(members[0].encrypted);
+}
+
+#[tokio::test]
+async fn archive_sets_stream_their_video() {
+    let content = data(7 * PART + 77, 5);
+    let mut articles = HashMap::new();
+    let mut files: Vec<NzbFile> = rar4_volumes("Movie.2010.1080p.mkv", &content, 3, 0x30)
+        .iter()
+        .enumerate()
+        .map(|(index, volume)| {
+            post(
+                &mut articles,
+                &format!("Movie.2010.part{:02}.rar", index + 1),
+                volume,
+            )
+        })
+        .collect();
+    files.reverse();
+    let rar5: Vec<NzbFile> = rar5_volumes("Show.S01E02.mkv", &content, 2, false)
+        .iter()
+        .enumerate()
+        .map(|(index, volume)| post(&mut articles, &format!("x9.part{}.rar", index + 1), volume))
+        .collect();
+    files.extend(rar5);
+    let other = data(1500, 8);
+    let archive = sevenzip(
+        &[("Clip.mkv", &content), ("Clip.nfo", &other)],
+        &[0x01, 0x00],
+        false,
+    );
+    let half = archive.len() / 2;
+    files.push(post(&mut articles, "Clip.7z.001", &archive[..half]));
+    files.push(post(&mut articles, "Clip.7z.002", &archive[half..]));
+    let compressed = rar4_volumes("Packed.mkv", &content, 1, 0x33);
+    files.push(post(&mut articles, "Packed.rar", &compressed[0]));
+    let obfuscated = rar5_volumes("Hidden.mkv", &content, 1, false);
+    let mut hidden = post(&mut articles, "c0ffee", &obfuscated[0]);
+    for segment in &mut hidden.segments {
+        segment.bytes = 60 * 1024 * 1024;
+    }
+    files.push(hidden);
+    let server = Server::with(articles);
+    let pool = pool(&server, 4);
+    let sets = sets(&files);
+    let by_name = |name: &str| {
+        sets.iter()
+            .find(|set| set.name == name)
+            .expect("a set")
+            .clone()
+    };
+    for (set, video) in [
+        ("Movie.2010", "Movie.2010.1080p.mkv"),
+        ("x9", "Show.S01E02.mkv"),
+        ("Clip", "Clip.mkv"),
+        ("c0ffee", "Hidden.mkv"),
+    ] {
+        let opened = open(&pool, &files, &by_name(set)).await.expect("opened");
+        let index = opened
+            .entries
+            .iter()
+            .position(|entry| entry.name == video)
+            .expect("the video");
+        let media = opened.media(index).expect("media");
+        assert_eq!(read_all(&pool, &media).await, content, "{set}");
+        assert_eq!(missing(&pool, &media).await, Ok(0));
+    }
+    let packed = open(&pool, &files, &by_name("Packed"))
+        .await
+        .expect("opened");
+    assert!(packed.entries.is_empty());
+    assert_eq!(packed.refused, Some(Error::Compressed));
+}

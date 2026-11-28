@@ -461,3 +461,24 @@ async fn a_limited_body_refuses_a_large_response() {
     assert_eq!(&body[..], b"ok");
     small.await.expect("read the request");
 }
+
+#[test]
+fn news_addresses_alternate_between_families() {
+    let address = |text: &str| text.parse::<std::net::SocketAddr>().expect("an address");
+    let ordered = crate::interleave(vec![
+        address("[2001:db8::1]:563"),
+        address("[2001:db8::2]:563"),
+        address("192.0.2.1:563"),
+        address("[2001:db8::3]:563"),
+    ]);
+    assert_eq!(
+        ordered,
+        vec![
+            address("[2001:db8::1]:563"),
+            address("192.0.2.1:563"),
+            address("[2001:db8::2]:563"),
+            address("[2001:db8::3]:563"),
+        ]
+    );
+    assert!(crate::interleave(Vec::new()).is_empty());
+}

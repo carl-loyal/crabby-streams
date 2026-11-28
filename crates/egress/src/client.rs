@@ -307,7 +307,7 @@ impl<'a> Request<'a> {
             request = request.body(body);
         }
         if let Some(timeout) = self.timeout {
-            request = request.timeout(timeout);
+            request = request.timeout(timeout).read_timeout(timeout);
         }
         Ok(Response(request.send().await?))
     }

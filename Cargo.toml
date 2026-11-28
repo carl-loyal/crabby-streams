@@ -15,6 +15,7 @@ axum = { version = "0.8.9", default-features = false, features = [
   "query",
   "tokio",
 ] }
+btls = { version = "0.5.6", default-features = false }
 bytes = "1.12.2"
 crabby-auth = { path = "crates/auth" }
 crabby-config = { path = "crates/config" }
@@ -25,6 +26,7 @@ crabby-regex = { path = "crates/regex" }
 crabby-sources = { path = "crates/sources" }
 crabby-store = { path = "crates/store" }
 crabby-trash = { path = "crates/trash" }
+crabby-usenet = { path = "crates/usenet" }
 futures-core = "0.3.34"
 httpdate = "1.0.3"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -37,6 +39,7 @@ tokio = { version = "1.54.1", features = [
   "sync",
   "time",
 ] }
+tokio-btls = "0.5.6"
 toml = { version = "1.2.3", default-features = false, features = [
   "parse",
   "serde",
@@ -52,6 +55,7 @@ wreq = { version = "0.16.4", features = [
   "stream",
   "zstd",
 ] }
+webpki-root-certs = "1.0.12"
 wreq-util = { version = "0.2.1", default-features = false, features = [
   "emulation",
   "emulation-compression",

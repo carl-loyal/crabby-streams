@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
@@ -29,6 +29,7 @@ const DUPLICATE_CODE: &str = "DUPLICATE_ITEM";
 const DO_NOT_SEED: &str = "3";
 const NZB_TYPE: &str = "application/x-nzb";
 const JSON_TYPE: &str = "application/json";
+const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteFile {
@@ -289,22 +290,57 @@ impl<H: Http> TorBox<H> {
             Self::url("torrents/createtorrent"),
             form.finish(),
             MAX_REPLY_BYTES,
-        );
+        )
+        .timeout(CREATE_TIMEOUT);
         let extra = (!cached).then_some(&self.uncached);
         let data = self.call(call, extra).await?;
         Self::created(&data, "torrent_id")
     }
 
-    pub async fn create_usenet(&self, nzb: Bytes, name: &str) -> Result<i64, Error> {
-        let form = Form::default()
+    pub async fn usenet_cached(&self, hashes: &[String]) -> Result<HashSet<String>, Error> {
+        let mut found = HashSet::new();
+        for batch in hashes.chunks(torbox::CACHE_CHECK_BATCH.max(1)) {
+            let body = Body {
+                bytes: Bytes::from(json!({ "hashes": batch }).to_string()),
+                content_type: JSON_TYPE.to_owned(),
+            };
+            let call = Call::post(
+                Route::TorBox,
+                Self::url("usenet/checkcached"),
+                body,
+                MAX_REPLY_BYTES,
+            )
+            .query("format", "list");
+            let data = self.call(call, None).await?;
+            let items: Vec<&Value> = match &data {
+                Value::Array(items) => items.iter().collect(),
+                Value::Object(map) => map.values().collect(),
+                _ => Vec::new(),
+            };
+            found.extend(
+                items
+                    .into_iter()
+                    .filter_map(|item| item.get("hash").and_then(Value::as_str))
+                    .map(str::to_ascii_lowercase),
+            );
+        }
+        Ok(found)
+    }
+
+    pub async fn create_usenet(&self, nzb: Bytes, name: &str, cached: bool) -> Result<i64, Error> {
+        let mut form = Form::default()
             .file("file", &format!("{name}.nzb"), NZB_TYPE, nzb)
             .text("name", name);
+        if cached {
+            form = form.text("add_only_if_cached", "true");
+        }
         let call = Call::post(
             Route::TorBox,
             Self::url("usenet/createusenetdownload"),
             form.finish(),
             MAX_REPLY_BYTES,
-        );
+        )
+        .timeout(CREATE_TIMEOUT);
         let data = self.call(call, Some(&self.usenet)).await?;
         Self::created(&data, "usenetdownload_id")
     }

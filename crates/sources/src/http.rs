@@ -34,6 +34,7 @@ pub struct Call {
     pub query: Vec<(&'static str, String)>,
     pub body: Option<Body>,
     pub limit: u64,
+    pub timeout: Option<Duration>,
 }
 
 impl Call {
@@ -45,6 +46,7 @@ impl Call {
             query: Vec::new(),
             body: None,
             limit,
+            timeout: None,
         }
     }
 
@@ -56,11 +58,17 @@ impl Call {
             query: Vec::new(),
             body: Some(body),
             limit,
+            timeout: None,
         }
     }
 
     pub fn query(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.query.push((name, value.into()));
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
         self
     }
 }
@@ -135,6 +143,9 @@ impl Http for Live {
             let content_type = HeaderValue::from_str(&body.content_type)
                 .map_err(|_| Error::Malformed("the content type"))?;
             request = request.body(body.bytes, content_type);
+        }
+        if let Some(timeout) = call.timeout {
+            request = request.timeout(timeout);
         }
         let response = request.send().await.map_err(transport)?;
         let status = response.status().as_u16();
