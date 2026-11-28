@@ -23,6 +23,7 @@ const NOT_FOUND: u16 = 404;
 const SUCCESS: Range<u16> = 200..300;
 const LONGEST_BLOCK: Duration = Duration::from_secs(3600);
 const PAGE_SIZE: usize = 1000;
+const FAILED_STATES: [&str; 2] = ["failed", "error"];
 const MAX_PAGES: usize = 20;
 const NOT_CACHED_CODE: &str = "DOWNLOAD_NOT_CACHED";
 const DUPLICATE_CODE: &str = "DUPLICATE_ITEM";
@@ -44,6 +45,7 @@ pub struct Download {
     pub hash: String,
     pub name: String,
     pub ready: bool,
+    pub failed: bool,
     pub files: Vec<RemoteFile>,
 }
 
@@ -94,11 +96,14 @@ fn file(value: &Value) -> Option<RemoteFile> {
 }
 
 fn download(value: &Value) -> Option<Download> {
+    let state = text(value, "download_state").to_ascii_lowercase();
+    let failed = FAILED_STATES.iter().any(|prefix| state.starts_with(prefix));
     Some(Download {
         id: integer(value, "id")?,
         hash: text(value, "hash").to_ascii_lowercase(),
         name: text(value, "name"),
-        ready: flag(value, "download_present") || flag(value, "download_finished"),
+        ready: !failed && (flag(value, "download_present") || flag(value, "download_finished")),
+        failed,
         files: value
             .get("files")
             .and_then(Value::as_array)

@@ -142,6 +142,7 @@ pub struct Refusal {
 fn dead_source(error: &crabby_sources::Error) -> bool {
     match error {
         crabby_sources::Error::NoFile
+        | crabby_sources::Error::Failed
         | crabby_sources::Error::NoLink
         | crabby_sources::Error::Incomplete(_) => true,
         crabby_sources::Error::Status(status) => GONE_STATUSES.contains(status),

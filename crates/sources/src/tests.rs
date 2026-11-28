@@ -795,6 +795,62 @@ async fn an_owned_torrent_is_reused_and_kept() {
 }
 
 #[tokio::test]
+async fn a_failed_download_is_removed_and_reported() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, "<nzb>segments</nzb>")
+        } else if url.ends_with("usenet/createusenetdownload") {
+            data(json!({"usenetdownload_id": 9, "hash": "h", "auth_id": "x"}))
+        } else if url.ends_with("usenet/mylist") {
+            data(json!({
+                "id": 9,
+                "hash": "h",
+                "download_state": "failed (Aborted, cannot be completed)",
+                "download_present": false,
+                "download_finished": true,
+                "files": []
+            }))
+        } else if url.ends_with("usenet/controlusenetdownload") {
+            data(Value::Null)
+        } else {
+            reply(404, "")
+        }
+    });
+    let store = directory.store();
+    let resolver =
+        Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_poll(Duration::from_millis(5));
+    let release = Found {
+        nzb: Some(NzbLink {
+            route: Route::Indexer(0),
+            url: NZB_LINK.to_owned(),
+        }),
+        ..found("The.Matrix.1999.1080p.WEB-DL", Identity::nzb(NZB_LINK))
+    };
+    assert_eq!(
+        resolver
+            .resolve(&release, Wanted::Movie, NOW)
+            .await
+            .expect_err("a failed download"),
+        Error::Failed
+    );
+    let calls = mock.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.url.ends_with("usenet/controlusenetdownload"))
+    );
+    assert!(!calls.iter().any(|call| call.url.ends_with("requestdl")));
+    assert!(
+        store
+            .download_by_hash(DownloadKind::Usenet, &Identity::nzb(NZB_LINK).text())
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
     let directory = TestDirectory::new();
     let mock = Mock::new(|call| {
