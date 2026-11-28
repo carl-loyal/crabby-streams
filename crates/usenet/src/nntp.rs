@@ -84,7 +84,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let sent = self
             .send(&[b"AUTHINFO USER ", login.username.expose().as_bytes()])
             .await;
-        self.command.fill(0);
+        self.wipe();
         sent?;
         match self.status().await? {
             AUTHENTICATED => return Ok(()),
@@ -94,12 +94,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let sent = self
             .send(&[b"AUTHINFO PASS ", login.password.expose().as_bytes()])
             .await;
-        self.command.fill(0);
+        self.wipe();
         sent?;
         match self.status().await? {
             AUTHENTICATED => Ok(()),
             code => Err(self.login_refusal(code)),
         }
+    }
+
+    fn wipe(&mut self) {
+        self.command.clear();
+        self.command.resize(self.command.capacity(), 0);
+        self.command.clear();
     }
 
     fn login_refusal(&self, code: u16) -> Error {
@@ -126,6 +132,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
     async fn send(&mut self, parts: &[&[u8]]) -> Result<(), Error> {
         self.command.clear();
+        let length = parts.iter().map(|part| part.len()).sum::<usize>() + LINE_END.len();
+        self.command.reserve(length);
         self.queue(parts);
         self.flush().await
     }

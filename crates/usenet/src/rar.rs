@@ -15,6 +15,11 @@ const LOW_16_BITS: u32 = 0xFFFF;
 const HIGH_HALF: u32 = 32;
 
 const RAR4_BASE_HEADER: usize = 7;
+const RAR4_CHECKED_FROM: usize = 2;
+const RAR4_KIND: usize = 2;
+const RAR4_FLAGS: usize = 3;
+const RAR4_HEADER_SIZE: usize = 5;
+const RAR4_SPLIT_AFTER: u16 = 0x0002;
 const RAR4_LONG_HEADER: usize = 11;
 const RAR4_FILE_FIELDS: usize = 32;
 const RAR4_LONG_BLOCK: u16 = 0x8000;
@@ -42,6 +47,7 @@ const RAR5_END: u64 = 5;
 const RAR5_HAS_EXTRA: u64 = 0x0001;
 const RAR5_HAS_DATA: u64 = 0x0002;
 const RAR5_SPLIT_BEFORE: u64 = 0x0008;
+const RAR5_SPLIT_AFTER: u64 = 0x0010;
 const RAR5_DIRECTORY: u64 = 0x0001;
 const RAR5_HAS_TIME: u64 = 0x0002;
 const RAR5_HAS_CRC: u64 = 0x0004;
@@ -151,18 +157,18 @@ fn rar4_volume<W: Window>(
     let size = window.size(volume);
     let mut position = RAR4_SIGNATURE.len() as u64;
     for _ in 0..MAX_BLOCKS {
-        if position + RAR4_BASE_HEADER as u64 > size {
+        if position.saturating_add(RAR4_BASE_HEADER as u64) > size {
             return Ok(());
         }
         let base = window.bytes(volume, position, RAR4_BASE_HEADER)?;
-        let kind = base[2];
-        let flags = u16_at(&base, 3);
-        let header_size = usize::from(u16_at(&base, 5));
+        let kind = base[RAR4_KIND];
+        let flags = u16_at(&base, RAR4_FLAGS);
+        let header_size = usize::from(u16_at(&base, RAR4_HEADER_SIZE));
         if header_size < RAR4_BASE_HEADER {
             return Err(Stop::Fail(Error::Archive("a RAR header is too short")));
         }
         let header = window.bytes(volume, position, header_size)?;
-        if Crc32::of(&header[2..]) & LOW_16_BITS != u32::from(u16_at(&header, 0)) {
+        if Crc32::of(&header[RAR4_CHECKED_FROM..]) & LOW_16_BITS != u32::from(u16_at(&header, 0)) {
             return Err(Stop::Fail(Error::Archive(
                 "a RAR header checksum is not correct",
             )));
@@ -218,6 +224,9 @@ fn rar4_volume<W: Window>(
                         directory: flags & RAR4_DIRECTORY_MASK == RAR4_DIRECTORY_MASK,
                     },
                 )?;
+                if flags & RAR4_SPLIT_AFTER != 0 {
+                    return Ok(());
+                }
                 position = data
                     .checked_add(length)
                     .ok_or(Error::Archive("a RAR size is too large"))?;
@@ -301,7 +310,7 @@ fn rar5_volume<W: Window>(
     let size = window.size(volume);
     let mut position = RAR5_SIGNATURE.len() as u64;
     for _ in 0..MAX_BLOCKS {
-        if position + RAR5_CRC as u64 + 1 > size {
+        if position.saturating_add(RAR5_CRC as u64 + 1) > size {
             return Ok(());
         }
         let available =
@@ -376,6 +385,9 @@ fn rar5_volume<W: Window>(
                         directory: file_flags & RAR5_DIRECTORY != 0,
                     },
                 )?;
+                if flags & RAR5_SPLIT_AFTER != 0 {
+                    return Ok(());
+                }
             }
             _ => {}
         }

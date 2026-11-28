@@ -1448,6 +1448,29 @@ async fn missing_articles_refuse_the_direct_route() {
 }
 
 #[tokio::test]
+async fn a_failed_direct_route_falls_back_to_torbox() {
+    let directory = TestDirectory::new();
+    let mock = usenet_mock(None);
+    let news = news_with(&[2]);
+    news.articles
+        .lock()
+        .expect("articles")
+        .insert("part1@test".to_owned(), b"not yEnc\r\n".to_vec());
+    let pool = Arc::new(Pool::new(LocalNews(news), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store())
+        .with_poll(Duration::from_millis(5))
+        .with_direct(pool);
+    let link = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.url, "https://cdn.example.org/usenet");
+    assert_eq!(mock.count("createusenetdownload"), 1);
+}
+
+#[tokio::test]
 async fn a_cached_nzb_uses_the_torbox_download() {
     let directory = TestDirectory::new();
     let digest = btls::hash::hash(btls::hash::MessageDigest::md5(), movie_nzb().as_bytes())

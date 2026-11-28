@@ -20,6 +20,16 @@ const SIDE_EXTENSIONS: [&str; 9] = [
 ];
 const MIN_UNKNOWN_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_HEADER_FETCHES: usize = 64;
+const MATROSKA_MAGIC: &[u8] = &[0x1A, 0x45, 0xDF, 0xA3];
+const MP4_BOX_TYPE: std::ops::Range<usize> = 4..8;
+const MP4_BOX_TYPES: [&[u8]; 4] = [b"ftyp", b"moov", b"mdat", b"free"];
+const RIFF_MAGIC: &[u8] = b"RIFF";
+const AVI_FORM: std::ops::Range<usize> = 8..12;
+const AVI_FORM_TYPE: &[u8] = b"AVI ";
+const TRANSPORT_SYNC: u8 = 0x47;
+const TRANSPORT_PACKET: usize = 188;
+const BLURAY_TRANSPORT_PACKET: usize = 192;
+const BLURAY_TIMESTAMP: usize = 4;
 const OLD_RAR_FIRST: u32 = 1;
 const OLD_RAR_SECOND_LETTER: u32 = 101;
 
@@ -80,10 +90,11 @@ fn classify(name: &str) -> Option<(Kind, String, u32)> {
     if extension == "7z" {
         return Some((Kind::SevenZip, base(stem.len()), 0));
     }
-    if let Some(number) = digits(extension)
-        && let Some((inner, "7z")) = extension_of(stem)
-    {
-        return Some((Kind::SevenZip, base(inner.len()), number));
+    if let Some(number) = digits(extension) {
+        if let Some((inner, "7z")) = extension_of(stem) {
+            return Some((Kind::SevenZip, base(inner.len()), number));
+        }
+        return None;
     }
     Some((Kind::Unknown, name.to_owned(), 0))
 }
@@ -183,7 +194,7 @@ async fn parse<'a, C, T>(
 where
     C: Connect,
 {
-    for _ in 0..MAX_HEADER_FETCHES {
+    for _ in 0..MAX_HEADER_FETCHES.saturating_add(loaded.volumes.len()) {
         match parser(loaded) {
             Ok(value) => return Ok(value),
             Err(Stop::Fail(error)) => return Err(error),
@@ -240,9 +251,25 @@ fn detect(head: &[u8]) -> Kind {
         Kind::Rar
     } else if head.starts_with(sevenzip::SIGNATURE) {
         Kind::SevenZip
-    } else {
+    } else if video_magic(head) {
         Kind::Plain
+    } else {
+        Kind::Unknown
     }
+}
+
+fn transport(head: &[u8], start: usize, stride: usize) -> bool {
+    (0..3).all(|packet| head.get(start + packet * stride) == Some(&TRANSPORT_SYNC))
+}
+
+fn video_magic(head: &[u8]) -> bool {
+    head.starts_with(MATROSKA_MAGIC)
+        || head
+            .get(MP4_BOX_TYPE)
+            .is_some_and(|kind| MP4_BOX_TYPES.contains(&kind))
+        || (head.starts_with(RIFF_MAGIC) && head.get(AVI_FORM) == Some(AVI_FORM_TYPE))
+        || transport(head, 0, TRANSPORT_PACKET)
+        || transport(head, BLURAY_TIMESTAMP, BLURAY_TRANSPORT_PACKET)
 }
 
 pub async fn open<C: Connect>(
@@ -259,11 +286,12 @@ pub async fn open<C: Connect>(
     let kind = match set.kind {
         Kind::Unknown => segments
             .get(&(0, 0))
-            .map_or(Kind::Plain, |head| detect(head)),
+            .map_or(Kind::Unknown, |head| detect(head)),
         kind => kind,
     };
     let (entries, refused) = match kind {
-        Kind::Plain | Kind::Unknown => {
+        Kind::Unknown => (Vec::new(), Some(Error::NoMedia)),
+        Kind::Plain => {
             let volume = volumes.first().ok_or(Error::Layout)?;
             let entry = Entry {
                 name: volume.name.clone(),

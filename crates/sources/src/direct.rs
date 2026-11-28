@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crabby_egress::Bytes;
-use crabby_usenet::{Connect, Kind, Media, Pool, missing, open, sets};
+use crabby_usenet::{Connect, Error as UsenetError, Kind, Media, Pool, missing, open, sets};
 
 use crate::Error;
 use crate::model::Wanted;
@@ -59,8 +59,14 @@ pub async fn direct<C: Connect>(
     for set in candidates.iter().take(MAX_SETS) {
         let opened = match open(pool, &files, set).await {
             Ok(opened) => opened,
+            Err(UsenetError::Missing) => {
+                last = Error::Incomplete(1);
+                continue;
+            }
             Err(error) => {
-                last = Error::Usenet(error);
+                if !matches!(last, Error::Incomplete(_)) {
+                    last = Error::Usenet(error);
+                }
                 continue;
             }
         };
@@ -78,7 +84,9 @@ pub async fn direct<C: Connect>(
         let video =
             |file: &RemoteFile| is_video(file) || (unnamed && file.size >= MIN_UNNAMED_VIDEO_BYTES);
         let Some(chosen) = pick_with(&entries, wanted, hint, video) else {
-            if let Some(refused) = opened.refused {
+            if let Some(refused) = opened.refused
+                && !matches!(last, Error::Incomplete(_))
+            {
                 last = Error::Usenet(refused);
             }
             continue;

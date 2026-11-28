@@ -9,6 +9,7 @@ publish.workspace = true
 bytes.workspace = true
 crabby-config.workspace = true
 crabby-egress.workspace = true
+lzma-rust2.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 
 [dev-dependencies]

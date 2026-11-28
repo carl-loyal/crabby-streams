@@ -1,3 +1,7 @@
+use std::io::Read;
+
+use lzma_rust2::{Lzma2Reader, LzmaReader};
+
 use crate::Error;
 use crate::crc::Crc32;
 use crate::rar::Member;
@@ -17,6 +21,15 @@ const BITS_PER_BYTE: usize = 8;
 const HIGH_BIT: u8 = 0x80;
 const COPY: &[u8] = &[0x00];
 const AES: &[u8] = &[0x06, 0xF1, 0x07, 0x01];
+const LZMA: &[u8] = &[0x03, 0x01, 0x01];
+const LZMA2: &[u8] = &[0x21];
+const LZMA_PROPERTIES: usize = 5;
+const LZMA_DICTIONARY: std::ops::Range<usize> = 1..5;
+const LZMA2_LARGEST_DICTIONARY: u8 = 40;
+const LZMA2_DICTIONARY_BASE: u32 = 2;
+const LZMA2_DICTIONARY_SHIFT: u32 = 11;
+const SMALLEST_DICTIONARY: u32 = 4096;
+const CRC_BYTES: u64 = 4;
 const CODER_ID_SIZE: u8 = 0x0F;
 const CODER_COMPLEX: u8 = 0x10;
 const CODER_ATTRIBUTES: u8 = 0x20;
@@ -47,11 +60,18 @@ enum Coding {
     Encrypted,
 }
 
+struct Coder {
+    id: Vec<u8>,
+    properties: Vec<u8>,
+}
+
 struct Folder {
     coding: Coding,
     unpack_size: u64,
     has_crc: bool,
     streams: u64,
+    packed: u64,
+    coder: Option<Coder>,
 }
 
 #[derive(Default)]
@@ -138,7 +158,7 @@ impl Reader<'_> {
     fn digests(&mut self, count: u64) -> Result<Vec<bool>, Error> {
         let defined = self.defined(count)?;
         let present = defined.iter().filter(|&&defined| defined).count();
-        self.take((present * 4) as u64)?;
+        self.take(present as u64 * CRC_BYTES)?;
         Ok(defined)
     }
 
@@ -158,9 +178,10 @@ fn folder(reader: &mut Reader<'_>) -> Result<(Folder, u64), Error> {
     let mut coding = Coding::Copy;
     let mut outputs = 0u64;
     let mut inputs = 0u64;
+    let mut single = None;
     for _ in 0..coders {
         let flags = reader.byte()?;
-        let id = reader.take(u64::from(flags & CODER_ID_SIZE))?;
+        let id = reader.take(u64::from(flags & CODER_ID_SIZE))?.to_vec();
         if id == AES {
             coding = Coding::Encrypted;
         } else if id != COPY && coding == Coding::Copy {
@@ -171,11 +192,16 @@ fn folder(reader: &mut Reader<'_>) -> Result<(Folder, u64), Error> {
         } else {
             (1, 1)
         };
-        inputs += coder_inputs;
-        outputs += coder_outputs;
-        if flags & CODER_ATTRIBUTES != 0 {
+        inputs = inputs.checked_add(coder_inputs).ok_or_else(broken)?;
+        outputs = outputs.checked_add(coder_outputs).ok_or_else(broken)?;
+        let properties = if flags & CODER_ATTRIBUTES != 0 {
             let size = reader.number()?;
-            reader.take(size)?;
+            reader.take(size)?.to_vec()
+        } else {
+            Vec::new()
+        };
+        if coders == 1 {
+            single = Some(Coder { id, properties });
         }
     }
     if coders != 1 && coding == Coding::Copy {
@@ -198,6 +224,8 @@ fn folder(reader: &mut Reader<'_>) -> Result<(Folder, u64), Error> {
             unpack_size: 0,
             has_crc: false,
             streams: 1,
+            packed,
+            coder: single,
         },
         outputs,
     ))
@@ -206,6 +234,7 @@ fn folder(reader: &mut Reader<'_>) -> Result<(Folder, u64), Error> {
 fn streams(reader: &mut Reader<'_>) -> Result<Streams, Error> {
     let mut streams = Streams::default();
     let mut outputs = Vec::new();
+    let mut substreams = false;
     loop {
         match reader.number()? {
             END => break,
@@ -228,7 +257,7 @@ fn streams(reader: &mut Reader<'_>) -> Result<Streams, Error> {
                 }
             }
             UNPACK_INFO => {
-                if reader.number()? != FOLDER {
+                if substreams || !streams.folders.is_empty() || reader.number()? != FOLDER {
                     return Err(broken());
                 }
                 let count = reader.count()?;
@@ -265,6 +294,10 @@ fn streams(reader: &mut Reader<'_>) -> Result<Streams, Error> {
                 }
             }
             SUBSTREAMS => {
+                if substreams {
+                    return Err(broken());
+                }
+                substreams = true;
                 let mut kind = reader.number()?;
                 if kind == STREAM_COUNT {
                     for folder in &mut streams.folders {
@@ -322,7 +355,12 @@ fn streams(reader: &mut Reader<'_>) -> Result<Streams, Error> {
             .map(|folder| vec![folder.unpack_size])
             .collect();
     }
-    if streams.pack_sizes.len() < streams.folders.len() {
+    let packed = streams
+        .folders
+        .iter()
+        .try_fold(0u64, |total, folder| total.checked_add(folder.packed))
+        .ok_or_else(broken)?;
+    if streams.sizes.len() != streams.folders.len() || (streams.pack_sizes.len() as u64) < packed {
         return Err(broken());
     }
     Ok(streams)
@@ -387,10 +425,13 @@ fn members_of(
 ) -> Result<Vec<Member>, Error> {
     let mut members = Vec::new();
     let mut files = files.into_iter().filter(|(_, empty)| !empty);
-    let mut pack_offset = START_HEADER as u64 + streams.pack_position;
+    let mut pack_offset = (START_HEADER as u64)
+        .checked_add(streams.pack_position)
+        .ok_or_else(broken)?;
+    let mut pack_sizes = streams.pack_sizes.iter();
     for (index, folder) in streams.folders.iter().enumerate() {
         let mut offset = pack_offset;
-        for &size in &streams.sizes[index] {
+        for &size in streams.sizes.get(index).ok_or_else(broken)? {
             let (name, _) = files.next().ok_or_else(broken)?;
             members.push(Member {
                 name,
@@ -401,9 +442,10 @@ fn members_of(
             });
             offset = offset.checked_add(size).ok_or_else(broken)?;
         }
-        pack_offset = pack_offset
-            .checked_add(streams.pack_sizes[index])
-            .ok_or_else(broken)?;
+        for _ in 0..folder.packed {
+            let size = pack_sizes.next().ok_or_else(broken)?;
+            pack_offset = pack_offset.checked_add(*size).ok_or_else(broken)?;
+        }
     }
     Ok(members)
 }
@@ -448,24 +490,80 @@ pub fn members<W: Window>(window: &W) -> Result<Vec<Member>, Stop> {
             ENCODED_HEADER => {
                 let streams = streams(&mut reader)?;
                 let folder = streams.folders.first().ok_or_else(broken)?;
-                match folder.coding {
-                    Coding::Copy => {}
-                    Coding::Encrypted => return Err(Stop::Fail(Error::Encrypted)),
-                    Coding::Compressed => return Err(Stop::Fail(Error::Compressed)),
+                if folder.coding == Coding::Encrypted {
+                    return Err(Stop::Fail(Error::Encrypted));
                 }
                 let position = (START_HEADER as u64)
                     .checked_add(streams.pack_position)
                     .ok_or_else(broken)?;
-                if folder.unpack_size > MAX_NEXT_HEADER {
+                let packed = *streams.pack_sizes.first().ok_or_else(broken)?;
+                if folder.unpack_size > MAX_NEXT_HEADER || packed > MAX_NEXT_HEADER {
                     return Err(Stop::Fail(broken()));
                 }
-                let length = usize::try_from(folder.unpack_size).map_err(|_| broken())?;
-                header = joined(window, position, length)?;
+                let length = usize::try_from(packed).map_err(|_| broken())?;
+                header = decode(folder, &joined(window, position, length)?)?;
             }
             _ => return Err(Stop::Fail(broken())),
         }
     }
     Err(Stop::Fail(broken()))
+}
+
+fn dictionary(size: u32, unpacked: u64) -> u32 {
+    size.min(u32::try_from(unpacked).unwrap_or(u32::MAX))
+        .max(SMALLEST_DICTIONARY)
+}
+
+fn decode(folder: &Folder, packed: &[u8]) -> Result<Vec<u8>, Error> {
+    let unknown = || Error::Archive("the 7z header uses an unknown method");
+    let size = usize::try_from(folder.unpack_size).map_err(|_| broken())?;
+    let mut output = Vec::with_capacity(size);
+    match (folder.coding, &folder.coder) {
+        (Coding::Copy, _) => output.extend_from_slice(packed.get(..size).ok_or_else(broken)?),
+        (Coding::Compressed, Some(coder)) if coder.id == LZMA => {
+            let properties: &[u8; LZMA_PROPERTIES] = coder
+                .properties
+                .as_slice()
+                .try_into()
+                .map_err(|_| broken())?;
+            let stated = u32::from_le_bytes(
+                properties[LZMA_DICTIONARY]
+                    .try_into()
+                    .map_err(|_| broken())?,
+            );
+            LzmaReader::new_with_props(
+                packed,
+                folder.unpack_size,
+                properties[0],
+                dictionary(stated, folder.unpack_size),
+                None,
+            )
+            .map_err(|_| broken())?
+            .take(folder.unpack_size)
+            .read_to_end(&mut output)
+            .map_err(|_| broken())?;
+        }
+        (Coding::Compressed, Some(coder)) if coder.id == LZMA2 => {
+            let &[bits] = coder.properties.as_slice() else {
+                return Err(broken());
+            };
+            if bits > LZMA2_LARGEST_DICTIONARY {
+                return Err(broken());
+            }
+            let stated = u64::from(LZMA2_DICTIONARY_BASE | u32::from(bits & 1))
+                << (u32::from(bits / 2) + LZMA2_DICTIONARY_SHIFT);
+            let stated = u32::try_from(stated).unwrap_or(u32::MAX);
+            Lzma2Reader::new(packed, dictionary(stated, folder.unpack_size), None)
+                .take(folder.unpack_size)
+                .read_to_end(&mut output)
+                .map_err(|_| broken())?;
+        }
+        _ => return Err(unknown()),
+    }
+    if output.len() != size {
+        return Err(broken());
+    }
+    Ok(output)
 }
 
 fn header_members(reader: &mut Reader<'_>, sizes: &[u64]) -> Result<Vec<Member>, Error> {

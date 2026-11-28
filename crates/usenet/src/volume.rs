@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 
@@ -116,18 +116,10 @@ impl Volume {
         Ok(())
     }
 
-    pub async fn read<C: Connect>(
-        &self,
-        pool: &Pool<C>,
-        offset: u64,
-        max: usize,
-    ) -> Result<Bytes, Error> {
-        let (index, inner) = self.locate(offset)?;
+    async fn article<C: Connect>(&self, pool: &Pool<C>, index: usize) -> Result<Bytes, Error> {
         let article = pool.body(&self.ids[index]).await?;
         self.check(index, &article)?;
-        let start = usize::try_from(inner).map_err(|_| Error::OutOfRange)?;
-        let end = start.saturating_add(max).min(article.data.len());
-        Ok(article.data.slice(start..end))
+        Ok(article.data)
     }
 }
 
@@ -150,6 +142,7 @@ pub struct Media {
     volumes: Arc<[Volume]>,
     entry: Entry,
     starts: Vec<u64>,
+    last: Mutex<Option<((usize, usize), Bytes)>>,
 }
 
 impl Media {
@@ -175,6 +168,7 @@ impl Media {
             volumes,
             entry,
             starts,
+            last: Mutex::new(None),
         })
     }
 
@@ -217,8 +211,28 @@ impl Media {
         let piece = self.entry.pieces[index];
         let inner = offset - self.starts[index];
         let remaining = usize::try_from(piece.length - inner).unwrap_or(usize::MAX);
-        self.volumes[piece.volume]
-            .read(pool, piece.offset + inner, max.min(remaining))
-            .await
+        let volume = &self.volumes[piece.volume];
+        let (article, within) = volume.locate(piece.offset + inner)?;
+        let key = (piece.volume, article);
+        let cached = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(last, _)| *last == key)
+            .map(|(_, data)| data.clone());
+        let data = match cached {
+            Some(data) => data,
+            None => {
+                let data = volume.article(pool, article).await?;
+                *self.last.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((key, data.clone()));
+                data
+            }
+        };
+        let start = usize::try_from(within).map_err(|_| Error::OutOfRange)?;
+        let end = start.saturating_add(max.min(remaining)).min(data.len());
+        data.get(start..end).ok_or(Error::Layout)?;
+        Ok(data.slice(start..end))
     }
 }

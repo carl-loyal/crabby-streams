@@ -268,9 +268,11 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         let cached = self.usenet_cached(&reply.body).await;
         if !cached && let Some(pool) = &self.direct {
             let hint = found.filename.as_deref();
-            return Ok(Usenet::Direct(
-                direct(pool, &reply.body, wanted, hint).await?,
-            ));
+            match direct(pool, &reply.body, wanted, hint).await {
+                Ok(direct) => return Ok(Usenet::Direct(direct)),
+                Err(error @ Error::Incomplete(_)) => return Err(error),
+                Err(_) => {}
+            }
         }
         let id = self
             .torbox

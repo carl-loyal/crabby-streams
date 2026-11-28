@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crabby_config::credentials::NntpLogin;
 use crabby_egress::{NewsStream, news_server};
@@ -16,6 +16,7 @@ use crate::nntp::{Article, Connection};
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const STAT_BATCH: usize = 100;
 const ATTEMPTS: usize = 2;
+const MAX_IDLE: Duration = Duration::from_secs(45);
 
 pub trait Connect: Send + Sync + 'static {
     type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
@@ -49,7 +50,7 @@ pub struct Pool<C: Connect> {
     login: Option<NntpLogin>,
     permits: Semaphore,
     size: usize,
-    idle: Mutex<Vec<Connection<C::Stream>>>,
+    idle: Mutex<Vec<(Connection<C::Stream>, Instant)>>,
 }
 
 impl<C: Connect> Pool<C> {
@@ -69,17 +70,23 @@ impl<C: Connect> Pool<C> {
     }
 
     fn take_idle(&self) -> Option<Connection<C::Stream>> {
-        self.idle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop()
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.retain(|(_, since)| since.elapsed() < MAX_IDLE);
+        idle.pop().map(|(connection, _)| connection)
     }
 
     fn give_back(&self, connection: Connection<C::Stream>) {
         self.idle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(connection);
+            .push((connection, Instant::now()));
+    }
+
+    fn drop_idle(&self) {
+        self.idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     async fn open(&self) -> Result<Connection<C::Stream>, Error> {
@@ -117,7 +124,12 @@ impl<C: Connect> Pool<C> {
                     self.give_back(connection);
                     return Err(error);
                 }
-                Err(error) if reused && matches!(error, Error::Io(_)) => last = error,
+                Err(error)
+                    if reused && matches!(error, Error::Io(_) | Error::Busy | Error::Protocol) =>
+                {
+                    self.drop_idle();
+                    last = error;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -141,7 +153,7 @@ impl<C: Connect> Pool<C> {
     pub async fn close(&self) {
         let connections: Vec<_> =
             std::mem::take(&mut *self.idle.lock().unwrap_or_else(PoisonError::into_inner));
-        for connection in connections {
+        for (connection, _) in connections {
             connection.quit().await;
         }
     }

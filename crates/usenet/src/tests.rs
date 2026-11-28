@@ -25,6 +25,8 @@ struct Server {
     commands_per_connection: Option<usize>,
     greeting: Option<&'static str>,
     limit: Option<usize>,
+    farewell: Option<&'static str>,
+    bodies: AtomicUsize,
 }
 
 impl Server {
@@ -50,6 +52,14 @@ impl Server {
         let mut served = 0;
         while let Ok(Some(line)) = lines.next_line().await {
             let mut reply = Vec::new();
+            if let Some(farewell) = self.farewell
+                && self
+                    .commands_per_connection
+                    .is_some_and(|limit| served >= limit)
+            {
+                let _ = write.write_all(format!("{farewell}\r\n").as_bytes()).await;
+                break;
+            }
             if let Some(user) = line.strip_prefix("AUTHINFO USER ") {
                 reply.extend_from_slice(if user == USER {
                     b"381 more\r\n"
@@ -70,6 +80,7 @@ impl Server {
                 .and_then(|rest| rest.strip_suffix('>'))
             {
                 served += 1;
+                self.bodies.fetch_add(1, Ordering::SeqCst);
                 match self.articles.lock().expect("articles").get(id) {
                     Some(body) => {
                         reply.extend_from_slice(b"222 0 body\r\n");
@@ -102,9 +113,10 @@ impl Server {
             if write.write_all(&reply).await.is_err() {
                 break;
             }
-            if self
-                .commands_per_connection
-                .is_some_and(|limit| served >= limit)
+            if self.farewell.is_none()
+                && self
+                    .commands_per_connection
+                    .is_some_and(|limit| served >= limit)
             {
                 break;
             }
@@ -595,6 +607,25 @@ fn sevenzip(files: &[(&str, &[u8])], coder: &[u8], encode_header: bool) -> Vec<u
     archive
 }
 
+fn wrap7(packed: &[u8], header: &[u8]) -> Vec<u8> {
+    let mut start = Vec::new();
+    start.extend_from_slice(&(packed.len() as u64).to_le_bytes());
+    start.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    start.extend_from_slice(&Crc32::of(header).to_le_bytes());
+    let mut archive = b"7z\xBC\xAF\x27\x1C\x00\x04".to_vec();
+    archive.extend_from_slice(&Crc32::of(&start).to_le_bytes());
+    archive.extend(start);
+    archive.extend_from_slice(packed);
+    archive.extend_from_slice(header);
+    archive
+}
+
+fn fixture_content(length: usize, factor: usize, offset: usize) -> Vec<u8> {
+    (0..length)
+        .map(|index| ((index * factor + offset) & 0xFF) as u8)
+        .collect()
+}
+
 fn members_of_rar(volumes: Vec<Vec<u8>>) -> Result<Vec<rar::Member>, Stop> {
     rar::members(&Memory(volumes))
 }
@@ -723,4 +754,221 @@ async fn archive_sets_stream_their_video() {
         .expect("opened");
     assert!(packed.entries.is_empty());
     assert_eq!(packed.refused, Some(Error::Compressed));
+}
+
+#[test]
+fn sevenzip_headers_with_lzma_and_lzma2_are_decoded() {
+    let clip = fixture_content(3000, 31, 7);
+    let info = fixture_content(500, 7, 3);
+    let archive = include_bytes!("../tests/data/lzma-header.7z").to_vec();
+    let third = archive.len() / 3;
+    let volumes = Memory(vec![
+        archive[..third].to_vec(),
+        archive[third..2 * third].to_vec(),
+        archive[2 * third..].to_vec(),
+    ]);
+    let members = sevenzip::members(&volumes).expect("members");
+    let found: Vec<_> = members
+        .iter()
+        .map(|member| (member.name.as_str(), member.size, member.stored))
+        .collect();
+    assert_eq!(
+        found,
+        vec![("Clip.mkv", 3000, true), ("Clip.nfo", 500, true)]
+    );
+    let read = |member: &rar::Member| {
+        let mut bytes = Vec::new();
+        for piece in &member.pieces {
+            let start = usize::try_from(piece.offset).expect("an offset");
+            let end = start + usize::try_from(piece.length).expect("a length");
+            bytes.extend_from_slice(&volumes.0[piece.volume][start..end]);
+        }
+        bytes
+    };
+    assert_eq!(read(&members[0]), clip);
+    assert_eq!(read(&members[1]), info);
+    let archive = include_bytes!("../tests/data/lzma2-header.7z").to_vec();
+    let members = sevenzip::members(&Memory(vec![archive])).expect("members");
+    assert_eq!(members.len(), 1);
+    assert_eq!(
+        (members[0].name.as_str(), members[0].size),
+        ("Clip.mkv", 3000)
+    );
+    assert!(members[0].stored);
+}
+
+#[test]
+fn crafted_sevenzip_headers_fail_without_a_panic() {
+    let mut header = vec![0x01, 0x04];
+    streams7(&mut header, 0, &[10], &[0x01, 0x00]);
+    header.pop();
+    header.extend_from_slice(&[0x07, 0x0B, 1, 0, 1, 0x01, 0x00, 0x0C, 10, 0x00, 0x00]);
+    header.extend_from_slice(&[0x05, 1, 0x00, 0x00]);
+    let archive = wrap7(&[0; 10], &header);
+    assert!(matches!(
+        sevenzip::members(&Memory(vec![archive])),
+        Err(Stop::Fail(Error::Archive(_)))
+    ));
+}
+
+#[test]
+fn sevenzip_folders_with_several_packed_streams_keep_their_offsets() {
+    let mut header = vec![0x01, 0x04];
+    header.extend_from_slice(&[0x06, 0, 3, 0x09, 10, 10, 20, 0x00]);
+    header.extend_from_slice(&[0x07, 0x0B, 2, 0]);
+    header.extend_from_slice(&[1, 0x14, 0x03, 0x03, 0x01, 0x1B, 2, 1, 0, 1]);
+    header.extend_from_slice(&[1, 0x01, 0x00]);
+    header.extend_from_slice(&[0x0C, 30, 20, 0x00, 0x00]);
+    let mut names = vec![0];
+    for name in ["a.bin", "b.mkv"] {
+        for unit in name.encode_utf16() {
+            names.extend_from_slice(&unit.to_le_bytes());
+        }
+        names.extend_from_slice(&[0, 0]);
+    }
+    header.extend_from_slice(&[0x05, 2, 0x11]);
+    number7(names.len() as u64, &mut header);
+    header.extend(names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    let archive = wrap7(&[0; 40], &header);
+    let members = sevenzip::members(&Memory(vec![archive])).expect("members");
+    assert!(!members[0].stored);
+    assert_eq!(members[1].name, "b.mkv");
+    assert!(members[1].stored);
+    assert_eq!(
+        members[1].pieces,
+        vec![Piece {
+            volume: 0,
+            offset: 52,
+            length: 20
+        }]
+    );
+}
+
+#[test]
+fn a_huge_rar_size_fails_without_a_panic() {
+    let mut volume = b"Rar!\x1a\x07\x00".to_vec();
+    volume.extend(rar4_header(0x73, 0, &[0; 6]));
+    let mut body = Vec::new();
+    body.extend_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.push(3);
+    body.extend_from_slice(&[0; 8]);
+    body.extend_from_slice(&[29, 0x30]);
+    body.extend_from_slice(&5u16.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(b"a.mkv");
+    volume.extend(rar4_header(0x74, 0x8100, &body));
+    let result = members_of_rar(vec![volume]);
+    assert!(
+        matches!(&result, Err(Stop::Fail(Error::Archive(_))))
+            || matches!(&result, Ok(members) if !members[0].complete()),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn many_rar_volumes_open_from_their_first_articles() {
+    let content = data(80 * 3 * PART, 6);
+    for rar5 in [false, true] {
+        let mut articles = HashMap::new();
+        let volumes = if rar5 {
+            rar5_volumes("Long.Movie.mkv", &content, 80, false)
+        } else {
+            rar4_volumes("Long.Movie.mkv", &content, 80, 0x30)
+        };
+        let files: Vec<NzbFile> = volumes
+            .iter()
+            .enumerate()
+            .map(|(index, volume)| {
+                post(
+                    &mut articles,
+                    &format!("Long.Movie.part{:03}.rar", index + 1),
+                    volume,
+                )
+            })
+            .collect();
+        let server = Server::with(articles);
+        let pool = pool(&server, 4);
+        let set = &sets(&files)[0];
+        let opened = open(&pool, &files, set).await.expect("opened");
+        let end_block_of_the_last_volume = 1;
+        assert_eq!(
+            server.bodies.load(Ordering::SeqCst),
+            80 + end_block_of_the_last_volume,
+            "rar5 {rar5}"
+        );
+        let media = opened.media(0).expect("media");
+        assert_eq!(media.size(), content.len() as u64);
+    }
+}
+
+#[tokio::test]
+async fn small_reads_fetch_each_article_once() {
+    let mut articles = HashMap::new();
+    let original = data(6 * PART, 3);
+    let files = vec![post(&mut articles, "Clip.mkv", &original)];
+    let server = Server::with(articles);
+    let pool = pool(&server, 2);
+    let opened = open(&pool, &files, &sets(&files)[0]).await.expect("opened");
+    let media = opened.media(0).expect("media");
+    let before = server.bodies.load(Ordering::SeqCst);
+    assert_eq!(read_all(&pool, &media).await, original);
+    assert_eq!(server.bodies.load(Ordering::SeqCst) - before, 6);
+}
+
+#[tokio::test]
+async fn stale_idle_connections_are_replaced() {
+    for farewell in [None, Some("400 Idle timeout")] {
+        let mut articles = HashMap::new();
+        let file = post(&mut articles, "movie.mkv", &data(6 * PART, 1));
+        let server = Arc::new(Server {
+            articles: Mutex::new(articles),
+            commands_per_connection: Some(1),
+            farewell,
+            ..Server::default()
+        });
+        let pool = pool(&server, 3);
+        let mut tasks = tokio::task::JoinSet::new();
+        for segment in file.segments[..3].iter().cloned() {
+            let pool = Arc::clone(&pool);
+            tasks.spawn(async move { pool.body(&segment.id).await.is_ok() });
+        }
+        while let Some(result) = tasks.join_next().await {
+            assert!(result.expect("a task"));
+        }
+        for segment in &file.segments[3..] {
+            assert!(pool.body(&segment.id).await.is_ok(), "{farewell:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn unnamed_files_need_video_bytes() {
+    let mut articles = HashMap::new();
+    let mut noise = post(&mut articles, "0a1b2c3d", &data(3 * PART, 2));
+    let mut matroska = vec![0x1A, 0x45, 0xDF, 0xA3];
+    matroska.extend(data(3 * PART, 4));
+    let mut video = post(&mut articles, "9f8e7d6c", &matroska);
+    for file in [&mut noise, &mut video] {
+        for segment in &mut file.segments {
+            segment.bytes = 60 * 1024 * 1024;
+        }
+    }
+    let files = vec![noise, video];
+    let server = Server::with(articles);
+    let pool = pool(&server, 2);
+    let sets = sets(&files);
+    let noise = open(&pool, &files, &sets[0]).await.expect("opened");
+    assert!(noise.entries.is_empty());
+    assert_eq!(noise.refused, Some(Error::NoMedia));
+    let video = open(&pool, &files, &sets[1]).await.expect("opened");
+    assert_eq!(video.entries.len(), 1);
+    let split = NzbFile {
+        subject: "[1/1] - \"Movie.mkv.001\" yEnc (1/1)".to_owned(),
+        segments: Vec::new(),
+    };
+    assert!(super::sets(&[split]).is_empty());
 }

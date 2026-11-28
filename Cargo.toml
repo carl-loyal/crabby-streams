@@ -28,6 +28,9 @@ crabby-sources = { path = "crates/sources" }
 crabby-store = { path = "crates/store" }
 crabby-trash = { path = "crates/trash" }
 crabby-usenet = { path = "crates/usenet" }
+lzma-rust2 = { version = "0.26.0", default-features = false, features = [
+  "std",
+] }
 ffmpeg-next = { version = "9.1.0", default-features = false, features = [
   "codec",
   "filter",

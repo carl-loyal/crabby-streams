@@ -396,6 +396,7 @@ dependencies = [
  "bytes",
  "crabby-config",
  "crabby-egress",
+ "lzma-rust2",
  "tokio",
 ]
 
@@ -922,6 +923,12 @@ checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 dependencies = [
  "hashbrown",
 ]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c7861572250348d13073a9035c6a83f3e583ec9a76a65ce92f338fe1107d8f5"
 
 [[package]]
 name = "matchit"
