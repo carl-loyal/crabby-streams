@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use crabby_config::{Encoder, media};
@@ -28,7 +28,8 @@ const MAX_QUEUED_PACKETS: usize = 1024;
 const MAX_HELD_PACKETS: usize = 4096;
 const SOFTWARE_PRESET: &str = "veryfast";
 const QSV_PRESET: &str = "veryfast";
-const PROBE_ENCODER: &str = "h264_qsv";
+const PROBE_ENCODERS: [&str; 2] = ["h264_qsv", "hevc_qsv"];
+const PROBE_RETRY: Duration = Duration::from_secs(60);
 const PROBE_WIDTH: u32 = 256;
 const PROBE_HEIGHT: u32 = 144;
 const PROBE_FRAME_RATE: i32 = 25;
@@ -173,10 +174,14 @@ fn micros(duration: Duration) -> i64 {
 }
 
 fn hardware_opens() -> bool {
-    if crate::init().is_err() {
-        return false;
-    }
-    let Some(codec) = encoder::find_by_name(PROBE_ENCODER) else {
+    crate::init().is_ok()
+        && PROBE_ENCODERS
+            .iter()
+            .all(|name| hardware_encoder_opens(name))
+}
+
+fn hardware_encoder_opens(name: &str) -> bool {
+    let Some(codec) = encoder::find_by_name(name) else {
         return false;
     };
     let Ok(mut video) = codec::context::Context::new_with_codec(codec)
@@ -197,11 +202,23 @@ fn hardware_opens() -> bool {
 }
 
 pub fn usable_encoder() -> Encoder {
-    static USABLE: OnceLock<Encoder> = OnceLock::new();
-    *USABLE.get_or_init(|| match media::ENCODER {
-        Encoder::Qsv if !hardware_opens() => Encoder::Software,
-        configured => configured,
-    })
+    static PROBED: Mutex<Option<(Encoder, Instant)>> = Mutex::new(None);
+    if media::ENCODER != Encoder::Qsv {
+        return media::ENCODER;
+    }
+    let mut probed = PROBED.lock().unwrap_or_else(PoisonError::into_inner);
+    match *probed {
+        Some((Encoder::Qsv, _)) => return Encoder::Qsv,
+        Some((found, at)) if at.elapsed() < PROBE_RETRY => return found,
+        _ => {}
+    }
+    let found = if hardware_opens() {
+        Encoder::Qsv
+    } else {
+        Encoder::Software
+    };
+    *probed = Some((found, Instant::now()));
+    found
 }
 
 fn video_encoders(codec: VideoCodec, preferred: Encoder) -> Vec<(&'static str, Encoder)> {

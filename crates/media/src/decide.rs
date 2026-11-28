@@ -852,8 +852,8 @@ fn video_encoder(list: &str, encoder: Encoder) -> Option<VideoCodec> {
             _ => None,
         });
     let first = listed.next()?;
-    let software_h264 = encoder == Encoder::Software
-        && (first == VideoCodec::H264 || listed.any(|codec| codec == VideoCodec::H264));
+    let software_h264 =
+        encoder == Encoder::Software && listed.any(|codec| codec == VideoCodec::H264);
     Some(if software_h264 {
         VideoCodec::H264
     } else {
