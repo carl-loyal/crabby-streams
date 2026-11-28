@@ -28,7 +28,8 @@ const MAX_QUEUED_PACKETS: usize = 1024;
 const MAX_HELD_PACKETS: usize = 4096;
 const SOFTWARE_PRESET: &str = "veryfast";
 const QSV_PRESET: &str = "veryfast";
-const PROBE_ENCODERS: [&str; 2] = ["h264_qsv", "hevc_qsv"];
+const PROBE_H264: &str = "h264_qsv";
+const PROBE_HEVC: &str = "hevc_qsv";
 const PROBE_RETRY: Duration = Duration::from_secs(60);
 const PROBE_WIDTH: u32 = 256;
 const PROBE_HEIGHT: u32 = 144;
@@ -173,11 +174,30 @@ fn micros(duration: Duration) -> i64 {
     i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
 }
 
-fn hardware_opens() -> bool {
-    crate::init().is_ok()
-        && PROBE_ENCODERS
-            .iter()
-            .all(|name| hardware_encoder_opens(name))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hardware {
+    pub h264: bool,
+    pub hevc: bool,
+}
+
+impl Hardware {
+    const ALL: Self = Self {
+        h264: true,
+        hevc: true,
+    };
+
+    fn probe() -> Self {
+        if crate::init().is_err() {
+            return Self {
+                h264: false,
+                hevc: false,
+            };
+        }
+        Self {
+            h264: hardware_encoder_opens(PROBE_H264),
+            hevc: hardware_encoder_opens(PROBE_HEVC),
+        }
+    }
 }
 
 fn hardware_encoder_opens(name: &str) -> bool {
@@ -201,24 +221,41 @@ fn hardware_encoder_opens(name: &str) -> bool {
     video.open_as(codec).is_ok()
 }
 
-pub fn usable_encoder() -> Encoder {
-    static PROBED: Mutex<Option<(Encoder, Instant)>> = Mutex::new(None);
-    if media::ENCODER != Encoder::Qsv {
-        return media::ENCODER;
-    }
+pub fn hardware() -> Hardware {
+    static PROBED: Mutex<Option<(Hardware, Instant)>> = Mutex::new(None);
     let mut probed = PROBED.lock().unwrap_or_else(PoisonError::into_inner);
     match *probed {
-        Some((Encoder::Qsv, _)) => return Encoder::Qsv,
+        Some((Hardware::ALL, _)) => return Hardware::ALL,
         Some((found, at)) if at.elapsed() < PROBE_RETRY => return found,
         _ => {}
     }
-    let found = if hardware_opens() {
-        Encoder::Qsv
-    } else {
-        Encoder::Software
-    };
+    let found = Hardware::probe();
     *probed = Some((found, Instant::now()));
     found
+}
+
+pub fn usable_encoder() -> Encoder {
+    decision_encoder(media::ENCODER, hardware)
+}
+
+pub fn session_encoder() -> Encoder {
+    plan_encoder(media::ENCODER, hardware)
+}
+
+pub(crate) fn decision_encoder(configured: Encoder, probe: impl FnOnce() -> Hardware) -> Encoder {
+    if configured != Encoder::Qsv || probe() == Hardware::ALL {
+        configured
+    } else {
+        Encoder::Software
+    }
+}
+
+pub(crate) fn plan_encoder(configured: Encoder, probe: impl FnOnce() -> Hardware) -> Encoder {
+    if configured != Encoder::Qsv || probe().h264 {
+        configured
+    } else {
+        Encoder::Software
+    }
 }
 
 fn video_encoders(codec: VideoCodec, preferred: Encoder) -> Vec<(&'static str, Encoder)> {

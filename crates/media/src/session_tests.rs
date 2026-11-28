@@ -473,3 +473,29 @@ fn hevc_fmp4_and_anamorphic_sources_keep_their_tags() {
     assert_eq!(kinds(&encoded), vec!["hevc", "aac"]);
     assert_eq!(anamorphic(&encoded), (Some(true), Some("hvc1".to_owned())));
 }
+
+#[test]
+fn the_decision_and_the_plan_use_the_hardware_encoders_that_open() {
+    use crate::session::{decision_encoder, plan_encoder};
+    let cases = [
+        (true, true, Encoder::Qsv, Encoder::Qsv),
+        (true, false, Encoder::Software, Encoder::Qsv),
+        (false, true, Encoder::Software, Encoder::Software),
+        (false, false, Encoder::Software, Encoder::Software),
+    ];
+    for (h264, hevc, decision, plan) in cases {
+        let found = || Hardware { h264, hevc };
+        assert_eq!(
+            decision_encoder(Encoder::Qsv, found),
+            decision,
+            "{h264} {hevc}"
+        );
+        assert_eq!(plan_encoder(Encoder::Qsv, found), plan, "{h264} {hevc}");
+    }
+    let unused = || -> Hardware { panic!("a probe for the software encoder") };
+    assert_eq!(
+        decision_encoder(Encoder::Software, unused),
+        Encoder::Software
+    );
+    assert_eq!(plan_encoder(Encoder::Software, unused), Encoder::Software);
+}

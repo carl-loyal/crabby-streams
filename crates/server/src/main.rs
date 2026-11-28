@@ -30,7 +30,8 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
-use crabby_config::{anime, credentials, library, media, oidc, usenet};
+use crabby_config::{Encoder, anime, credentials, library, media, oidc, usenet};
+use crabby_media::Hardware;
 use crabby_meta::{Live, Meta, Source};
 use crabby_sources::Resolver;
 use crabby_store::Store;
@@ -377,10 +378,19 @@ async fn cleanup_loop<H: crabby_sources::Http>(resolver: Arc<Resolver<H>>) {
 
 async fn serve() -> Result<(), Box<dyn Error>> {
     crabby_media::init()?;
-    if crabby_media::usable_encoder() != media::ENCODER {
-        eprintln!(
-            "{NAME}: the hardware encoders for h264 and hevc cannot both be used, so transcodes prefer h264"
-        );
+    if media::ENCODER == Encoder::Qsv {
+        match crabby_media::hardware() {
+            Hardware {
+                h264: true,
+                hevc: true,
+            } => {}
+            Hardware { h264: true, .. } => eprintln!(
+                "{NAME}: the hardware encoder for hevc cannot be used, so transcodes use the hardware encoder for h264"
+            ),
+            _ => eprintln!(
+                "{NAME}: the hardware encoder for h264 cannot be used, so transcodes use the software encoders"
+            ),
+        }
     }
     let credentials = credentials::load()?;
     let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
