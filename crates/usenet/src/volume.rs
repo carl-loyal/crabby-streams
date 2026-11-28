@@ -198,6 +198,21 @@ impl Media {
         ids
     }
 
+    pub fn span_end(&self, offset: u64) -> Result<u64, Error> {
+        if offset >= self.entry.size {
+            return Err(Error::OutOfRange);
+        }
+        let index = self.starts.partition_point(|&start| start <= offset) - 1;
+        let piece = self.entry.pieces[index];
+        let inner = offset - self.starts[index];
+        let volume = &self.volumes[piece.volume];
+        let (_, within) = volume.locate(piece.offset + inner)?;
+        let in_article = volume.part_size - within;
+        let in_volume = volume.size - (piece.offset + inner);
+        let in_piece = piece.length - inner;
+        Ok(offset + in_article.min(in_volume).min(in_piece))
+    }
+
     pub async fn read<C: Connect>(
         &self,
         pool: &Pool<C>,

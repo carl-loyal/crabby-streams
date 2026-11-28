@@ -1,0 +1,21 @@
+[package]
+name = "crabby-pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+crabby-config.workspace = true
+crabby-egress.workspace = true
+crabby-media.workspace = true
+crabby-usenet.workspace = true
+futures-core.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "test-util"] }
+
+[lints]
+workspace = true

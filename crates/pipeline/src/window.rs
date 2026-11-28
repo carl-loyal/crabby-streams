@@ -1,0 +1,197 @@
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use futures_core::Stream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+
+use crate::Error;
+use crate::spans::Spans;
+use crate::stop::Task;
+
+const MAX_QUEUED_CHUNKS: usize = 4096;
+
+pub trait Upstream: Send + Sync + 'static {
+    fn size(&self) -> u64;
+
+    fn fetch(&self, sink: &mut Sink, end: u64) -> impl Future<Output = Result<(), Error>> + Send;
+}
+
+#[derive(Debug)]
+pub struct Chunk {
+    pub offset: u64,
+    pub data: Bytes,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Chunk {
+    pub fn end(&self) -> u64 {
+        self.offset + self.data.len() as u64
+    }
+}
+
+#[derive(Debug)]
+pub struct Reservation(OwnedSemaphorePermit);
+
+type Item = Result<Chunk, Error>;
+
+#[derive(Debug)]
+pub struct Sink {
+    sender: mpsc::Sender<Item>,
+    budget: Arc<Semaphore>,
+    window: u64,
+    offset: u64,
+    end: u64,
+}
+
+impl Sink {
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    fn permits(&self, length: u64) -> u32 {
+        u32::try_from(length.clamp(1, self.window)).unwrap_or(u32::MAX)
+    }
+
+    pub async fn reserve(&self, length: u64) -> Result<Reservation, Error> {
+        Arc::clone(&self.budget)
+            .acquire_many_owned(self.permits(length))
+            .await
+            .map(Reservation)
+            .map_err(|_| Error::Stopped)
+    }
+
+    pub fn try_reserve(&self, length: u64) -> Option<Reservation> {
+        Arc::clone(&self.budget)
+            .try_acquire_many_owned(self.permits(length))
+            .ok()
+            .map(Reservation)
+    }
+
+    pub async fn send(&mut self, reservation: Reservation, mut data: Bytes) -> Result<(), Error> {
+        let room = self.end.saturating_sub(self.offset);
+        if data.len() as u64 > room {
+            data.truncate(usize::try_from(room).unwrap_or(usize::MAX));
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        let chunk = Chunk {
+            offset: self.offset,
+            data,
+            _permit: reservation.0,
+        };
+        self.offset = chunk.end();
+        self.sender
+            .send(Ok(chunk))
+            .await
+            .map_err(|_| Error::Stopped)
+    }
+
+    pub async fn push(&mut self, data: Bytes) -> Result<(), Error> {
+        let reservation = self.reserve(data.len() as u64).await?;
+        self.send(reservation, data).await
+    }
+}
+
+#[derive(Debug)]
+pub struct Feed {
+    receiver: mpsc::Receiver<Item>,
+    next: u64,
+    end: u64,
+    _task: Task<()>,
+}
+
+impl Feed {
+    pub fn start<U: Upstream>(
+        upstream: Arc<U>,
+        spans: Option<Arc<Spans>>,
+        start: u64,
+        end: u64,
+        window: u64,
+    ) -> Self {
+        let end = end.min(upstream.size());
+        let start = start.min(end);
+        let (sender, receiver) = mpsc::channel(MAX_QUEUED_CHUNKS);
+        let window = window.max(1);
+        let permits = usize::try_from(window)
+            .unwrap_or(usize::MAX)
+            .min(Semaphore::MAX_PERMITS);
+        let mut sink = Sink {
+            sender,
+            budget: Arc::new(Semaphore::new(permits)),
+            window: window.min(permits as u64),
+            offset: start,
+            end,
+        };
+        let task = Task::spawn(async move {
+            if let Err(error) = run(upstream.as_ref(), spans.as_deref(), &mut sink).await {
+                let _ = sink.sender.send(Err(error)).await;
+            }
+        });
+        Self {
+            receiver,
+            next: start,
+            end,
+            _task: task,
+        }
+    }
+
+    pub fn next_offset(&self) -> u64 {
+        self.next
+    }
+
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    fn accept(&mut self, item: Option<Item>) -> Option<Item> {
+        match item {
+            Some(Ok(chunk)) if chunk.offset != self.next => Some(Err(Error::Layout)),
+            Some(Ok(chunk)) => {
+                self.next = chunk.end();
+                Some(Ok(chunk))
+            }
+            None if self.next < self.end => Some(Err(Error::Truncated)),
+            other => other,
+        }
+    }
+
+    pub async fn recv(&mut self) -> Option<Item> {
+        let item = self.receiver.recv().await;
+        self.accept(item)
+    }
+}
+
+impl Stream for Feed {
+    type Item = Result<Bytes, Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.receiver
+            .poll_recv(context)
+            .map(|item| self.accept(item).map(|item| item.map(|chunk| chunk.data)))
+    }
+}
+
+async fn run<U: Upstream>(
+    upstream: &U,
+    spans: Option<&Spans>,
+    sink: &mut Sink,
+) -> Result<(), Error> {
+    while sink.offset < sink.end {
+        let at = sink.offset;
+        if let Some(data) = spans.and_then(|spans| spans.get(at)) {
+            sink.push(data).await?;
+            continue;
+        }
+        let stop = spans
+            .and_then(|spans| spans.next_start(at))
+            .map_or(sink.end, |next| next.min(sink.end));
+        upstream.fetch(sink, stop).await?;
+        if sink.offset < stop {
+            return Err(Error::Truncated);
+        }
+    }
+    Ok(())
+}

@@ -482,3 +482,64 @@ fn news_addresses_alternate_between_families() {
     );
     assert!(crate::interleave(Vec::new()).is_empty());
 }
+
+fn partial_response(range: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 206 Partial Content\r\ncontent-range: {range}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+async fn read_body(mut body: crate::Body) -> Result<Vec<u8>, Error> {
+    let mut data = Vec::new();
+    while let Some(chunk) = body.next().await {
+        data.extend_from_slice(&chunk?);
+    }
+    Ok(data)
+}
+
+#[tokio::test]
+async fn ranges_ask_for_an_end_and_no_encoding() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let server = answer_once(listener, partial_response("bytes 2-5/10", "cdef"));
+    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let body = client
+        .range(&format!("http://{address}/file"), 2, 6)
+        .await
+        .expect("a partial response");
+    assert_eq!(body.remaining(), 4);
+    assert_eq!(read_body(body).await.expect("the body"), b"cdef");
+    let head = server.await.expect("read the request");
+    assert!(head.contains("range: bytes=2-5\r\n"), "{head}");
+    assert!(head.contains("accept-encoding: identity\r\n"), "{head}");
+}
+
+#[tokio::test]
+async fn ranges_refuse_other_answers() {
+    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let server = answer_once(listener, partial_response("bytes 0-3/10", "abcd"));
+    let wrong = client.range(&format!("http://{address}/file"), 2, 6).await;
+    assert!(matches!(wrong, Err(Error::Range)), "{wrong:?}");
+    server.await.expect("read the request");
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let server = answer_once(listener, ok_response());
+    let whole = client.range(&format!("http://{address}/file"), 2, 6).await;
+    assert!(matches!(whole, Err(Error::Status(_))), "{whole:?}");
+    server.await.expect("read the request");
+    let empty = client.range("http://127.0.0.1:1/file", 4, 4).await;
+    assert!(matches!(empty, Err(Error::Range)), "{empty:?}");
+}
+
+#[tokio::test]
+async fn ranges_stop_at_the_requested_end() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let server = answer_once(listener, partial_response("bytes 0-1/10", "abcdef"));
+    let client = Anonymous::for_plain_http_tests().expect("make the client");
+    let body = client
+        .range(&format!("http://{address}/file"), 0, 2)
+        .await
+        .expect("a partial response");
+    assert_eq!(read_body(body).await.expect("the body"), b"ab");
+    server.await.expect("read the request");
+}

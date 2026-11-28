@@ -1,4 +1,5 @@
 use std::fmt;
+use std::pin::Pin;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -9,8 +10,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
 use wreq::header::{
-    ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE,
-    IF_NONE_MATCH, RANGE,
+    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, HeaderName,
+    HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, RANGE,
 };
 use wreq::redirect::{Action, Attempt, Policy};
 use wreq::{Method, StatusCode};
@@ -24,6 +25,7 @@ const HTTPS_PORT: u16 = 443;
 const ROOT_PATH: &str = "/";
 const JSON: &str = "application/json";
 const FORM: &str = "application/x-www-form-urlencoded";
+const IDENTITY: &str = "identity";
 const ALLOWED_HEADERS: [HeaderName; 6] = [
     ACCEPT,
     ACCEPT_LANGUAGE,
@@ -46,6 +48,8 @@ pub enum Error {
     Status(StatusCode),
     RateLimited(Duration),
     TooLarge(u64),
+    Range,
+    Truncated,
 }
 
 impl From<wreq::Error> for Error {
@@ -79,6 +83,8 @@ impl fmt::Display for Error {
                 write!(formatter, "the response is larger than {limit} bytes")
             }
             Self::Status(status) => write!(formatter, "the server answered with {status}"),
+            Self::Range => formatter.write_str("the server did not send the requested range"),
+            Self::Truncated => formatter.write_str("the response ended before the requested range"),
             Self::RateLimited(wait) => write!(
                 formatter,
                 "the server limits the requests for {} seconds",
@@ -373,6 +379,54 @@ impl Response {
     }
 }
 
+type Chunks = Pin<Box<dyn Stream<Item = Result<Bytes, wreq::Error>> + Send>>;
+
+pub struct Body {
+    chunks: Chunks,
+    remaining: u64,
+}
+
+impl fmt::Debug for Body {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Body")
+            .field("remaining", &self.remaining)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Body {
+    pub fn remaining(&self) -> u64 {
+        self.remaining
+    }
+
+    pub async fn next(&mut self) -> Option<Result<Bytes, Error>> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let chunks = &mut self.chunks;
+        let Some(chunk) = std::future::poll_fn(|context| chunks.as_mut().poll_next(context)).await
+        else {
+            return Some(Err(Error::Truncated));
+        };
+        Some(chunk.map_err(Error::from).map(|mut chunk| {
+            if chunk.len() as u64 > self.remaining {
+                chunk.truncate(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+            }
+            self.remaining -= chunk.len() as u64;
+            chunk
+        }))
+    }
+}
+
+fn content_range_starts(headers: &HeaderMap, start: u64, last: u64) -> bool {
+    let expected = format!("bytes {start}-{last}/");
+    headers
+        .get(CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with(&expected))
+}
+
 #[derive(Clone)]
 pub struct Anonymous {
     client: wreq::Client,
@@ -417,6 +471,31 @@ impl Anonymous {
 
     pub fn get(&self, url: &str) -> Result<Request<'_>, Error> {
         self.request(Method::GET, url)
+    }
+
+    pub async fn range(&self, url: &str, start: u64, end: u64) -> Result<Body, Error> {
+        let last = end
+            .checked_sub(1)
+            .filter(|&last| last >= start)
+            .ok_or(Error::Range)?;
+        let mut request = self.get(url)?;
+        let range = HeaderValue::try_from(format!("bytes={start}-{last}"))
+            .map_err(|error| Error::Encode(error.to_string()))?;
+        request.headers.insert(RANGE, range);
+        request
+            .headers
+            .insert(ACCEPT_ENCODING, HeaderValue::from_static(IDENTITY));
+        let response = request.send().await?;
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(Error::Status(response.status()));
+        }
+        if !content_range_starts(response.headers(), start, last) {
+            return Err(Error::Range);
+        }
+        Ok(Body {
+            chunks: Box::pin(response.0.bytes_stream()),
+            remaining: end - start,
+        })
     }
 
     #[cfg(test)]

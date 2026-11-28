@@ -398,6 +398,11 @@ async fn a_plain_file_reads_back_and_reports_missing_articles() {
     assert_eq!(opened.entries[0].name, "Clip.2011.mkv");
     let media = opened.media(0).expect("media");
     assert_eq!(read_all(&pool, &media).await, original);
+    let part = PART as u64;
+    assert_eq!(media.span_end(0), Ok(part));
+    assert_eq!(media.span_end(part + 5), Ok(2 * part));
+    assert_eq!(media.span_end(5 * part + 1), Ok(media.size()));
+    assert_eq!(media.span_end(media.size()), Err(Error::OutOfRange));
     assert_eq!(missing(&pool, &media).await, Ok(0));
     server.remove(&files[0].segments[3].id);
     assert_eq!(missing(&pool, &media).await, Ok(1));

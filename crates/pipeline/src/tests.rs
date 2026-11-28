@@ -1,0 +1,475 @@
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use crabby_media::Segment;
+use tokio::runtime::Handle;
+
+use crate::upstream::ordered;
+use crate::{
+    Error, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline, Transcoders,
+    Upstream, near_end,
+};
+
+const FILE_BYTES: usize = 10_000;
+const CHUNK_BYTES: usize = 100;
+const SMALL_WINDOW: u64 = 1_000;
+const LARGE_WINDOW: u64 = 1 << 20;
+const SETTLE: Duration = Duration::from_millis(100);
+const SPAN_BUDGET: u64 = 4_096;
+
+fn pattern(length: usize) -> Bytes {
+    (0..length)
+        .map(|index| (index % 251) as u8)
+        .collect::<Vec<_>>()
+        .into()
+}
+
+struct Guard(Arc<AtomicBool>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct Memory {
+    data: Bytes,
+    stall: bool,
+    sent: AtomicU64,
+    dropped: Arc<AtomicBool>,
+    requests: Mutex<Vec<(u64, u64)>>,
+}
+
+impl Memory {
+    fn new(data: Bytes) -> Arc<Self> {
+        Arc::new(Self {
+            data,
+            ..Self::default()
+        })
+    }
+
+    fn requests(&self) -> Vec<(u64, u64)> {
+        self.requests.lock().expect("the requests").clone()
+    }
+}
+
+impl Upstream for Memory {
+    fn size(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
+        self.requests
+            .lock()
+            .expect("the requests")
+            .push((sink.offset(), end));
+        let _guard = Guard(Arc::clone(&self.dropped));
+        if self.stall {
+            std::future::pending::<()>().await;
+        }
+        while sink.offset() < end {
+            let at = usize::try_from(sink.offset()).expect("an offset");
+            let stop = (at + CHUNK_BYTES).min(usize::try_from(end).expect("an end"));
+            sink.push(self.data.slice(at..stop)).await?;
+            self.sent.fetch_max(stop as u64, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
+async fn collect(mut feed: Feed) -> Result<Vec<Bytes>, Error> {
+    let mut chunks = Vec::new();
+    while let Some(chunk) = feed.recv().await {
+        chunks.push(chunk?.data);
+    }
+    Ok(chunks)
+}
+
+fn shares(chunk: &Bytes, data: &Bytes) -> bool {
+    let start = data.as_ptr() as usize;
+    let at = chunk.as_ptr() as usize;
+    at >= start && at + chunk.len() <= start + data.len()
+}
+
+#[tokio::test]
+async fn a_feed_sends_the_upstream_bytes_in_order_without_copies() {
+    let data = pattern(FILE_BYTES);
+    let upstream = Memory::new(data.clone());
+    let feed = Feed::start(Arc::clone(&upstream), None, 250, 7_250, SMALL_WINDOW);
+    let chunks = collect(feed).await.expect("the chunks");
+    assert!(chunks.iter().all(|chunk| shares(chunk, &data)));
+    assert_eq!(chunks.concat(), data[250..7_250]);
+    assert_eq!(upstream.requests(), vec![(250, 7_250)]);
+}
+
+#[tokio::test]
+async fn a_slow_reader_holds_the_upstream_at_the_window() {
+    let upstream = Memory::new(pattern(FILE_BYTES));
+    let mut feed = Feed::start(Arc::clone(&upstream), None, 0, 10_000, SMALL_WINDOW);
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(upstream.sent.load(Ordering::SeqCst), SMALL_WINDOW);
+    let first = feed.recv().await.expect("a chunk").expect("the bytes");
+    drop(first);
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(
+        upstream.sent.load(Ordering::SeqCst),
+        SMALL_WINDOW + CHUNK_BYTES as u64
+    );
+    drop(feed);
+    tokio::time::sleep(SETTLE).await;
+    assert!(upstream.dropped.load(Ordering::SeqCst));
+    assert!(upstream.sent.load(Ordering::SeqCst) < FILE_BYTES as u64);
+}
+
+#[tokio::test]
+async fn a_feed_uses_the_spans_in_memory() {
+    let data = pattern(FILE_BYTES);
+    let upstream = Memory::new(data.clone());
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    assert!(spans.insert(1_000, data.slice(1_000..2_000)));
+    assert!(spans.insert(9_500, data.slice(9_500..)));
+    let feed = Feed::start(
+        Arc::clone(&upstream),
+        Some(spans),
+        500,
+        10_000,
+        LARGE_WINDOW,
+    );
+    let chunks = collect(feed).await.expect("the chunks");
+    assert_eq!(chunks.concat(), data[500..]);
+    assert_eq!(upstream.requests(), vec![(500, 1_000), (2_000, 9_500)]);
+}
+
+#[test]
+fn spans_keep_no_overlap_and_respect_the_budget() {
+    let data = pattern(FILE_BYTES);
+    let spans = Spans::new(300);
+    assert!(spans.insert(100, data.slice(100..200)));
+    assert!(spans.insert(150, data.slice(150..260)));
+    assert!(spans.insert(50, data.slice(50..120)));
+    assert_eq!(spans.bytes(), 210);
+    assert_eq!(spans.get(55).expect("a span"), data[55..100]);
+    assert_eq!(spans.get(120).expect("a span"), data[120..200]);
+    assert_eq!(spans.get(255).expect("a span"), data[255..260]);
+    assert_eq!(spans.get(260), None);
+    assert_eq!(spans.next_start(100), Some(200));
+    assert!(!spans.insert(1_000, data.slice(1_000..1_100)));
+    assert!(!spans.is_full());
+}
+
+fn reader(upstream: &Arc<Memory>, spans: &Arc<Spans>, stop: &Arc<Stop>) -> Reader<Memory> {
+    Reader::new(
+        Arc::clone(upstream),
+        Arc::clone(spans),
+        Arc::clone(stop),
+        Handle::current(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_reads_seeks_and_keeps_the_head_and_the_index() {
+    let data = pattern(FILE_BYTES);
+    let upstream = Memory::new(data.clone());
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    let stop = Stop::new();
+    let mut probe = reader(&upstream, &spans, &stop).recording();
+    let expected = data.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut head = vec![0; 1_500];
+        probe.read_exact(&mut head).expect("the head");
+        assert_eq!(head, expected[..1_500]);
+        assert_eq!(probe.seek(SeekFrom::End(-300)).expect("a seek"), 9_700);
+        let mut index = Vec::new();
+        probe.read_to_end(&mut index).expect("the index");
+        assert_eq!(index, expected[9_700..]);
+        probe.seek(SeekFrom::Start(700)).expect("a seek");
+        let mut again = vec![0; 100];
+        probe.read_exact(&mut again).expect("the bytes again");
+        assert_eq!(again, expected[700..800]);
+    })
+    .await
+    .expect("the probe");
+    let fetched = upstream.requests().len();
+    assert!(spans.get(0).is_some() && spans.get(9_999).is_some());
+    let mut player = reader(&upstream, &spans, &stop);
+    let expected = data.clone();
+    let player = tokio::task::spawn_blocking(move || {
+        let mut head = vec![0; 1_000];
+        player.read_exact(&mut head).expect("the head");
+        assert_eq!(head, expected[..1_000]);
+        player.seek(SeekFrom::Start(9_800)).expect("a seek");
+        let mut tail = Vec::new();
+        player.read_to_end(&mut tail).expect("the tail");
+        assert_eq!(tail, expected[9_800..]);
+        player
+    })
+    .await
+    .expect("the player");
+    assert_eq!(upstream.requests().len(), fetched);
+    let mut player = player;
+    let whole = tokio::task::spawn_blocking(move || {
+        player.seek(SeekFrom::Start(0)).expect("a seek");
+        let mut whole = Vec::new();
+        player.read_to_end(&mut whole).expect("the file");
+        whole
+    })
+    .await
+    .expect("the whole file");
+    assert_eq!(whole, data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_blocked_read() {
+    let upstream = Arc::new(Memory {
+        data: pattern(FILE_BYTES),
+        stall: true,
+        ..Memory::default()
+    });
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    let stop = Stop::new();
+    let mut blocked = reader(&upstream, &spans, &stop);
+    let read = tokio::task::spawn_blocking(move || {
+        let mut buffer = [0; 16];
+        blocked.read(&mut buffer).map_err(|error| error.kind())
+    });
+    tokio::time::sleep(SETTLE).await;
+    stop.stop();
+    let result = tokio::time::timeout(SETTLE * 10, read)
+        .await
+        .expect("the read ends")
+        .expect("the task");
+    assert_eq!(result, Err(ErrorKind::ConnectionAborted));
+    tokio::time::sleep(SETTLE).await;
+    assert!(upstream.dropped.load(Ordering::SeqCst));
+}
+
+struct Articles {
+    span: u64,
+    size: u64,
+    parallel: usize,
+    active: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+}
+
+impl Upstream for Articles {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
+        let span = self.span;
+        let size = self.size;
+        ordered(
+            sink,
+            end,
+            self.parallel,
+            |at| Ok((at / span + 1) * span),
+            |at, length| {
+                let active = Arc::clone(&self.active);
+                let most = Arc::clone(&self.most);
+                async move {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(now, Ordering::SeqCst);
+                    let later_first = (size - at) / span;
+                    tokio::time::sleep(Duration::from_millis(later_first * 3)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    Ok(pattern(usize::try_from(size).expect("a size"))
+                        .slice(usize::try_from(at).expect("an offset")..)
+                        .slice(..length))
+                }
+            },
+        )
+        .await
+    }
+}
+
+fn articles(parallel: usize) -> (Arc<Articles>, Arc<AtomicUsize>) {
+    let most = Arc::new(AtomicUsize::new(0));
+    let upstream = Arc::new(Articles {
+        span: 100,
+        size: 2_000,
+        parallel,
+        active: Arc::new(AtomicUsize::new(0)),
+        most: Arc::clone(&most),
+    });
+    (upstream, most)
+}
+
+#[tokio::test]
+async fn parallel_articles_come_back_in_sequence() {
+    let (upstream, most) = articles(4);
+    let feed = Feed::start(upstream, None, 150, 2_000, LARGE_WINDOW);
+    let chunks = collect(feed).await.expect("the chunks");
+    assert_eq!(chunks.concat(), pattern(2_000)[150..]);
+    assert_eq!(chunks[0].len(), 50);
+    assert_eq!(most.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn parallel_articles_stay_in_the_window() {
+    let (upstream, most) = articles(8);
+    let feed = Feed::start(upstream, None, 0, 2_000, 250);
+    let chunks = collect(feed).await.expect("the chunks");
+    assert_eq!(chunks.concat(), pattern(2_000));
+    assert_eq!(most.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn one_flight_serves_all_callers_and_a_failure_runs_again() {
+    let flights: Flights<u32, u32, String> = Flights::new(8);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let work = |value: Result<u32, String>| {
+        let runs = Arc::clone(&runs);
+        async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(SETTLE).await;
+            value
+        }
+    };
+    let mut first = flights.start(1, work(Ok(7)));
+    let mut second = flights.start(1, work(Ok(8)));
+    assert_eq!(first.wait().await, Some(Ok(7)));
+    assert_eq!(second.wait().await, Some(Ok(7)));
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    let mut failed = flights.start(2, work(Err("no".to_owned())));
+    assert_eq!(failed.wait().await, Some(Err("no".to_owned())));
+    tokio::task::yield_now().await;
+    assert!(flights.get(&2).is_none());
+    let mut retried = flights.start(2, work(Ok(9)));
+    assert_eq!(retried.wait().await, Some(Ok(9)));
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+    let mut cancelled = flights.start(3, std::future::pending());
+    flights.cancel(&3);
+    assert_eq!(cancelled.wait().await, None);
+}
+
+#[tokio::test]
+async fn flights_evict_only_finished_entries() {
+    let flights: Flights<u32, u32, String> = Flights::new(2);
+    let mut done = flights.start(1, async { Ok(1) });
+    assert_eq!(done.wait().await, Some(Ok(1)));
+    let running = flights.start(2, std::future::pending());
+    let _third = flights.start(3, std::future::pending());
+    assert_eq!(flights.len(), 2);
+    assert!(flights.get(&1).is_none());
+    let _fourth = flights.start(4, std::future::pending());
+    assert_eq!(flights.len(), 3);
+    assert_eq!(running.peek(), None);
+}
+
+#[test]
+fn a_timeline_reports_each_step() {
+    let timeline = Timeline::new();
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(timeline.mark("resolve") >= Duration::from_millis(5));
+    timeline.mark("probe");
+    let steps = timeline.steps();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].0, "resolve");
+    let report = timeline.to_string();
+    assert!(report.starts_with("resolve "), "{report}");
+    assert!(report.contains(" ms, probe "), "{report}");
+    assert!(report.contains("total "), "{report}");
+}
+
+#[test]
+fn the_next_episode_preloads_near_the_end() {
+    let minutes = |count: u64| Duration::from_secs(count * 60);
+    assert!(!near_end(minutes(10), minutes(45)));
+    assert!(near_end(minutes(42), minutes(45)));
+    assert!(near_end(minutes(110), minutes(120)));
+    assert!(!near_end(minutes(100), minutes(120)));
+    assert!(!near_end(minutes(1), Duration::ZERO));
+}
+
+struct Counter {
+    next: usize,
+    last: usize,
+    made: Arc<AtomicUsize>,
+}
+
+impl SegmentSource for Counter {
+    fn next_segment(&mut self) -> Result<Option<Segment>, Error> {
+        if self.next > self.last {
+            return Ok(None);
+        }
+        let index = self.next;
+        self.next += 1;
+        self.made.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(Segment {
+            index,
+            data: Bytes::from(index.to_string()),
+        }))
+    }
+}
+
+fn counter(first: usize, last: usize) -> (Counter, Arc<AtomicUsize>) {
+    let made = Arc::new(AtomicUsize::new(0));
+    let counter = Counter {
+        next: first,
+        last,
+        made: Arc::clone(&made),
+    };
+    (counter, made)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transcode_stays_a_few_segments_ahead() {
+    let transcoders = Transcoders::new(2, 3);
+    let (segments, made) = counter(5, 40);
+    let stop = Stop::new();
+    let mut transcode = transcoders
+        .start(segments, 5, Arc::clone(&stop))
+        .await
+        .expect("a transcode");
+    tokio::time::sleep(SETTLE).await;
+    assert!(made.load(Ordering::SeqCst) <= 4, "{made:?}");
+    let ready = |index: usize| {
+        Lookup::Ready(Segment {
+            index,
+            data: Bytes::from(index.to_string()),
+        })
+    };
+    assert_eq!(transcode.segment(5).await, Ok(ready(5)));
+    assert_eq!(transcode.segment(7).await, Ok(ready(7)));
+    assert_eq!(transcode.segment(7).await, Ok(ready(7)));
+    assert_eq!(transcode.segment(6).await, Ok(ready(6)));
+    assert_eq!(transcode.segment(5).await, Ok(Lookup::Restart));
+    assert_eq!(transcode.segment(30).await, Ok(Lookup::Restart));
+    assert_eq!(transcoders.available(), 1);
+    drop(transcode);
+    assert!(stop.is_stopped());
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(transcoders.available(), 2);
+    assert!(made.load(Ordering::SeqCst) < 36, "{made:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transcode_reports_the_end_and_waits_for_a_free_slot() {
+    let transcoders = Transcoders::new(1, 2);
+    let (segments, _) = counter(0, 10);
+    let long = transcoders
+        .start(segments, 0, Stop::new())
+        .await
+        .expect("a transcode");
+    let (waiting, _) = counter(0, 1);
+    let blocked = tokio::time::timeout(SETTLE, transcoders.start(waiting, 0, Stop::new())).await;
+    assert!(blocked.is_err());
+    drop(long);
+    let (next, _) = counter(0, 1);
+    let mut short = tokio::time::timeout(SETTLE * 10, transcoders.start(next, 0, Stop::new()))
+        .await
+        .expect("a free slot")
+        .expect("a transcode");
+    assert!(matches!(short.segment(1).await, Ok(Lookup::Ready(_))));
+    assert_eq!(short.segment(2).await, Ok(Lookup::End));
+    let stop = Stop::new();
+    stop.stop();
+    let (stopped, _) = counter(0, 1);
+    let refused = Transcoders::new(1, 1).start(stopped, 0, stop).await;
+    assert_eq!(refused.map(|_| ()), Err(Error::Stopped));
+}

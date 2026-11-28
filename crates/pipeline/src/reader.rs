@@ -1,0 +1,148 @@
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::Arc;
+
+use bytes::{Buf, Bytes};
+use crabby_config::media;
+use tokio::runtime::Handle;
+
+use crate::Error;
+use crate::spans::Spans;
+use crate::stop::Stop;
+use crate::window::{Chunk, Feed, Upstream};
+
+const SKIP_BYTES: u64 = 1024 * 1024;
+
+pub struct Reader<U: Upstream> {
+    upstream: Arc<U>,
+    spans: Arc<Spans>,
+    record: bool,
+    runtime: Handle,
+    stop: Arc<Stop>,
+    size: u64,
+    position: u64,
+    current: Bytes,
+    feed: Option<Feed>,
+}
+
+impl<U: Upstream> Reader<U> {
+    pub fn new(upstream: Arc<U>, spans: Arc<Spans>, stop: Arc<Stop>, runtime: Handle) -> Self {
+        let size = upstream.size();
+        Self {
+            upstream,
+            spans,
+            record: false,
+            runtime,
+            stop,
+            size,
+            position: 0,
+            current: Bytes::new(),
+            feed: None,
+        }
+    }
+
+    pub fn recording(mut self) -> Self {
+        self.record = true;
+        self
+    }
+
+    pub fn position(&self) -> u64 {
+        self.position
+    }
+
+    fn usable(&self, feed: &Feed) -> bool {
+        let next = feed.next_offset();
+        next <= self.position && self.position - next <= SKIP_BYTES
+    }
+
+    fn receive(&mut self) -> Result<Chunk, Error> {
+        if !self.feed.as_ref().is_some_and(|feed| self.usable(feed)) {
+            self.feed = None;
+            self.feed = Some(Feed::start(
+                Arc::clone(&self.upstream),
+                Some(Arc::clone(&self.spans)),
+                self.position,
+                self.size,
+                media::READ_AHEAD_BYTES,
+            ));
+        }
+        let feed = self.feed.as_mut().ok_or(Error::Stopped)?;
+        let stop = &self.stop;
+        let item = self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                () = stop.stopped() => Some(Err(Error::Stopped)),
+                item = feed.recv() => item,
+            }
+        });
+        match item {
+            Some(Ok(chunk)) => Ok(chunk),
+            Some(Err(error)) => {
+                self.feed = None;
+                Err(error)
+            }
+            None => {
+                self.feed = None;
+                Err(Error::Truncated)
+            }
+        }
+    }
+
+    fn fill(&mut self) -> Result<(), Error> {
+        if let Some(data) = self.spans.get(self.position) {
+            self.current = data;
+            return Ok(());
+        }
+        loop {
+            let chunk = self.receive()?;
+            if chunk.end() > self.position {
+                let skip =
+                    usize::try_from(self.position - chunk.offset).map_err(|_| Error::Layout)?;
+                self.current = chunk.data.slice(skip..);
+                if self.record && !self.spans.insert(self.position, self.current.clone()) {
+                    self.record = false;
+                }
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl<U: Upstream> Read for Reader<U> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() || self.position >= self.size {
+            return Ok(0);
+        }
+        if self.stop.is_stopped() {
+            return Err(Error::Stopped.into());
+        }
+        if self.current.is_empty() {
+            self.fill()?;
+        }
+        let count = buffer.len().min(self.current.len());
+        buffer[..count].copy_from_slice(&self.current[..count]);
+        self.current.advance(count);
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl<U: Upstream> Seek for Reader<U> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let target = match from {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::End(delta) => self.size.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+        }
+        .ok_or_else(|| io::Error::from(Error::OutOfRange))?;
+        let ahead = target.checked_sub(self.position);
+        match ahead {
+            Some(step) if step < self.current.len() as u64 => {
+                self.current
+                    .advance(usize::try_from(step).unwrap_or(usize::MAX));
+            }
+            _ => self.current = Bytes::new(),
+        }
+        self.position = target;
+        Ok(target)
+    }
+}

@@ -335,6 +335,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabby-pipeline"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "crabby-config",
+ "crabby-egress",
+ "crabby-media",
+ "crabby-usenet",
+ "futures-core",
+ "tokio",
+]
+
+[[package]]
 name = "crabby-regex"
 version = "0.1.0"
 

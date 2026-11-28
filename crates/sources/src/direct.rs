@@ -38,6 +38,10 @@ impl<C: Connect> Direct<C> {
         self.media.size()
     }
 
+    pub fn into_parts(self) -> (Arc<Pool<C>>, Media) {
+        (self.pool, self.media)
+    }
+
     pub async fn read(&self, offset: u64, max: usize) -> Result<Bytes, Error> {
         self.media
             .read(&self.pool, offset, max)
