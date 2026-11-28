@@ -1394,3 +1394,24 @@ async fn two_episodes_of_a_cold_show_send_one_show_lookup() {
     assert_eq!(second.expect("the second marks").len(), 1);
     assert_eq!(source.count("skipme shows"), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_episodes_of_a_show_whose_lookup_fails_send_no_more_lookups() {
+    let source = Mock::new(|path, _| (path == "skipme/shows").then(|| json!("not a list")));
+    let meta = Meta::new(Arc::clone(&source));
+    let episode = |number: u16| ItemKey::Episode {
+        show: 7,
+        season: 1,
+        episode: number,
+    };
+    let (first, second, third, fourth) = tokio::join!(
+        meta.skips(episode(1), local(), Language::En, NOW),
+        meta.skips(episode(2), local(), Language::En, NOW),
+        meta.skips(episode(3), local(), Language::En, NOW),
+        meta.skips(episode(4), local(), Language::En, NOW)
+    );
+    for marks in [first, second, third, fourth] {
+        assert!(marks.is_err());
+    }
+    assert_eq!(source.count("skipme shows"), 1);
+}

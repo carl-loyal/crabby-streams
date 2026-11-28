@@ -125,6 +125,7 @@ pub struct Meta<S> {
     skips: skips::Skips,
     series: Cache<u32, Option<Arc<SeriesResponse>>>,
     skip_errors: Cache<ItemKey, ()>,
+    series_errors: Cache<u32, ()>,
     skips_running: Claims,
     series_running: Claims,
 }
@@ -239,6 +240,7 @@ impl<S: Source> Meta<S> {
             skips: skips::Skips::default(),
             series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
             skip_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
+            series_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
             skips_running: Claims::default(),
             series_running: Claims::default(),
         }
@@ -339,8 +341,19 @@ impl<S: Source> Meta<S> {
             if let Some(series) = self.series.get(&show, now) {
                 return Ok(series);
             }
+            if self.series_errors.get(&show, now).is_some() {
+                return Err(Error::RecentlyFailed);
+            }
         }
-        let series = self.series_skips(show, language, now).await?;
+        let series = match self.series_skips(show, language, now).await {
+            Ok(series) => series,
+            Err(error) => {
+                if !matches!(error, Error::Limited(_)) {
+                    self.series_errors.insert(show, (), now);
+                }
+                return Err(error);
+            }
+        };
         self.series.insert(show, series.clone(), now);
         drop(claim);
         Ok(series)
