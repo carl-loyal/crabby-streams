@@ -965,8 +965,8 @@ async fn the_browser_persona_sends_the_chrome_client_hello() {
         assert!(!self::kinds(hello).contains(&OLD_ALPS_EXTENSION));
     }
     assert_ne!(
-        kinds(&first),
-        kinds(&second),
+        without_grease(kinds(&first)),
+        without_grease(kinds(&second)),
         "Chrome permutes the extension order on each connection"
     );
 }
