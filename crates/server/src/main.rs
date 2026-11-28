@@ -7,6 +7,7 @@ mod images;
 mod items;
 mod jellyfin;
 mod link;
+mod listen;
 mod marks;
 mod play;
 mod playback;
@@ -411,23 +412,29 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));
     let maintainer = tokio::spawn(metadata_loop(Arc::clone(&meta), Arc::clone(&store)));
     let cleaner = tokio::spawn(cleanup_loop(Arc::clone(&resolver)));
-    let server = axum::serve(listener, router(app)).with_graceful_shutdown(async move {
+    let signals = tokio::spawn(async move {
         tokio::select! {
             _ = terminate.recv() => {}
             _ = tokio::signal::ctrl_c() => {}
         }
         let _ = stop.send(true);
     });
-    let served = tokio::select! {
-        served = async { server.await } => served,
+    let server = listen::serve(
+        listener,
+        router(app),
+        &listen::LIMITS,
+        stop_receiver.clone(),
+    );
+    tokio::select! {
+        () = server => {}
         () = async {
             stopped(stop_receiver).await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => {
             eprintln!("{NAME}: the open connections did not close in time");
-            Ok(())
         }
-    };
+    }
+    signals.abort();
     maintainer.abort();
     cleaner.abort();
     if tokio::time::timeout(SHUTDOWN_GRACE, &mut refresher)
@@ -443,7 +450,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     drop(meta);
     drop(auth);
     tokio::task::spawn_blocking(move || drop(store)).await?;
-    Ok(served?)
+    Ok(())
 }
 
 async fn health<B: Backend>(State(app): State<App<B>>) -> (StatusCode, &'static str) {

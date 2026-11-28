@@ -6,6 +6,7 @@ pub struct Settings {
     pub listen: String,
     pub public_url: String,
     pub server_name: String,
+    pub max_connections: u32,
     pub render_node: String,
     pub http_emulation: String,
     pub oidc: Oidc,
@@ -211,4 +212,6 @@ pub struct Timeouts {
     pub connect_ms: u64,
     pub request_ms: u64,
     pub playback_info_ms: u64,
+    pub header_ms: u64,
+    pub write_stall_ms: u64,
 }

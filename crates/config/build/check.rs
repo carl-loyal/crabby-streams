@@ -28,6 +28,8 @@ const MAX_BATCH: u64 = 1000;
 const MAX_WAIT_SECONDS: u64 = 3 * 3600;
 const MAX_IDLE_MINUTES: u64 = 7 * 24 * 60;
 const MAX_TIMEOUT_MS: u64 = 300_000;
+const MAX_WRITE_STALL_MS: u64 = 3_600_000;
+const MAX_CONNECTIONS: u64 = 65_536;
 const MAX_PLAYBACK_INFO_MS: u64 = 60_000;
 const MAX_SKIPME_TOLERANCE_MS: u64 = 5000;
 const MAX_PROBE_BYTES: u64 = 256 * 1024 * 1024;
@@ -279,7 +281,15 @@ fn check_server(problems: &mut Problems, settings: &Settings) {
         "must be a Chrome profile of wreq-util, for example Chrome149",
     );
 
+    problems.bounded("max-connections", settings.max_connections, MAX_CONNECTIONS);
+
     let timeouts = &settings.timeouts;
+    problems.bounded("timeouts.header-ms", timeouts.header_ms, MAX_TIMEOUT_MS);
+    problems.bounded(
+        "timeouts.write-stall-ms",
+        timeouts.write_stall_ms,
+        MAX_WRITE_STALL_MS,
+    );
     problems.bounded("timeouts.connect-ms", timeouts.connect_ms, MAX_TIMEOUT_MS);
     problems.bounded("timeouts.request-ms", timeouts.request_ms, MAX_TIMEOUT_MS);
     problems.bounded(

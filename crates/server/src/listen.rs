@@ -1,0 +1,302 @@
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use axum::Router;
+use crabby_config::timeouts;
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, Sleep};
+
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+
+pub struct Limits {
+    pub connections: usize,
+    pub header: Duration,
+    pub write_stall: Duration,
+}
+
+pub const LIMITS: Limits = Limits {
+    connections: crabby_config::MAX_CONNECTIONS,
+    header: timeouts::HEADER,
+    write_stall: timeouts::WRITE_STALL,
+};
+
+struct Watched<S> {
+    stream: S,
+    stall: Duration,
+    timer: Pin<Box<Sleep>>,
+    waiting: bool,
+}
+
+impl<S> Watched<S> {
+    fn new(stream: S, stall: Duration) -> Self {
+        Self {
+            stream,
+            stall,
+            timer: Box::pin(tokio::time::sleep(stall)),
+            waiting: false,
+        }
+    }
+
+    fn written<T>(
+        &mut self,
+        result: Poll<io::Result<T>>,
+        context: &mut Context<'_>,
+    ) -> Poll<io::Result<T>> {
+        match result {
+            Poll::Ready(result) => {
+                self.waiting = false;
+                Poll::Ready(result)
+            }
+            Poll::Pending => {
+                if !self.waiting {
+                    self.waiting = true;
+                    self.timer.as_mut().reset(Instant::now() + self.stall);
+                }
+                match self.timer.as_mut().poll(context) {
+                    Poll::Ready(()) => Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the client reads nothing",
+                    ))),
+                    Poll::Pending => Poll::Pending,
+                }
+            }
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().stream).poll_read(context, buffer)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.stream).poll_write(context, data);
+        this.written(result, context)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        data: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.stream).poll_write_vectored(context, data);
+        this.written(result, context)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.stream).poll_flush(context);
+        this.written(result, context)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().stream).poll_shutdown(context)
+    }
+}
+
+async fn stopped(mut stop: watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopping| *stopping).await;
+}
+
+async fn connect(stream: TcpStream, router: Router, limits: &Limits, stop: watch::Receiver<bool>) {
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.header);
+    let connection = builder
+        .serve_connection(
+            TokioIo::new(Watched::new(stream, limits.write_stall)),
+            TowerToHyperService::new(router),
+        )
+        .with_upgrades();
+    tokio::pin!(connection);
+    tokio::select! {
+        _ = connection.as_mut() => {}
+        () = stopped(stop) => {
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
+        }
+    }
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    router: Router,
+    limits: &'static Limits,
+    stop: watch::Receiver<bool>,
+) {
+    let permits = Arc::new(Semaphore::new(limits.connections));
+    let mut connections = JoinSet::new();
+    loop {
+        let permit = tokio::select! {
+            permit = Arc::clone(&permits).acquire_owned() => permit,
+            () = stopped(stop.clone()) => break,
+        };
+        let Ok(permit) = permit else {
+            break;
+        };
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = stopped(stop.clone()) => break,
+        };
+        let stream = match accepted {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                eprintln!("{}: a connection cannot be accepted: {error}", crate::NAME);
+                tokio::time::sleep(ACCEPT_PAUSE).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let router = router.clone();
+        let stop = stop.clone();
+        connections.spawn(async move {
+            connect(stream, router, limits, stop).await;
+            drop(permit);
+        });
+        while connections.try_join_next().is_some() {}
+    }
+    drop(listener);
+    while connections.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const TEST_LIMITS: Limits = Limits {
+        connections: 1,
+        header: Duration::from_millis(200),
+        write_stall: Duration::from_millis(200),
+    };
+    const LARGE_BODY_BYTES: usize = 64 * 1024 * 1024;
+    const WAIT: Duration = Duration::from_secs(5);
+
+    async fn started(router: Router) -> (std::net::SocketAddr, watch::Sender<bool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let (stop, receiver) = watch::channel(false);
+        tokio::spawn(serve(listener, router, &TEST_LIMITS, receiver));
+        (address, stop)
+    }
+
+    fn small() -> Router {
+        Router::new().route("/", axum::routing::get(|| async { "ok" }))
+    }
+
+    async fn closed(stream: &mut TcpStream) -> bool {
+        let mut buffer = [0; 1024];
+        loop {
+            match tokio::time::timeout(WAIT, stream.read(&mut buffer)).await {
+                Ok(Ok(0) | Err(_)) => return true,
+                Ok(Ok(_)) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_sends_no_header_is_closed() {
+        let (address, _stop) = started(small()).await;
+        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        stream
+            .write_all(b"GET / HTTP/1.1\r\n")
+            .await
+            .expect("a partial head");
+        assert!(closed(&mut stream).await);
+    }
+
+    #[tokio::test]
+    async fn a_second_connection_waits_for_a_free_place() {
+        let (address, _stop) = started(small()).await;
+        let mut first = TcpStream::connect(address).await.expect("a connection");
+        first
+            .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            .await
+            .expect("a request");
+        let mut buffer = [0; 256];
+        let read = first.read(&mut buffer).await.expect("an answer");
+        assert!(buffer[..read].starts_with(b"HTTP/1.1 200"));
+        let mut second = TcpStream::connect(address).await.expect("a connection");
+        second
+            .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            .await
+            .expect("a request");
+        let waited = tokio::time::timeout(TEST_LIMITS.header / 2, second.read(&mut buffer)).await;
+        assert!(waited.is_err());
+        drop(first);
+        let read = tokio::time::timeout(WAIT, second.read(&mut buffer))
+            .await
+            .expect("an answer in time")
+            .expect("an answer");
+        assert!(buffer[..read].starts_with(b"HTTP/1.1 200"));
+    }
+
+    #[tokio::test]
+    async fn a_client_that_reads_nothing_is_closed() {
+        let body = axum::body::Bytes::from(vec![0; LARGE_BODY_BYTES]);
+        let router = Router::new().route(
+            "/",
+            axum::routing::get(move || {
+                let body = body.clone();
+                async move { body }
+            }),
+        );
+        let (address, _stop) = started(router).await;
+        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            .await
+            .expect("a request");
+        tokio::time::sleep(TEST_LIMITS.write_stall * 3).await;
+        let mut received = 0;
+        let mut buffer = vec![0; 1024 * 1024];
+        loop {
+            match tokio::time::timeout(WAIT, stream.read(&mut buffer)).await {
+                Ok(Ok(0) | Err(_)) => break,
+                Ok(Ok(read)) => received += read,
+                Err(_) => panic!("the connection stays open"),
+            }
+        }
+        assert!(received < LARGE_BODY_BYTES);
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+        let (stop, receiver) = watch::channel(false);
+        let server = tokio::spawn(serve(listener, small(), &TEST_LIMITS, receiver));
+        stop.send(true).expect("the stop");
+        tokio::time::timeout(WAIT, server)
+            .await
+            .expect("a stop in time")
+            .expect("the server task");
+    }
+}

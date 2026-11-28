@@ -158,6 +158,7 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
     );
     code.url("PUBLIC_URL", &settings.public_url);
     code.text("SERVER_NAME", &settings.server_name);
+    code.number("MAX_CONNECTIONS", "usize", settings.max_connections);
     code.text("RENDER_NODE", &settings.render_node);
     code.text("HTTP_EMULATION", &settings.http_emulation);
 
@@ -340,6 +341,8 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.milliseconds("CONNECT", timeouts.connect_ms);
         code.milliseconds("REQUEST", timeouts.request_ms);
         code.milliseconds("PLAYBACK_INFO", timeouts.playback_info_ms);
+        code.milliseconds("HEADER", timeouts.header_ms);
+        code.milliseconds("WRITE_STALL", timeouts.write_stall_ms);
     });
 
     code.text

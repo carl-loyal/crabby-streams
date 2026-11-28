@@ -1,6 +1,7 @@
 listen = "127.0.0.1:8096"
 public-url = "http://127.0.0.1:8096"
 server-name = "crabby-streams"
+max-connections = 512
 render-node = "/dev/dri/renderD128"
 http-emulation = "Chrome149"
 
@@ -125,3 +126,5 @@ image-entries = 2048
 connect-ms = 5000
 request-ms = 15000
 playback-info-ms = 1500
+header-ms = 10000
+write-stall-ms = 300000

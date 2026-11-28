@@ -21,8 +21,12 @@ crabby-usenet.workspace = true
 flate2 = { version = "1.1.11", default-features = false, features = [
   "rust_backend",
 ] }
-hyper = { version = "1.13.0", default-features = false }
+hyper = { version = "1.13.0", default-features = false, features = [
+  "http1",
+  "server",
+] }
 hyper-util = { version = "0.1.21", default-features = false, features = [
+  "service",
   "tokio",
 ] }
 serde_json.workspace = true
