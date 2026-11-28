@@ -174,8 +174,12 @@ let
         BEARER = "Bearer "
         PKCE_METHOD = "S256"
         ISSUED_NAME = "oidc-issued"
-        ENCODED_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
+        MIN_ENCODED_LENGTH = 12
+        MAX_BASE64_PADDING = 2
+        ENCODED_TOKEN = re.compile("[A-Za-z0-9+/_-]{" + str(MIN_ENCODED_LENGTH) + ",}={0," + str(MAX_BASE64_PADDING) + "}")
+        PATH_SEPARATOR = "/"
         BASE64_BLOCK = 4
+        MAX_LOGGED_BODY = 8 * 1024
 
         with open(CREDENTIALS) as source:
             CREDENTIAL = json.load(source)
@@ -224,9 +228,17 @@ let
             return sorted(pairs, key=lambda pair: -len(pair[1]))
 
 
+        def candidates(text):
+            for token in ENCODED_TOKEN.findall(text):
+                yield token
+                for part in token.split(PATH_SEPARATOR):
+                    if part != token and len(part) >= MIN_ENCODED_LENGTH:
+                        yield part
+
+
         def decodings(text):
             found = []
-            for token in ENCODED_TOKEN.findall(text):
+            for token in candidates(text):
                 padded = token + "=" * (-len(token) % BASE64_BLOCK)
                 for decode in (base64.b64decode, base64.urlsafe_b64decode):
                     try:
@@ -400,17 +412,20 @@ let
 
             def record(self, host, path, query, body):
                 raw = body.decode("utf-8", "replace")
+                oversized = len(body) > MAX_LOGGED_BODY
+                if oversized:
+                    raw = ""
                 request = {
                     "method": self.command, "host": host, "target": self.path, "path": path, "query": query,
                     "headers": [[name, readable(name, value)] for name, value in self.headers.items()],
-                    "body": raw,
+                    "body": raw, "oversized": oversized,
                 }
                 text = json.dumps(request)
                 request["decoded"] = [urllib.parse.unquote_plus(self.path), urllib.parse.unquote_plus(raw)] + decodings(text)
                 text = json.dumps(request)
                 pairs = known_secrets()
                 found = sorted({name for name, value in pairs if value.lower() in text.lower()})
-                for token in ENCODED_TOKEN.findall(text):
+                for token in sorted(set(candidates(text)), key=len, reverse=True):
                     if any(value.lower() in decoded.lower() for decoded in decodings(token) for _, value in pairs):
                         text = text.replace(token, "<encoded>")
                 for name, value in pairs:
@@ -570,17 +585,18 @@ let
         setInterval(function () {
           const w = window.skipWatch;
           const v = document.querySelector('video');
-          if (!w.armed || !v) { return; }
+          if (!w.armed || !v || w.clicked !== undefined) { return; }
           const b = document.querySelector('.skip-button');
-          if (w.clicked === undefined) {
-            if (b && !b.classList.contains('hide') && !b.classList.contains('skip-button-hidden')) {
-              w.before = v.currentTime;
-              w.clicked = performance.now();
-              b.click();
-            }
-          } else if (w.jumped === undefined && v.currentTime >= w.target) {
-            w.after = v.currentTime;
-            w.jumped = performance.now();
+          if (b && !b.classList.contains('hide') && !b.classList.contains('skip-button-hidden')) {
+            w.before = v.currentTime;
+            v.addEventListener('seeking', function () {
+              if (w.jumped === undefined) {
+                w.after = v.currentTime;
+                w.jumped = performance.now();
+              }
+            });
+            w.clicked = performance.now();
+            b.click();
           }
         }, SKIP_POLL_MS);
         """.replace("SKIP_POLL_MS", str(SKIP_POLL_MS))
@@ -746,7 +762,7 @@ let
             assert not any("image.tmdb.org" in name for name in browser.resources())
 
             step("play directly")
-            browser.run("window.skipWatch.target = arguments[0]; window.skipWatch.armed = true;", INTRO_END - 1)
+            browser.run("window.skipWatch.armed = true;")
             browser.click(ACTIVE + ".btnPlay")
             browser.playing(after=3)
             names = browser.resources()
@@ -862,8 +878,8 @@ in
 
     import json
 
-    owners = {"tmdb": "api.themoviedb.org", "torbox": "api.torbox.app", "oidc": "idm.example.org",
-              "oidc-issued": "idm.example.org"}
+    owners = {"tmdb": {"api.themoviedb.org"}, "torbox": {"api.torbox.app", "search-api.torbox.app"},
+              "oidc": {"idm.example.org"}, "oidc-issued": {"idm.example.org"}}
     public = {"torrentio.strem.fun", "image.tmdb.org", "raw.githubusercontent.com",
               "database.skipme.deno.net", "${cdnHost}"}
     metadata_persona = {"api.themoviedb.org"}
@@ -890,10 +906,11 @@ in
         request = record["request"]
         host = request["host"]
         assert host in metadata_persona | server_persona | browser_persona | indexer_persona, request
+        assert not request["oversized"], request
         names = [name.lower() for name, _ in request["headers"]]
         headers = {name.lower(): value for name, value in request["headers"]}
         for name in record["credentials"]:
-            assert owners.get(name) == host, (name, request)
+            assert host in owners.get(name, set()), (name, request)
         text = json.dumps(request).lower()
         for value in client:
             assert value.lower() not in text, (value, request)
