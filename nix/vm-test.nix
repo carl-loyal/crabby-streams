@@ -34,7 +34,7 @@ let
   ) secrets;
 
   mock =
-    pkgs.writers.writePython3 "crabby-streams-mock"
+    (pkgs.writers.writePython3 "crabby-streams-mock"
       {
         flakeIgnore = [ "E501" ];
       }
@@ -92,7 +92,11 @@ let
         server = ThreadingHTTPServer(("127.0.0.1", 443), Handler)
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.serve_forever()
-      '';
+      ''
+    ).overrideAttrs
+      (previous: {
+        nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
+      });
 
   secretValues = builtins.attrValues secrets;
 in

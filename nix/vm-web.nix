@@ -8,7 +8,25 @@
   secrets,
 }:
 let
+  withJobserver =
+    derivation:
+    derivation.overrideAttrs (previous: {
+      nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
+    });
   cdnHost = "cdn.vm-test.example.org";
+  subject = "00000000-0000-4000-8000-0000000000aa";
+  userName = "VM Tester";
+  clientValues = "/tmp/web-client.json";
+  credentialFile = withJobserver (
+    pkgs.writeText "crabby-streams-web-credentials.json" (
+      builtins.toJSON {
+        tmdb = secrets."tmdb-read-token";
+        torbox = secrets."torbox-api-key";
+        oidc = secrets."oidc-client-secret";
+        storage = secrets."storage-key";
+      }
+    )
+  );
   allHosts = hosts ++ [ cdnHost ];
 
   serverCertificate =
@@ -32,34 +50,38 @@ let
           | openssl dgst -sha256 -binary | openssl base64 -A > $out/server.spki
       '';
 
-  subtitles = pkgs.writeText "crabby-streams-web-subtitles.ass" ''
-    [Script Info]
-    ScriptType: v4.00+
-    PlayResX: 640
-    PlayResY: 360
+  subtitles = withJobserver (
+    pkgs.writeText "crabby-streams-web-subtitles.ass" ''
+      [Script Info]
+      ScriptType: v4.00+
+      PlayResX: 640
+      PlayResY: 360
 
-    [V4+ Styles]
-    Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-    Style: Default,DejaVu Sans,56,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,20,1
+      [V4+ Styles]
+      Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+      Style: Default,DejaVu Sans,56,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,20,1
 
-    [Events]
-    Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-    Dialogue: 0,0:00:00.00,0:01:30.00,Default,,0,0,0,,SYNTHETIC SUBTITLE
-  '';
+      [Events]
+      Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+      Dialogue: 0,0:00:00.00,0:01:30.00,Default,,0,0,0,,SYNTHETIC SUBTITLE
+    ''
+  );
 
-  chapters = pkgs.writeText "crabby-streams-web-chapters.txt" ''
-    ;FFMETADATA1
-    [CHAPTER]
-    TIMEBASE=1/1000
-    START=0
-    END=20000
-    title=Opening
-    [CHAPTER]
-    TIMEBASE=1/1000
-    START=20000
-    END=90000
-    title=Story
-  '';
+  chapters = withJobserver (
+    pkgs.writeText "crabby-streams-web-chapters.txt" ''
+      ;FFMETADATA1
+      [CHAPTER]
+      TIMEBASE=1/1000
+      START=0
+      END=20000
+      title=Opening
+      [CHAPTER]
+      TIMEBASE=1/1000
+      START=20000
+      END=90000
+      title=Story
+    ''
+  );
 
   media =
     pkgs.runCommand "crabby-streams-web-media"
@@ -95,7 +117,7 @@ let
     name: value: "f ${secretDirectory}/${name} 0400 root root - ${value}"
   ) secrets;
 
-  mock =
+  mock = withJobserver (
     pkgs.writers.writePython3 "crabby-streams-web-mock"
       {
         libraries = [ pkgs.python3Packages.cryptography ];
@@ -106,18 +128,20 @@ let
         import json
         import secrets
         import ssl
+        import struct
         import sys
         import time
         import urllib.parse
+        import zlib
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-        CERTIFICATE, KEY, ISSUER, MEDIA, CDN_HOST = sys.argv[1:6]
+        CERTIFICATE, KEY, ISSUER, MEDIA, CDN_HOST, CREDENTIALS = sys.argv[1:7]
         CLIENT_ID = "crabby-streams"
-        SUBJECT = "00000000-0000-4000-8000-0000000000aa"
+        SUBJECT = "${subject}"
         KEY_ID = "vm-test-key"
         COORDINATE_BYTES = 32
         TOKEN_SECONDS = 300
@@ -133,13 +157,60 @@ let
         GENRE = {"id": 878, "name": "Science Fiction"}
         MAPPING = [{"type": "TV", "anidb_id": 1, "anilist_id": 10, "themoviedb_id": {"tv": 100}}]
         EMPTY_PAGE = {"page": 1, "results": [], "total_pages": 1, "total_results": 0}
-        PUBLIC_HOSTS = {"torrentio.strem.fun", "image.tmdb.org", "raw.githubusercontent.com", CDN_HOST}
+        POSTER = "/vmposter.png"
+        POSTER_WIDTH = 2
+        POSTER_HEIGHT = 3
+        PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+        PNG_BIT_DEPTH = 8
+        PNG_TRUE_COLOUR = 2
+        GREY_PIXEL = b"\x80\x80\x80"
+        NO_FILTER = b"\x00"
+        BODY_LOG_BYTES = 400
+        BASIC = "Basic "
+        BEARER = "Bearer "
+
+        with open(CREDENTIALS) as source:
+            CREDENTIAL = json.load(source)
 
         with open(MEDIA, "rb") as source:
             MEDIA_BYTES = source.read()
         SIGNING = ec.generate_private_key(ec.SECP256R1())
         codes = {}
         created = []
+
+
+        def png_chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+        def poster():
+            rows = b"".join(NO_FILTER + GREY_PIXEL * POSTER_WIDTH for _ in range(POSTER_HEIGHT))
+            header = struct.pack(">IIBBBBB", POSTER_WIDTH, POSTER_HEIGHT, PNG_BIT_DEPTH, PNG_TRUE_COLOUR, 0, 0, 0)
+            return PNG_SIGNATURE + png_chunk(b"IHDR", header) + png_chunk(b"IDAT", zlib.compress(rows)) + png_chunk(b"IEND", b"")
+
+
+        POSTER_BYTES = poster()
+
+
+        def basic(value):
+            return BASIC + base64.b64encode(value.encode()).decode()
+
+
+        def authorized(host, path, headers, query):
+            given = headers.get("Authorization", "")
+            if host == "api.themoviedb.org":
+                return given == BEARER + CREDENTIAL["tmdb"]
+            if host == "api.torbox.app":
+                return given == BEARER + CREDENTIAL["torbox"] or query.get("token") == CREDENTIAL["torbox"]
+            if host == "idm.example.org" and path == "/oauth2/token":
+                return given == basic(CLIENT_ID + ":" + CREDENTIAL["oidc"])
+            return True
+
+
+        def readable(name, value):
+            if name.lower() == "authorization" and value.startswith(BASIC):
+                return BASIC + base64.b64decode(value[len(BASIC):]).decode("utf-8", "replace")
+            return value
 
 
         def encoded(data):
@@ -156,7 +227,7 @@ let
 
 
         def claims():
-            return {"sub": SUBJECT, "name": "VM Tester", "preferred_username": "tester", "media_language": "en", "media_quality": "1080p"}
+            return {"sub": SUBJECT, "name": "${userName}", "preferred_username": "tester", "media_language": "en", "media_quality": "1080p"}
 
 
         def id_token(nonce):
@@ -176,7 +247,7 @@ let
 
 
         def entry():
-            return {"id": MOVIE, "media_type": "movie", "title": TITLE, "original_title": TITLE, "overview": "A synthetic test signal.", "release_date": "2024-03-01", "genre_ids": [GENRE["id"]], "original_language": "en", "poster_path": None, "backdrop_path": None, "vote_average": 7.1, "vote_count": 10, "popularity": 50.0}
+            return {"id": MOVIE, "media_type": "movie", "title": TITLE, "original_title": TITLE, "overview": "A synthetic test signal.", "release_date": "2024-03-01", "genre_ids": [GENRE["id"]], "original_language": "en", "poster_path": POSTER, "backdrop_path": None, "vote_average": 7.1, "vote_count": 10, "popularity": 50.0}
 
 
         def details():
@@ -283,12 +354,17 @@ let
             def log_message(self, format, *args):
                 pass
 
-            def audit(self, host, path):
-                agent = self.headers.get("User-Agent", "")
-                authorized = "yes" if self.headers.get("Authorization") else "no"
-                jellyfin = "yes" if any(name.lower().startswith(("x-emby", "x-mediabrowser")) for name in self.headers.keys()) else "no"
-                public = "yes" if host in PUBLIC_HOSTS else "no"
-                print(f"mock: host={host} path={path} public={public} auth={authorized} jellyfin={jellyfin} agent={agent}", flush=True)
+            def record(self, host, path, query, body):
+                request = {
+                    "method": self.command, "host": host, "path": path, "query": query,
+                    "headers": [[name, readable(name, value)] for name, value in self.headers.items()],
+                    "body": body[:BODY_LOG_BYTES].decode("utf-8", "replace"),
+                }
+                text = json.dumps(request)
+                found = sorted(name for name, value in CREDENTIAL.items() if value in text)
+                for name in found:
+                    text = text.replace(CREDENTIAL[name], "<" + name + ">")
+                print("mock: " + json.dumps({"credentials": found, "request": json.loads(text)}), flush=True)
 
             def send(self, status, body, content_type="application/json", extra=None):
                 self.send_response(status)
@@ -321,7 +397,13 @@ let
                 host = self.headers.get("Host", "").split(":")[0]
                 parsed = urllib.parse.urlparse(self.path)
                 query = dict(urllib.parse.parse_qsl(parsed.query))
-                self.audit(host, parsed.path)
+                self.record(host, parsed.path, query, body)
+                if not authorized(host, parsed.path, self.headers, query):
+                    self.send(401, b"{}")
+                    return
+                if host == "image.tmdb.org" and parsed.path.endswith(POSTER):
+                    self.send(200, POSTER_BYTES, "image/png")
+                    return
                 if host == CDN_HOST and parsed.path == CDN_PATH:
                     self.media()
                     return
@@ -352,9 +434,10 @@ let
         server = ThreadingHTTPServer(("127.0.0.1", 443), Handler)
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.serve_forever()
-      '';
+      ''
+  );
 
-  webCheck =
+  webCheck = withJobserver (
     pkgs.writers.writePython3 "crabby-streams-web-check"
       {
         flakeIgnore = [ "E501" ];
@@ -376,6 +459,10 @@ let
         POLL = 0.5
         TICKS_PER_SECOND = 10_000_000
         INTRO_END = 20
+        SKIP_POLL_MS = 50
+        SKIP_LEAD = 4
+        MILLISECONDS = 1000
+        CLIENT_VALUES = "${clientValues}"
         RESUMED_AFTER = 15
         DARK = 100
         BRIGHT = 180
@@ -421,6 +508,25 @@ let
           return send.apply(this, arguments);
         };
         """
+        SKIP_WATCH = """
+        window.skipWatch = {armed: false};
+        setInterval(function () {
+          const w = window.skipWatch;
+          const v = document.querySelector('video');
+          if (!w.armed || !v) { return; }
+          const b = document.querySelector('.skip-button');
+          if (w.clicked === undefined) {
+            if (b && !b.classList.contains('hide') && !b.classList.contains('skip-button-hidden')) {
+              w.before = v.currentTime;
+              w.clicked = performance.now();
+              b.click();
+            }
+          } else if (w.jumped === undefined && v.currentTime >= w.target) {
+            w.after = v.currentTime;
+            w.jumped = performance.now();
+          }
+        }, SKIP_POLL_MS);
+        """.replace("SKIP_POLL_MS", str(SKIP_POLL_MS))
         API = """
         const done = arguments[arguments.length - 1];
         const c = JSON.parse(localStorage.getItem('jellyfin_credentials'));
@@ -463,7 +569,7 @@ let
                 options = {"binary": CHROMIUM, "args": arguments}
                 capabilities = {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": options, "goog:loggingPrefs": {"browser": "ALL"}}}
                 self.session = "/session/" + call("POST", "/session", {"capabilities": capabilities})["sessionId"]
-                call("POST", self.session + "/goog/cdp/execute", {"cmd": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": RECORD_PLAYBACK_INFO}})
+                call("POST", self.session + "/goog/cdp/execute", {"cmd": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": RECORD_PLAYBACK_INFO + SKIP_WATCH}})
 
             def close(self):
                 try:
@@ -566,6 +672,11 @@ let
             browser.shows(TITLE)
             views = browser.api(BASE + "/UserViews")
             movies = next(view["Id"] for view in views["Items"] if view.get("CollectionType") == "movies")
+            client = browser.run("const s = JSON.parse(localStorage.getItem('jellyfin_credentials')).Servers[0]; return [s.AccessToken, s.Id, localStorage.getItem('_deviceId2')];")
+            user = browser.until("the user id", "return window.ApiClient && window.ApiClient.getCurrentUserId();").replace("-", "")
+            dashed = "-".join([user[0:8], user[8:12], user[12:16], user[16:20], user[20:32]])
+            with open(CLIENT_VALUES, "w") as target:
+                json.dump([value for value in client + [user, dashed] if value], target)
             browser.go(BASE + "/web/#/movies?topParentId=" + movies + "&collectionType=movies")
             browser.shows(TITLE)
 
@@ -575,8 +686,11 @@ let
             browser.run("const card = Array.from(document.querySelectorAll(arguments[0])).find(c => c.innerText.includes(arguments[1])); card.querySelector('a, button').click();", ACTIVE + ".card", TITLE)
             details = browser.until("the details page", "return location.hash.includes('details') && location.href;")
             item = re.search(r"id=([0-9a-f]+)", details).group(1)
+            browser.until("the poster through the server", "return performance.getEntriesByType('resource').some(e => e.name.includes('/Items/' + arguments[0] + '/Images/Primary') && e.responseStatus === 200);", item)
+            assert not any("image.tmdb.org" in name for name in browser.resources())
 
             step("play directly")
+            browser.run("window.skipWatch.target = arguments[0]; window.skipWatch.armed = true;", INTRO_END - 1)
             browser.click(ACTIVE + ".btnPlay")
             browser.playing(after=3)
             names = browser.resources()
@@ -585,14 +699,15 @@ let
             assert dark is not None and dark < DARK, dark
 
             step("skip the intro")
-            browser.until("the skip button", "const b = document.querySelector('.skip-button'); return !!b && !b.classList.contains('hide') && !b.classList.contains('skip-button-hidden');")
-            browser.click(".skip-button")
-            browser.playing(after=INTRO_END - 1)
+            skip = browser.until("a jump after the click on the skip button", "const w = window.skipWatch; return w.jumped !== undefined ? w : null;")
+            natural = INTRO_END - 1 - skip["before"]
+            waited = (skip["jumped"] - skip["clicked"]) / MILLISECONDS
+            assert natural > SKIP_LEAD and waited * 2 < natural, skip
+            print("web check: skipped from " + str(skip["before"]) + " to " + str(skip["after"]) + " in " + str(waited) + " s", flush=True)
             browser.playing(after=INTRO_END + 3)
             browser.stop()
 
             step("resume")
-            browser.until("a saved position", "return true;")
             deadline = time.time() + WAIT
             while browser.api(BASE + "/UserItems/" + item + "/UserData").get("PlaybackPositionTicks", 0) < RESUMED_AFTER * TICKS_PER_SECOND:
                 assert time.time() < deadline, "no saved position"
@@ -634,7 +749,8 @@ let
 
 
         main()
-      '';
+      ''
+  );
 
   secretValues = builtins.attrValues secrets;
   checkSeconds = 900;
@@ -659,7 +775,7 @@ in
     systemd.services.mock = {
       wantedBy = [ "multi-user.target" ];
       before = [ "crabby-streams.service" ];
-      serviceConfig.ExecStart = "${mock} ${serverCertificate}/server.pem ${serverCertificate}/server.key ${package.settings.oidc.issuer} ${media}/movie.mkv ${cdnHost}";
+      serviceConfig.ExecStart = "${mock} ${serverCertificate}/server.pem ${serverCertificate}/server.key ${package.settings.oidc.issuer} ${media}/movie.mkv ${cdnHost} ${credentialFile}";
     };
 
     services.crabby-streams = {
@@ -687,20 +803,47 @@ in
         print(machine.succeed("journalctl -u crabby-streams --no-pager | tail -n 80"))
     assert status == 0, "the Jellyfin Web checks failed"
 
-    audit = [
-        line for line in machine.succeed("journalctl -u mock --no-pager -o cat").splitlines()
+    import json
+
+    owners = {"tmdb": "api.themoviedb.org", "torbox": "api.torbox.app", "oidc": "idm.example.org"}
+    public = {"torrentio.strem.fun", "image.tmdb.org", "raw.githubusercontent.com",
+              "database.skipme.deno.net", "${cdnHost}"}
+    server_persona = {"image.tmdb.org", "raw.githubusercontent.com", "idm.example.org"}
+    browser_persona = {"torrentio.strem.fun", "api.torbox.app", "${cdnHost}"}
+    client_headers = ("cookie", "x-forwarded-for", "x-real-ip", "forwarded", "x-emby", "x-mediabrowser")
+    client = json.loads(machine.succeed("cat ${clientValues}")) + ["${subject}", "${userName}"]
+    assert len(client) >= 6, client
+    records = [
+        json.loads(line[len("mock: "):])
+        for line in machine.succeed("journalctl -u mock --no-pager -o cat").splitlines()
         if line.startswith("mock: ")
     ]
-    hosts = {line.split()[1] for line in audit}
-    for expected in ["host=idm.example.org", "host=api.themoviedb.org", "host=api.torbox.app",
-                     "host=torrentio.strem.fun", "host=${cdnHost}"]:
+    hosts = {record["request"]["host"] for record in records}
+    for expected in ["idm.example.org", "api.themoviedb.org", "api.torbox.app", "torrentio.strem.fun",
+                     "image.tmdb.org", "raw.githubusercontent.com", "${cdnHost}"]:
         assert expected in hosts, (expected, hosts)
-    for line in audit:
-        assert "jellyfin=no" in line, line
-        if "path=/ui/oauth2 " not in line:
-            assert "HeadlessChrome" not in line, line
-        if "public=yes" in line:
-            assert "auth=no" in line, line
+    for record in records:
+        request = record["request"]
+        host = request["host"]
+        headers = {name.lower(): value for name, value in request["headers"]}
+        for name in record["credentials"]:
+            assert owners.get(name) == host, (name, request)
+        text = json.dumps(request)
+        for value in client:
+            assert value not in text, (value, request)
+        assert not any(name.startswith(client_headers) for name in headers), request
+        if host in public:
+            assert "authorization" not in headers and not record["credentials"], request
+        if host == "idm.example.org" and request["path"] == "/ui/oauth2":
+            continue
+        agent = headers.get("user-agent")
+        if host == "api.themoviedb.org":
+            assert agent is None, request
+        elif host in server_persona:
+            assert agent and agent.startswith("Jellyfin-Server/") and "sec-ch-ua" not in headers, request
+        elif host in browser_persona:
+            assert agent and agent.startswith("Mozilla/5.0 ") and "Chrome/" in agent, request
+            assert "HeadlessChrome" not in agent and "sec-ch-ua" in headers, request
 
     journal = machine.succeed("journalctl -b --no-pager")
     for secret in ${builtins.toJSON secretValues}:
