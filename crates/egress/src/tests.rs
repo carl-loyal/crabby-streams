@@ -612,6 +612,14 @@ fn the_media_server_persona_names_a_jellyfin_server() {
     let agent = Persona::MediaServer.user_agent().expect("a user agent");
     assert!(agent.starts_with("Jellyfin-Server/"), "{agent}");
     assert_eq!(Persona::Browser.user_agent(), None);
+    assert_eq!(Persona::MetadataLibrary.user_agent(), None);
+}
+
+#[test]
+fn the_indexer_manager_persona_names_prowlarr() {
+    let agent = Persona::IndexerManager.user_agent().expect("a user agent");
+    assert!(agent.starts_with("Prowlarr/"), "{agent}");
+    assert_ne!(Persona::MediaServer.user_agent(), Some(agent));
 }
 
 const DOTNET_PERSONAS: [Persona; 3] = [
@@ -660,6 +668,21 @@ const DOTNET_SIGNATURE_IDS: [u16; 10] = [
 ];
 const LIST_LENGTH_BYTES: usize = 2;
 const KEY_SHARE_ENTRY_HEADER_BYTES: usize = 4;
+const VERSION_LIST_LENGTH_BYTES: usize = 1;
+const CHROME_EXTENSION_SET: [u16; 16] = [
+    0x0000, 0x0005, 0x000a, 0x000b, 0x000d, 0x0010, 0x0012, 0x0017, 0x001b, 0x0023, 0x002b, 0x002d,
+    0x0033, 0x44cd, 0xfe0d, 0xff01,
+];
+const CHROME_CIPHER_IDS: [u16; 15] = [
+    0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c,
+    0x009d, 0x002f, 0x0035,
+];
+const CHROME_GROUP_IDS: [u16; 4] = [0x11ec, 0x001d, 0x0017, 0x0018];
+const CHROME_KEY_SHARE_IDS: [u16; 2] = [0x11ec, 0x001d];
+const CHROME_SIGNATURE_IDS: [u16; 8] = [
+    0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
+];
+const CHROME_VERSION_IDS: [u16; 2] = [0x0304, 0x0303];
 const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 const H2_AND_HTTP1: &[u8] = b"\x00\x0c\x02h2\x08http/1.1";
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -882,9 +905,70 @@ async fn the_service_personas_send_a_plain_client_hello_without_browser_extensio
         }
         assert_eq!(self::kinds(&client_hello(persona).await), kinds);
     }
-    let browser = kinds(&client_hello(Persona::Browser).await);
-    assert!(browser.iter().any(|kind| grease(*kind)));
-    assert!(browser.contains(&NEW_ALPS_EXTENSION) || browser.contains(&OLD_ALPS_EXTENSION));
+}
+
+fn without_grease(values: impl IntoIterator<Item = u16>) -> Vec<u16> {
+    values.into_iter().filter(|value| !grease(*value)).collect()
+}
+
+fn versions(data: &[u8]) -> Vec<u16> {
+    data.get(VERSION_LIST_LENGTH_BYTES..)
+        .unwrap_or_default()
+        .chunks(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_browser_persona_sends_the_chrome_client_hello() {
+    let first = client_hello(Persona::Browser).await;
+    let second = client_hello(Persona::Browser).await;
+    for hello in [&first, &second] {
+        let kinds = kinds(hello);
+        assert!(grease(kinds[0]), "{kinds:04x?}");
+        assert!(grease(hello.ciphers[0]), "{:04x?}", hello.ciphers);
+        let mut set = without_grease(kinds);
+        set.sort_unstable();
+        assert_eq!(set, CHROME_EXTENSION_SET);
+        assert_eq!(
+            without_grease(hello.ciphers.iter().copied()),
+            CHROME_CIPHER_IDS
+        );
+        assert_eq!(
+            without_grease(listed(extension(hello, SUPPORTED_GROUPS))),
+            CHROME_GROUP_IDS
+        );
+        assert_eq!(
+            without_grease(key_share_groups(extension(hello, KEY_SHARE))),
+            CHROME_KEY_SHARE_IDS
+        );
+        assert_eq!(
+            listed(extension(hello, SIGNATURE_ALGORITHMS)),
+            CHROME_SIGNATURE_IDS
+        );
+        assert_eq!(
+            without_grease(versions(extension(hello, SUPPORTED_VERSIONS))),
+            CHROME_VERSION_IDS
+        );
+        assert_eq!(extension(hello, ALPN_EXTENSION), H2_AND_HTTP1);
+        assert_eq!(
+            extension(hello, SERVER_NAME),
+            server_name(HELLO_NAME).as_slice()
+        );
+        assert_eq!(extension(hello, EC_POINT_FORMATS), UNCOMPRESSED_POINTS);
+        assert_eq!(
+            extension(hello, PSK_KEY_EXCHANGE_MODES),
+            PSK_WITH_KEY_EXCHANGE
+        );
+        assert_eq!(hello.session_id.len(), SESSION_ID_BYTES);
+        assert_eq!(hello.compression, NULL_COMPRESSION);
+        assert!(!self::kinds(hello).contains(&OLD_ALPS_EXTENSION));
+    }
+    assert_ne!(
+        kinds(&first),
+        kinds(&second),
+        "Chrome permutes the extension order on each connection"
+    );
 }
 
 async fn raw_head(persona: Persona) -> String {
