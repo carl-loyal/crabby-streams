@@ -30,11 +30,14 @@ fn run(
     let mut session = Session::start(
         source,
         &info,
-        output,
-        starts,
-        first,
-        Encoder::Software,
-        Arc::new(AtomicBool::new(false)),
+        Plan {
+            output,
+            starts,
+            first,
+            encoder: Encoder::Software,
+            burn: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
     )
     .expect("a session");
     let mut segments = Vec::new();
@@ -188,11 +191,14 @@ fn a_stopped_session_reports_the_stop() {
     let mut session = Session::start(
         probed,
         &info,
-        &output,
-        &[Duration::ZERO],
-        0,
-        Encoder::Software,
-        Arc::clone(&cancel),
+        Plan {
+            output: &output,
+            starts: &[Duration::ZERO],
+            first: 0,
+            encoder: Encoder::Software,
+            burn: None,
+            cancel: Arc::clone(&cancel),
+        },
     )
     .expect("a session");
     cancel.store(true, std::sync::atomic::Ordering::Relaxed);

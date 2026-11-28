@@ -75,11 +75,26 @@ pub struct SubtitleTrack {
 }
 
 #[derive(Clone)]
+pub struct ScriptTrack {
+    pub header: &'static str,
+    pub events: Vec<(i64, i64, &'static str)>,
+}
+
+#[derive(Clone)]
+pub struct ImageTrack {
+    pub codec: codec::Id,
+    pub extradata: Vec<u8>,
+    pub packets: Vec<(i64, i64, Vec<u8>)>,
+}
+
+#[derive(Clone)]
 pub struct Spec {
     pub format: &'static str,
     pub video: VideoTrack,
     pub audio: Vec<AudioTrack>,
     pub subtitles: Vec<SubtitleTrack>,
+    pub scripts: Vec<ScriptTrack>,
+    pub images: Vec<ImageTrack>,
     pub chapters: Vec<(i64, i64, &'static str)>,
     pub attachment: Option<(&'static str, &'static str, Vec<u8>)>,
 }
@@ -101,6 +116,8 @@ impl Spec {
                 default: true,
             }],
             subtitles: Vec::new(),
+            scripts: Vec::new(),
+            images: Vec::new(),
             chapters: Vec::new(),
             attachment: None,
         }
@@ -286,6 +303,40 @@ pub fn build(spec: &Spec) -> Vec<u8> {
         );
         subtitles.push((stream.index(), track.lines.clone()));
     }
+    let mut packets: Vec<(usize, i64, i64, Vec<u8>)> = Vec::new();
+    for (index, lines) in &subtitles {
+        for (start, end, line) in lines {
+            packets.push((*index, *start, *end, line.as_bytes().to_vec()));
+        }
+    }
+    for track in &spec.scripts {
+        let mut stream = output.add_stream(codec::Id::ASS).expect("a script stream");
+        let mut parameters = codec::Parameters::new();
+        parameters.set_medium(ffmpeg::media::Type::Subtitle);
+        parameters.set_id(codec::Id::ASS);
+        stream.set_parameters(parameters);
+        stream.set_time_base(MILLISECONDS);
+        testing::set_extradata(&mut stream, track.header.as_bytes());
+        let index = stream.index();
+        for (order, (start, end, event)) in track.events.iter().enumerate() {
+            packets.push((index, *start, *end, format!("{order},{event}").into_bytes()));
+        }
+    }
+    for track in &spec.images {
+        let mut stream = output.add_stream(track.codec).expect("an image stream");
+        let mut parameters = codec::Parameters::new();
+        parameters.set_medium(ffmpeg::media::Type::Subtitle);
+        parameters.set_id(track.codec);
+        stream.set_parameters(parameters);
+        stream.set_time_base(MILLISECONDS);
+        if !track.extradata.is_empty() {
+            testing::set_extradata(&mut stream, &track.extradata);
+        }
+        let index = stream.index();
+        for (start, end, data) in &track.packets {
+            packets.push((index, *start, *end, data.clone()));
+        }
+    }
     if let Some((name, mime, data)) = &spec.attachment {
         let mut stream = output
             .add_stream(codec::Id::TTF)
@@ -312,19 +363,17 @@ pub fn build(spec: &Spec) -> Vec<u8> {
             .expect("a chapter");
     }
     output.write_header().expect("a header");
-    for (index, lines) in &subtitles {
-        for (start, end, text) in lines {
-            let mut packet = Packet::copy(text.as_bytes());
-            let base = output.stream(*index).expect("a stream").time_base();
-            packet.set_stream(*index);
-            packet.set_pts(Some(*start));
-            packet.set_dts(Some(*start));
-            packet.set_duration(end - start);
-            packet.rescale_ts(MILLISECONDS, base);
-            packet
-                .write_interleaved(&mut output)
-                .expect("a subtitle packet");
-        }
+    for (index, start, end, data) in &packets {
+        let mut packet = Packet::copy(data);
+        let base = output.stream(*index).expect("a stream").time_base();
+        packet.set_stream(*index);
+        packet.set_pts(Some(*start));
+        packet.set_dts(Some(*start));
+        packet.set_duration(end - start);
+        packet.rescale_ts(MILLISECONDS, base);
+        packet
+            .write_interleaved(&mut output)
+            .expect("a subtitle packet");
     }
     let samples_per_frame = SAMPLE_RATE / FRAME_RATE;
     let mut tone = Vec::new();

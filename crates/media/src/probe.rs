@@ -25,7 +25,7 @@ const DOVI_SDR_COMPATIBLE: u8 = 2;
 const DOVI_HDR10_COMPATIBLE: u8 = 1;
 const DOVI_HLG_COMPATIBLE: u8 = 4;
 const DOVI_PROFILE_WITH_ENHANCEMENT: u8 = 7;
-const TEXT_SUBTITLES: [&str; 8] = [
+pub(crate) const TEXT_SUBTITLES: [&str; 8] = [
     "subrip", "ass", "ssa", "webvtt", "mov_text", "text", "srt", "microdvd",
 ];
 

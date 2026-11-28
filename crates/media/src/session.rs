@@ -18,12 +18,14 @@ use ffmpeg_next as ffmpeg;
 
 use crate::decide::{AudioCodec, AudioPlan, Output, Segments, VideoCodec, VideoEncode, VideoPlan};
 use crate::info::{Kind, MediaInfo};
+use crate::overlay::{Burn, Layer, Overlay};
 use crate::{Demuxer, Error, ffi};
 
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
 const IO_BUFFER_BYTES: usize = 64 * 1024;
 const AUDIO_SAMPLE_RATE: i32 = 48_000;
-const MAX_QUEUED_PACKETS: usize = 512;
+const MAX_QUEUED_PACKETS: usize = 1024;
+const MAX_HELD_PACKETS: usize = 4096;
 const SOFTWARE_PRESET: &str = "veryfast";
 const QSV_PRESET: &str = "veryfast";
 const BUFFER_SECONDS: usize = 2;
@@ -37,7 +39,7 @@ const MP4_FLAGS: &str = "frag_custom+empty_moov+default_base_moof+skip_trailer";
 const H264_LEVEL_DIGITS: i32 = 10;
 
 #[derive(Clone, Default)]
-struct Sink(Arc<Mutex<BytesMut>>);
+pub(crate) struct Sink(Arc<Mutex<BytesMut>>);
 
 impl Write for Sink {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -54,7 +56,7 @@ impl Write for Sink {
 }
 
 impl Sink {
-    fn take(&self) -> Bytes {
+    pub(crate) fn take(&self) -> Bytes {
         let mut buffer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let taken = buffer.split().freeze();
         buffer.reserve(taken.len());
@@ -68,8 +70,19 @@ pub struct Segment {
     pub data: Bytes,
 }
 
+#[derive(Clone)]
+struct GraphSpec {
+    plan: VideoEncode,
+    interlaced: bool,
+    source_rate: Option<f64>,
+    pixels: &'static str,
+}
+
 struct VideoWork {
     decoder: decoder::Video,
+    input_base: Rational,
+    spec: GraphSpec,
+    overlay: Option<Overlay>,
     graph: filter::Graph,
     encoder: encoder::Video,
     decoded: frame::Video,
@@ -119,8 +132,23 @@ impl Lane {
     }
 }
 
+pub struct Plan<'a> {
+    pub output: &'a Output,
+    pub starts: &'a [Duration],
+    pub first: usize,
+    pub encoder: Encoder,
+    pub burn: Option<Burn>,
+    pub cancel: Arc<AtomicBool>,
+}
+
 pub struct Session {
     demuxer: Demuxer,
+    overlay_stream: Option<usize>,
+    hold: Option<i64>,
+    held: VecDeque<Packet>,
+    position: i64,
+    offset: i64,
+    bases: Vec<Rational>,
     muxer: Muxer,
     sink: Sink,
     cancel: Arc<AtomicBool>,
@@ -187,11 +215,10 @@ fn threaded() -> threading::Config {
 fn video_graph(
     decoder: &decoder::Video,
     input_base: Rational,
-    plan: &VideoEncode,
-    interlaced: bool,
-    source_rate: Option<f64>,
-    pixels: &str,
+    spec: &GraphSpec,
+    layer: Option<Layer<'_>>,
 ) -> Result<(filter::Graph, Rational), Error> {
+    let plan = &spec.plan;
     let mut graph = filter::Graph::new();
     let aspect = decoder.aspect_ratio();
     let aspect = if aspect.numerator() > 0 && aspect.denominator() > 0 {
@@ -213,26 +240,78 @@ fn video_graph(
     let buffersink = filter::find("buffersink").ok_or(Error::NoEncoder("buffersink"))?;
     graph.add(&buffer, "in", &arguments)?;
     graph.add(&buffersink, "out", "")?;
-    let mut chain = Vec::new();
-    if interlaced {
-        chain.push("bwdif=mode=send_frame".to_owned());
+    let layered = layer.is_some();
+    let fps = match (plan.max_frame_rate, spec.source_rate) {
+        (Some(limit), Some(rate)) if rate > limit => Some(format!("fps={limit}")),
+        _ => None,
+    };
+    let mut early = Vec::new();
+    if spec.interlaced {
+        early.push("bwdif=mode=send_frame".to_owned());
     }
-    if let (Some(limit), Some(rate)) = (plan.max_frame_rate, source_rate)
-        && rate > limit
-    {
-        chain.push(format!("fps={limit}"));
+    if !layered {
+        early.extend(fps.clone());
     }
     if (plan.width, plan.height) != (decoder.width(), decoder.height()) {
-        chain.push(format!("scale={}:{}", plan.width, plan.height));
+        early.push(format!("scale={}:{}", plan.width, plan.height));
     }
+    let mixed_pixels = if layered {
+        SOFTWARE_PIXELS.0
+    } else {
+        spec.pixels
+    };
     if plan.tone_map {
-        chain.push(format!("{TONEMAP}:format={pixels}"));
+        early.push(format!("{TONEMAP}:format={mixed_pixels}"));
+    } else if layered {
+        early.push(format!("format={mixed_pixels}"));
     }
-    chain.push(format!("format={pixels}"));
-    graph
-        .output("in", 0)?
-        .input("out", 0)?
-        .parse(&chain.join(","))?;
+    let mut late = Vec::new();
+    if layered {
+        late.extend(fps);
+    }
+    late.push(format!("format={}", spec.pixels));
+    let mut two_inputs = false;
+    let description = match layer {
+        None => format!("[in]{}[out]", [early, late].concat().join(",")),
+        Some(Layer::Text { script, fonts }) => {
+            early.push(format!(
+                "ass=filename={script}:fontsdir={fonts}:original_size={}x{}",
+                decoder.width(),
+                decoder.height()
+            ));
+            format!("[in]{}[out]", [early, late].concat().join(","))
+        }
+        Some(Layer::Image { width, height }) => {
+            two_inputs = true;
+            let subtitle_arguments = format!(
+                "video_size={width}x{height}:pix_fmt={}:time_base={}/{}:pixel_aspect=1/1",
+                ffmpeg::ffi::AVPixelFormat::from(format::Pixel::RGBA) as i32,
+                input_base.numerator(),
+                input_base.denominator()
+            );
+            graph.add(&buffer, "sub", &subtitle_arguments)?;
+            let main = if early.is_empty() {
+                "null".to_owned()
+            } else {
+                early.join(",")
+            };
+            format!(
+                "[in]{main}[main];[sub]scale={}:{},format=rgba[subtitle];\
+                 [main][subtitle]overlay=eof_action=pass:repeatlast=1:format=yuv420[mixed];\
+                 [mixed]{}[out]",
+                plan.width,
+                plan.height,
+                late.join(",")
+            )
+        }
+    };
+    let parser = graph.output("in", 0)?;
+    let parser = if two_inputs {
+        parser.output("sub", 0)?
+    } else {
+        parser
+    };
+    parser.input("out", 0)?.parse(&description)?;
     graph.validate()?;
     let base = graph
         .get("out")
@@ -263,14 +342,13 @@ fn open_video(
             Encoder::Qsv => QSV_PIXELS,
             Encoder::Software => SOFTWARE_PIXELS,
         };
-        let (graph, sink_base) = video_graph(
-            &decoder,
-            stream.time_base(),
-            plan,
+        let spec = GraphSpec {
+            plan: plan.clone(),
             interlaced,
             source_rate,
             pixels,
-        )?;
+        };
+        let (graph, sink_base) = video_graph(&decoder, stream.time_base(), &spec, None)?;
         let mut video = codec::context::Context::new_with_codec(codec)
             .encoder()
             .video()?;
@@ -350,6 +428,9 @@ fn open_video(
                 return Ok((
                     VideoWork {
                         decoder,
+                        input_base: stream.time_base(),
+                        spec,
+                        overlay: None,
                         graph,
                         encoder,
                         decoded: frame::Video::empty(),
@@ -441,15 +522,15 @@ fn open_audio(
 }
 
 impl Session {
-    pub fn start(
-        mut demuxer: Demuxer,
-        info: &MediaInfo,
-        output: &Output,
-        starts: &[Duration],
-        first: usize,
-        preferred: Encoder,
-        cancel: Arc<AtomicBool>,
-    ) -> Result<Self, Error> {
+    pub fn start(mut demuxer: Demuxer, info: &MediaInfo, plan: Plan<'_>) -> Result<Self, Error> {
+        let Plan {
+            output,
+            starts,
+            first,
+            encoder: preferred,
+            burn,
+            cancel,
+        } = plan;
         let starts: Vec<i64> = starts.iter().copied().map(micros).collect();
         let first = first.min(starts.len().saturating_sub(1));
         let start = starts.get(first).copied().unwrap_or(0);
@@ -486,6 +567,28 @@ impl Session {
                 _ => None,
             })
             .ok_or(Error::NoStreams)?;
+        let mut overlay = match &burn {
+            Some(burn) => {
+                if output.video == VideoPlan::Copy {
+                    return Err(Error::Unsupported("a burn-in without a video encode"));
+                }
+                Some(Overlay::open(
+                    &mut demuxer,
+                    info,
+                    burn,
+                    offset,
+                    (video_info.width, video_info.height),
+                    output.segment_seconds,
+                )?)
+            }
+            None => None,
+        };
+        let hold = overlay.as_ref().map(Overlay::lookahead);
+        let bases = demuxer
+            .input()
+            .streams()
+            .map(|stream| stream.time_base())
+            .collect();
         let mut lanes = Vec::new();
         let mut used = None;
         let input = demuxer.input();
@@ -518,6 +621,17 @@ impl Session {
                 )?;
                 used = Some(name);
                 work.forced = starts[first..].to_vec();
+                if let Some(layer) = overlay.take() {
+                    let (graph, sink_base) = video_graph(
+                        &work.decoder,
+                        work.input_base,
+                        &work.spec,
+                        Some(layer.layer()),
+                    )?;
+                    work.graph = graph;
+                    work.sink_base = sink_base;
+                    work.overlay = Some(layer);
+                }
                 let base = work.encoder.time_base();
                 let mut stream = muxer.add_stream(encoder::find(codec::Id::None))?;
                 stream.set_parameters(&work.encoder);
@@ -606,6 +720,12 @@ impl Session {
         }
         Ok(Self {
             demuxer,
+            overlay_stream: burn.map(|burn| burn.stream),
+            hold,
+            held: VecDeque::new(),
+            position: i64::MIN,
+            offset,
+            bases,
             muxer,
             sink,
             cancel,
@@ -651,6 +771,8 @@ impl Session {
             match packet.read(self.demuxer.input()) {
                 Ok(()) => self.route(packet)?,
                 Err(ffmpeg::Error::Eof) => {
+                    self.position = i64::MAX;
+                    self.release(true)?;
                     for lane in &mut self.lanes {
                         finish(lane, self.first)?;
                         lane.done = true;
@@ -670,6 +792,18 @@ impl Session {
 
     fn route(&mut self, mut packet: Packet) -> Result<(), Error> {
         let index = packet.stream();
+        if let (Some(time), Some(base)) = (packet.dts().or(packet.pts()), self.bases.get(index)) {
+            let at = time.rescale(*base, MICROSECONDS) - self.offset;
+            self.position = self.position.max(at);
+        }
+        if self.overlay_stream == Some(index) {
+            if let Some(Work::Video(work)) = self.lanes.first_mut().map(|lane| &mut lane.work)
+                && let Some(overlay) = work.overlay.as_mut()
+            {
+                overlay.read(&packet)?;
+            }
+            return self.release(false);
+        }
         let Some(lane) = self.lanes.iter_mut().find(|lane| lane.input == index) else {
             return Ok(());
         };
@@ -690,13 +824,47 @@ impl Session {
                 lane.queue.push_back(packet);
             }
             Work::Video(work) => {
-                work.decoder.send_packet(&packet)?;
-                video_frames(work, start, &mut lane.queue)?;
+                if self.hold.is_some() {
+                    self.held.push_back(packet);
+                } else {
+                    work.decoder.send_packet(&packet)?;
+                    video_frames(work, start, self.position, &mut lane.queue)?;
+                }
             }
             Work::Audio(work) => {
                 work.decoder.send_packet(&packet)?;
                 audio_frames(work, start, &mut lane.queue)?;
             }
+        }
+        self.release(false)
+    }
+
+    fn release(&mut self, all: bool) -> Result<(), Error> {
+        let Some(lookahead) = self.hold else {
+            return Ok(());
+        };
+        let Some(lane) = self.lanes.first_mut() else {
+            return Ok(());
+        };
+        let Work::Video(work) = &mut lane.work else {
+            return Ok(());
+        };
+        while let Some(front) = self.held.front() {
+            let at = front
+                .dts()
+                .or(front.pts())
+                .map_or(i64::MIN, |time| time.rescale(lane.input_base, MICROSECONDS));
+            let ready = all
+                || self.held.len() > MAX_HELD_PACKETS
+                || at.saturating_add(lookahead) <= self.position;
+            if !ready {
+                break;
+            }
+            let Some(packet) = self.held.pop_front() else {
+                break;
+            };
+            work.decoder.send_packet(&packet)?;
+            video_frames(work, self.first, self.position, &mut lane.queue)?;
         }
         Ok(())
     }
@@ -760,14 +928,60 @@ impl Session {
     }
 }
 
+fn prepare(
+    work: &mut VideoWork,
+    at: i64,
+    position: i64,
+    start: i64,
+    queue: &mut VecDeque<Packet>,
+) -> Result<(), Error> {
+    let rebuild = match work.overlay.as_mut() {
+        None => false,
+        Some(Overlay::Image(image)) => {
+            let frame = image.heartbeat(at, work.decoded.pts());
+            if let Some(mut source) = work.graph.get("sub") {
+                source.source().add(frame)?;
+            }
+            false
+        }
+        Some(Overlay::Text(text)) => text.needs_build(at, position),
+    };
+    if !rebuild {
+        return Ok(());
+    }
+    if let Some(mut source) = work.graph.get("in") {
+        source.source().flush()?;
+    }
+    filtered_video(work, start, queue)?;
+    let Some(overlay) = work.overlay.as_mut() else {
+        return Ok(());
+    };
+    if let Overlay::Text(text) = overlay {
+        text.write()?;
+    }
+    let (graph, sink_base) = video_graph(
+        &work.decoder,
+        work.input_base,
+        &work.spec,
+        Some(overlay.layer()),
+    )?;
+    work.graph = graph;
+    work.sink_base = sink_base;
+    Ok(())
+}
+
 fn video_frames(
     work: &mut VideoWork,
     start: i64,
+    position: i64,
     queue: &mut VecDeque<Packet>,
 ) -> Result<(), Error> {
     while work.decoder.receive_frame(&mut work.decoded).is_ok() {
         let timestamp = work.decoded.timestamp();
         work.decoded.set_pts(timestamp);
+        if let Some(at) = timestamp.map(|pts| pts.rescale(work.input_base, MICROSECONDS)) {
+            prepare(work, at, position, start, queue)?;
+        }
         if let Some(mut source) = work.graph.get("in") {
             source.source().add(&work.decoded)?;
         }
@@ -876,8 +1090,11 @@ fn finish(lane: &mut Lane, start: i64) -> Result<(), Error> {
         Work::Copy => {}
         Work::Video(work) => {
             work.decoder.send_eof()?;
-            video_frames(work, start, &mut lane.queue)?;
+            video_frames(work, start, i64::MAX, &mut lane.queue)?;
             if let Some(mut source) = work.graph.get("in") {
+                source.source().flush()?;
+            }
+            if let Some(mut source) = work.graph.get("sub") {
                 source.source().flush()?;
             }
             filtered_video(work, start, &mut lane.queue)?;

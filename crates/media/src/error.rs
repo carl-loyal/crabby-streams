@@ -8,6 +8,8 @@ pub enum Error {
     Cancelled,
     NoStreams,
     NoEncoder(&'static str),
+    Unsupported(&'static str),
+    Io(String),
 }
 
 impl fmt::Display for Error {
@@ -17,6 +19,8 @@ impl fmt::Display for Error {
             Self::Cancelled => formatter.write_str("the media work was stopped"),
             Self::NoStreams => formatter.write_str("the media has no streams"),
             Self::NoEncoder(name) => write!(formatter, "the encoder {name} is not available"),
+            Self::Unsupported(what) => write!(formatter, "not supported: {what}"),
+            Self::Io(reason) => write!(formatter, "a file operation failed: {reason}"),
         }
     }
 }
@@ -29,5 +33,11 @@ impl From<ffmpeg::Error> for Error {
             ffmpeg::Error::Exit => Self::Cancelled,
             error => Self::Ffmpeg(error.to_string()),
         }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
     }
 }

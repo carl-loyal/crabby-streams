@@ -3,9 +3,12 @@
 use std::ffi::{CStr, c_char};
 use std::mem::size_of;
 
+use ffmpeg_next::Packet;
+use ffmpeg_next::decoder;
 use ffmpeg_next::ffi as sys;
 use ffmpeg_next::format::context::{Input, Output};
 use ffmpeg_next::format::stream::Stream;
+use ffmpeg_next::packet::Ref;
 use ffmpeg_next::util::color::{Primaries, Space, TransferCharacteristic};
 
 use crate::info::Dovi;
@@ -233,6 +236,142 @@ pub fn set_codec_tag(output: &mut Output, index: usize, tag: [u8; 4]) {
     }
 }
 
+pub struct Decoded(sys::AVSubtitle);
+
+unsafe impl Send for Decoded {}
+
+impl Default for Decoded {
+    fn default() -> Self {
+        Self(unsafe { std::mem::zeroed() })
+    }
+}
+
+impl Drop for Decoded {
+    fn drop(&mut self) {
+        unsafe { sys::avsubtitle_free(&mut self.0) }
+    }
+}
+
+pub struct Bitmap<'a> {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+    pub indices: &'a [u8],
+    pub palette: &'a [u8],
+}
+
+pub enum Piece<'a> {
+    Ass(&'a str),
+    Text(&'a str),
+    Bitmap(Bitmap<'a>),
+}
+
+const PALETTE_ENTRY_BYTES: usize = 4;
+const PALETTE_ENTRIES: usize = 256;
+
+fn borrowed_text<'a>(pointer: *const c_char) -> Option<&'a str> {
+    if pointer.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(pointer) }.to_str().ok()
+}
+
+fn bitmap(rect: &sys::AVSubtitleRect) -> Option<Bitmap<'_>> {
+    let width = usize::try_from(rect.w).ok().filter(|width| *width > 0)?;
+    let height = usize::try_from(rect.h).ok().filter(|height| *height > 0)?;
+    let stride = usize::try_from(rect.linesize[0])
+        .ok()
+        .filter(|stride| *stride >= width)?;
+    let colors = usize::try_from(rect.nb_colors).ok()?.min(PALETTE_ENTRIES);
+    if rect.data[0].is_null() || rect.data[1].is_null() {
+        return None;
+    }
+    let length = stride.checked_mul(height - 1)?.checked_add(width)?;
+    Some(Bitmap {
+        x: usize::try_from(rect.x).ok()?,
+        y: usize::try_from(rect.y).ok()?,
+        width,
+        height,
+        stride,
+        indices: unsafe { std::slice::from_raw_parts(rect.data[0], length) },
+        palette: unsafe { std::slice::from_raw_parts(rect.data[1], colors * PALETTE_ENTRY_BYTES) },
+    })
+}
+
+impl Decoded {
+    pub const fn start(&self) -> u32 {
+        self.0.start_display_time
+    }
+
+    pub const fn end(&self) -> u32 {
+        self.0.end_display_time
+    }
+
+    pub fn pieces(&self) -> Vec<Piece<'_>> {
+        let count = usize::try_from(self.0.num_rects).unwrap_or(0);
+        if self.0.rects.is_null() {
+            return Vec::new();
+        }
+        (0..count)
+            .filter_map(|index| {
+                let rect = unsafe { (*self.0.rects.add(index)).as_ref() }?;
+                match rect.type_ {
+                    sys::AVSubtitleType::SUBTITLE_ASS => borrowed_text(rect.ass).map(Piece::Ass),
+                    sys::AVSubtitleType::SUBTITLE_TEXT => borrowed_text(rect.text).map(Piece::Text),
+                    sys::AVSubtitleType::SUBTITLE_BITMAP => bitmap(rect).map(Piece::Bitmap),
+                    sys::AVSubtitleType::SUBTITLE_NONE => None,
+                }
+            })
+            .collect()
+    }
+}
+
+pub fn decode_subtitle(
+    decoder: &mut decoder::Subtitle,
+    packet: &Packet,
+    out: &mut Decoded,
+) -> Result<bool, ffmpeg_next::Error> {
+    unsafe { sys::avsubtitle_free(&mut out.0) };
+    let mut got = 0;
+    let result = unsafe {
+        sys::avcodec_decode_subtitle2(
+            decoder.as_mut_ptr(),
+            &mut out.0,
+            &mut got,
+            packet.as_ptr().cast_mut(),
+        )
+    };
+    if result < 0 {
+        return Err(ffmpeg_next::Error::from(result));
+    }
+    Ok(got != 0)
+}
+
+pub fn subtitle_header(decoder: &decoder::Subtitle) -> String {
+    let context = unsafe { &*decoder.as_ptr() };
+    let Ok(size) = usize::try_from(context.subtitle_header_size) else {
+        return String::new();
+    };
+    if context.subtitle_header.is_null() || size == 0 {
+        return String::new();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(context.subtitle_header, size) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+pub fn subtitle_size(decoder: &decoder::Subtitle) -> Option<(u32, u32)> {
+    let context = unsafe { &*decoder.as_ptr() };
+    let width = u32::try_from(context.width)
+        .ok()
+        .filter(|width| *width > 0)?;
+    let height = u32::try_from(context.height)
+        .ok()
+        .filter(|height| *height > 0)?;
+    Some((width, height))
+}
+
 #[cfg(test)]
 pub mod testing {
     use super::*;
@@ -251,6 +390,61 @@ pub mod testing {
             std::ptr::copy_nonoverlapping(data.as_ptr(), copy, data.len());
             parameters.extradata = copy;
             parameters.extradata_size = i32::try_from(data.len()).expect("a small extradata");
+        }
+    }
+
+    pub fn dvd_subtitle(size: (i32, i32), area: [i32; 4]) -> (Vec<u8>, Vec<u8>) {
+        const COLORS: i32 = 4;
+        const OPAQUE_WHITE: u32 = 0xFFFF_FFFF;
+        const PACKET_BYTES: usize = 64 * 1024;
+        let [x, y, width, height] = area;
+        unsafe {
+            let codec = sys::avcodec_find_encoder(sys::AVCodecID::AV_CODEC_ID_DVD_SUBTITLE);
+            assert!(!codec.is_null(), "a DVD subtitle encoder");
+            let mut context = sys::avcodec_alloc_context3(codec);
+            (*context).width = size.0;
+            (*context).height = size.1;
+            (*context).time_base = sys::AVRational { num: 1, den: 1000 };
+            assert!(sys::avcodec_open2(context, codec, std::ptr::null_mut()) >= 0);
+            let rect =
+                sys::av_mallocz(size_of::<sys::AVSubtitleRect>()).cast::<sys::AVSubtitleRect>();
+            (*rect).type_ = sys::AVSubtitleType::SUBTITLE_BITMAP;
+            (*rect).x = x;
+            (*rect).y = y;
+            (*rect).w = width;
+            (*rect).h = height;
+            (*rect).nb_colors = COLORS;
+            let pixels = usize::try_from(width * height).expect("a size");
+            let indices = sys::av_malloc(pixels).cast::<u8>();
+            std::ptr::write_bytes(indices, 1, pixels);
+            (*rect).data[0] = indices;
+            (*rect).linesize[0] = width;
+            let palette =
+                sys::av_mallocz(usize::try_from(COLORS).expect("a count") * size_of::<u32>())
+                    .cast::<u32>();
+            *palette.add(1) = OPAQUE_WHITE;
+            (*rect).data[1] = palette.cast();
+            let mut subtitle: sys::AVSubtitle = std::mem::zeroed();
+            subtitle.num_rects = 1;
+            subtitle.rects = sys::av_malloc(size_of::<*mut sys::AVSubtitleRect>()).cast();
+            *subtitle.rects = rect;
+            let mut buffer = vec![0u8; PACKET_BYTES];
+            let written = sys::avcodec_encode_subtitle(
+                context,
+                buffer.as_mut_ptr(),
+                i32::try_from(buffer.len()).expect("a length"),
+                &subtitle,
+            );
+            assert!(written > 0, "an encoded DVD subtitle");
+            buffer.truncate(usize::try_from(written).expect("a length"));
+            let extradata = std::slice::from_raw_parts(
+                (*context).extradata,
+                usize::try_from((*context).extradata_size).expect("a size"),
+            )
+            .to_vec();
+            sys::avsubtitle_free(&mut subtitle);
+            sys::avcodec_free_context(&mut context);
+            (extradata, buffer)
         }
     }
 

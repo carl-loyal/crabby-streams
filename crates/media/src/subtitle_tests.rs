@@ -1,0 +1,473 @@
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use crabby_config::Encoder;
+use ffmpeg_next as ffmpeg;
+
+use crate::ffi::testing;
+use crate::synthetic::{ImageTrack, ScriptTrack, Spec, SubtitleTrack, build};
+use crate::*;
+
+const HEADER: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 240\n\n\
+     [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
+     OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, \
+     Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+     Style: Default,DejaVu Sans,96,&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H00000000,1,0,0,0,100,\
+     100,0,0,1,4,0,5,0,0,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, \
+     MarginR, MarginV, Effect, Text\n";
+const SIGN: &str = "0,Default,,0,0,0,,{\\an5}HHH";
+const CANVAS: (i32, i32) = (320, 240);
+const BOX: [i32; 4] = [100, 80, 120, 80];
+const INNER: [usize; 4] = [120, 100, 80, 40];
+const SAMPLED_FRAME: usize = 20;
+const LONG_CLIP_FRAMES: i64 = 150;
+const WHITE_LUMA: f64 = 235.0;
+const LUMA_TOLERANCE: f64 = 5.0;
+static NO_STOP: AtomicBool = AtomicBool::new(false);
+
+fn demuxer(bytes: Vec<u8>) -> Demuxer {
+    open(Cursor::new(bytes), Arc::new(AtomicBool::new(false))).expect("a demuxer")
+}
+
+fn text(bytes: &bytes::Bytes) -> &str {
+    std::str::from_utf8(bytes).expect("UTF-8 text")
+}
+
+fn dialogue() -> Spec {
+    Spec {
+        subtitles: vec![SubtitleTrack {
+            language: "eng",
+            title: "",
+            forced: false,
+            lines: vec![(0, 900, "Hello <i>there</i>"), (1000, 1800, "World")],
+        }],
+        ..Spec::h264()
+    }
+}
+
+#[test]
+fn text_subtitles_convert_to_each_format() {
+    let mut source = demuxer(build(&dialogue()));
+    let script = read_text(&mut source, 2, &NO_STOP).expect("a script");
+    assert_eq!(script.cues.len(), 2);
+    assert!(script.header.contains("[Events]"), "{}", script.header);
+    assert_eq!(
+        text(&render(&script, TextFormat::Vtt, Duration::ZERO)),
+        "WEBVTT\n\n00:00:00.000 --> 00:00:00.900\nHello <i>there</i>\n\n\
+         00:00:01.000 --> 00:00:01.800\nWorld\n\n"
+    );
+    assert_eq!(
+        text(&render(&script, TextFormat::Srt, Duration::from_secs(1))),
+        "1\n00:00:00,000 --> 00:00:00,800\nWorld\n\n"
+    );
+    let ass = render(&script, TextFormat::Ass, Duration::ZERO);
+    assert!(
+        text(&ass).contains(
+            "Dialogue: 0,0:00:00.00,0:00:00.90,Default,,0,0,0,,Hello {\\i1}there{\\i0}\n"
+        ),
+        "{}",
+        text(&ass)
+    );
+    assert_eq!(TextFormat::from_name("WebVTT"), Some(TextFormat::Vtt));
+    assert_eq!(TextFormat::from_name("subrip"), Some(TextFormat::Srt));
+    assert_eq!(TextFormat::from_name("pgssub"), None);
+}
+
+#[test]
+fn ass_markup_becomes_plain_text() {
+    let cue = |start: u64, event: &str| Cue {
+        start: Duration::from_secs(start),
+        end: Duration::from_secs(start + 1),
+        event: event.to_owned(),
+    };
+    let script = Script {
+        header: String::new(),
+        cues: vec![
+            cue(
+                0,
+                "0,Default,,0,0,0,,{\\bord2\\blur3\\i1}Hi{\\i0} & <you>\\N{\\p1}m 0 0 l 9 0{\\p0}next",
+            ),
+            cue(1, "0,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}"),
+            cue(2, "0,Default,,0,0,0,,{\\b1}open\\hbold"),
+            cue(3, "0,Default,,0,0,0,,{\\i1}{\\i0}"),
+        ],
+    };
+    assert_eq!(
+        text(&render(&script, TextFormat::Vtt, Duration::ZERO)),
+        "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<i>Hi</i> &amp; &lt;you&gt;\nnext\n\n\
+         00:00:02.000 --> 00:00:03.000\n<b>open bold</b>\n\n"
+    );
+    assert_eq!(
+        text(&render(&script, TextFormat::Srt, Duration::ZERO)),
+        "1\n00:00:00,000 --> 00:00:01,000\n<i>Hi</i> & <you>\nnext\n\n\
+         2\n00:00:02,000 --> 00:00:03,000\n<b>open bold</b>\n\n"
+    );
+    let ass = render(&script, TextFormat::Ass, Duration::ZERO);
+    assert!(text(&ass).starts_with("[Script Info]"));
+    assert!(text(&ass).contains("[Events]\nFormat: Layer, Start, End,"));
+    assert!(text(&ass).contains("Dialogue: 0,0:00:01.00,0:00:02.00,Sign,"));
+}
+
+#[test]
+fn ass_scripts_keep_their_header_and_events() {
+    let spec = Spec {
+        scripts: vec![ScriptTrack {
+            header: HEADER,
+            events: vec![(0, 2000, SIGN)],
+        }],
+        ..Spec::h264()
+    };
+    let mut source = demuxer(build(&spec));
+    let script = read_text(&mut source, 2, &NO_STOP).expect("a script");
+    assert!(script.header.contains("Style: Default,DejaVu Sans"));
+    let ass = render(&script, TextFormat::Ass, Duration::ZERO);
+    assert!(
+        text(&ass).contains("Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\an5}HHH\n"),
+        "{}",
+        text(&ass)
+    );
+}
+
+#[test]
+fn pgs_tracks_extract_to_sup_files() {
+    const END_SEGMENT: [u8; 3] = [0x80, 0, 0];
+    const PTS_HERTZ: u32 = 90_000;
+    let spec = Spec {
+        images: vec![ImageTrack {
+            codec: ffmpeg::codec::Id::HDMV_PGS_SUBTITLE,
+            extradata: Vec::new(),
+            packets: vec![(500, 1500, END_SEGMENT.to_vec())],
+        }],
+        ..dialogue()
+    };
+    let bytes = build(&spec);
+    let sup = extract_sup(&mut demuxer(bytes.clone()), 3, &NO_STOP).expect("a .sup file");
+    assert_eq!(&sup[..2], b"PG");
+    let pts = u32::from_be_bytes(sup[2..6].try_into().expect("four bytes"));
+    assert_eq!(pts, PTS_HERTZ / 2);
+    assert_eq!(&sup[10..], END_SEGMENT);
+    assert_eq!(
+        extract_sup(&mut demuxer(bytes.clone()), 2, &NO_STOP),
+        Err(Error::Unsupported("a .sup file of this image subtitle"))
+    );
+    assert_eq!(
+        read_text(&mut demuxer(bytes.clone()), 3, &NO_STOP).err(),
+        Some(Error::Unsupported("a text conversion of an image subtitle"))
+    );
+    assert_eq!(
+        read_text(&mut demuxer(bytes), 0, &NO_STOP).err(),
+        Some(Error::NoStreams)
+    );
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("crabby-media-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    directory
+}
+
+#[test]
+fn fonts_are_written_with_safe_names() {
+    const FONT: &[u8] = b"font bytes";
+    let spec = Spec {
+        attachment: Some((
+            "../../escape.TTF",
+            "application/octet-stream",
+            FONT.to_vec(),
+        )),
+        ..Spec::h264()
+    };
+    let source = demuxer(build(&spec));
+    let info = source.info();
+    let directory = scratch("fonts");
+    assert_eq!(write_fonts(&source, &info, &directory), Ok(1));
+    assert_eq!(
+        std::fs::read(directory.join("2.ttf")).expect("a font"),
+        FONT
+    );
+    assert_eq!(
+        std::fs::read_dir(&directory).expect("a directory").count(),
+        1
+    );
+    std::fs::remove_dir_all(&directory).expect("a removed directory");
+    let attachment = |name: Option<&str>, mime: Option<&str>| Attachment {
+        file_name: name.map(str::to_owned),
+        mime_type: mime.map(str::to_owned),
+        size: 0,
+    };
+    assert_eq!(
+        font_extension(&attachment(Some("a.OTF"), None)),
+        Some("otf")
+    );
+    assert_eq!(
+        font_extension(&attachment(None, Some("application/x-truetype-font"))),
+        Some("ttf")
+    );
+    assert_eq!(
+        font_extension(&attachment(Some("cover.jpg"), Some("image/jpeg"))),
+        None
+    );
+}
+
+fn burn_plan() -> Output {
+    Output {
+        segments: Segments::Ts,
+        video: VideoPlan::Encode(VideoEncode {
+            codec: VideoCodec::H264,
+            width: 320,
+            height: 240,
+            bit_rate: 2_000_000,
+            max_level: None,
+            max_frame_rate: None,
+            tone_map: false,
+        }),
+        audio: None,
+        segment_seconds: 1,
+        min_segments: 1,
+        break_on_non_key_frames: false,
+    }
+}
+
+fn transcode(bytes: &[u8], burn: Option<Burn>) -> Vec<u8> {
+    let source = demuxer(bytes.to_vec());
+    let info = source.info();
+    let output = burn_plan();
+    let mut session = Session::start(
+        source,
+        &info,
+        Plan {
+            output: &output,
+            starts: &[Duration::ZERO],
+            first: 0,
+            encoder: Encoder::Software,
+            burn,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+    )
+    .expect("a session");
+    let mut out = Vec::new();
+    while let Some(segment) = session.next_segment().expect("a segment") {
+        out.extend_from_slice(&segment.data);
+    }
+    out
+}
+
+fn mean_luma(bytes: Vec<u8>, region: [usize; 4]) -> f64 {
+    lumas(bytes, region, &[SAMPLED_FRAME])[0]
+}
+
+fn lumas(bytes: Vec<u8>, region: [usize; 4], frames: &[usize]) -> Vec<f64> {
+    let mut source = demuxer(bytes);
+    let input = source.input();
+    let stream = input
+        .streams()
+        .best(ffmpeg::media::Type::Video)
+        .expect("a video stream");
+    let index = stream.index();
+    let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+        .expect("a context")
+        .decoder()
+        .video()
+        .expect("a decoder");
+    let mut frame = ffmpeg::frame::Video::empty();
+    let mut decoded = 0;
+    let mut found = Vec::new();
+    let mut packets = Vec::new();
+    loop {
+        let mut packet = ffmpeg::Packet::empty();
+        if packet.read(source.input()).is_err() {
+            break;
+        }
+        if packet.stream() == index {
+            packets.push(packet);
+        }
+    }
+    let [x, y, width, height] = region;
+    for packet in packets {
+        decoder.send_packet(&packet).expect("a packet");
+        while decoder.receive_frame(&mut frame).is_ok() {
+            decoded += 1;
+            if frames.contains(&decoded) {
+                let stride = frame.stride(0);
+                let data = frame.data(0);
+                let total: u64 = (y..y + height)
+                    .flat_map(|row| (x..x + width).map(move |column| row * stride + column))
+                    .map(|at| u64::from(data[at]))
+                    .sum();
+                found.push(total as f64 / (width * height) as f64);
+                if found.len() == frames.len() {
+                    return found;
+                }
+            }
+        }
+    }
+    panic!("only {decoded} frames");
+}
+
+#[test]
+fn text_subtitles_burn_into_the_video() {
+    let spec = Spec {
+        scripts: vec![ScriptTrack {
+            header: HEADER,
+            events: vec![(0, 2000, SIGN)],
+        }],
+        attachment: Some(("cover.jpg", "image/jpeg", b"not a font".to_vec())),
+        ..Spec::h264()
+    };
+    let bytes = build(&spec);
+    let directory = scratch("text");
+    let burned = transcode(
+        &bytes,
+        Some(Burn {
+            stream: 2,
+            directory: directory.clone(),
+        }),
+    );
+    let plain = transcode(&bytes, None);
+    let script = std::fs::read_to_string(directory.join("subtitle.ass")).expect("a script");
+    assert!(script.contains("{\\an5}HHH"), "{script}");
+    assert_eq!(
+        std::fs::read_dir(directory.join("fonts"))
+            .expect("a directory")
+            .count(),
+        0
+    );
+    std::fs::remove_dir_all(&directory).expect("a removed directory");
+    let region = [100, 80, 120, 80];
+    let lit = mean_luma(burned, region);
+    let dark = mean_luma(plain, region);
+    assert!(lit > dark + 40.0, "burned {lit}, plain {dark}");
+}
+
+#[test]
+fn image_subtitles_burn_into_the_video() {
+    let (extradata, packet) = testing::dvd_subtitle(CANVAS, BOX);
+    let spec = Spec {
+        images: vec![ImageTrack {
+            codec: ffmpeg::codec::Id::DVD_SUBTITLE,
+            extradata,
+            packets: vec![(0, 2000, packet)],
+        }],
+        ..Spec::h264()
+    };
+    let bytes = build(&spec);
+    let burned = transcode(
+        &bytes,
+        Some(Burn {
+            stream: 2,
+            directory: scratch("image"),
+        }),
+    );
+    let lit = mean_luma(burned, INNER);
+    assert!(lit > 200.0, "burned {lit}");
+}
+
+#[test]
+fn burn_in_needs_an_encode_and_a_plain_directory() {
+    let bytes = build(&dialogue());
+    let attempt = |output: Output, directory: &str| {
+        let source = demuxer(bytes.clone());
+        let info = source.info();
+        Session::start(
+            source,
+            &info,
+            Plan {
+                output: &output,
+                starts: &[Duration::ZERO],
+                first: 0,
+                encoder: Encoder::Software,
+                burn: Some(Burn {
+                    stream: 2,
+                    directory: PathBuf::from(directory),
+                }),
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        )
+        .err()
+    };
+    let copy = Output {
+        video: VideoPlan::Copy,
+        ..burn_plan()
+    };
+    assert_eq!(
+        attempt(copy, "/tmp/plain"),
+        Some(Error::Unsupported("a burn-in without a video encode"))
+    );
+    assert_eq!(
+        attempt(burn_plan(), "/tmp/with:colon"),
+        Some(Error::Unsupported(
+            "a subtitle directory with special characters"
+        ))
+    );
+}
+
+fn long(spec: Spec) -> Spec {
+    Spec {
+        video: crate::synthetic::VideoTrack {
+            frames: LONG_CLIP_FRAMES,
+            ..spec.video.clone()
+        },
+        ..spec
+    }
+}
+
+#[test]
+fn later_text_subtitles_are_read_ahead_of_the_video() {
+    let spec = long(Spec {
+        scripts: vec![ScriptTrack {
+            header: HEADER,
+            events: vec![(0, 1000, SIGN), (4000, 5000, SIGN)],
+        }],
+        ..Spec::h264()
+    });
+    let bytes = build(&spec);
+    let directory = scratch("later-text");
+    let burned = transcode(
+        &bytes,
+        Some(Burn {
+            stream: 2,
+            directory: directory.clone(),
+        }),
+    );
+    std::fs::remove_dir_all(&directory).expect("a removed directory");
+    let plain = transcode(&bytes, None);
+    let frames = [12, 62, 112];
+    let region = [100, 80, 120, 80];
+    let burned = lumas(burned, region, &frames);
+    let plain = lumas(plain, region, &frames);
+    assert!(burned[0] > plain[0] + 40.0, "{burned:?} {plain:?}");
+    assert!((burned[1] - plain[1]).abs() < 10.0, "{burned:?} {plain:?}");
+    assert!(burned[2] > plain[2] + 40.0, "{burned:?} {plain:?}");
+}
+
+#[test]
+fn later_image_subtitles_appear_and_clear_on_time() {
+    let (extradata, packet) = testing::dvd_subtitle(CANVAS, BOX);
+    let spec = long(Spec {
+        images: vec![ImageTrack {
+            codec: ffmpeg::codec::Id::DVD_SUBTITLE,
+            extradata,
+            packets: vec![(0, 1000, packet.clone()), (4000, 5000, packet)],
+        }],
+        ..Spec::h264()
+    });
+    let bytes = build(&spec);
+    let burned = transcode(
+        &bytes,
+        Some(Burn {
+            stream: 2,
+            directory: scratch("later-image"),
+        }),
+    );
+    let frames = [12, 62, 112, 140];
+    let burned = lumas(burned, INNER, &frames);
+    let plain = lumas(transcode(&bytes, None), INNER, &frames);
+    let white = |luma: f64| (luma - WHITE_LUMA).abs() < LUMA_TOLERANCE;
+    let unchanged = |position: usize| (burned[position] - plain[position]).abs() < LUMA_TOLERANCE;
+    assert!(white(burned[0]) && white(burned[2]), "{burned:?} {plain:?}");
+    assert!(unchanged(1) && unchanged(3), "{burned:?} {plain:?}");
+}

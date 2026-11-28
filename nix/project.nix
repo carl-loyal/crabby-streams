@@ -53,6 +53,8 @@ let
         ln -s ${lib.getLib ffmpeg}/lib $out/lib
       '';
 
+  testFonts = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+
   trashEnvironment = {
     CRABBY_TRASH_GUIDES = "${trash}/docs/json";
     CRABBY_TRASH_REVISION = trash.rev;
@@ -208,7 +210,13 @@ in
       }
     );
 
-    test = craneLib.cargoTest (crateArgs // { inherit cargoArtifacts; });
+    test = craneLib.cargoTest (
+      crateArgs
+      // {
+        inherit cargoArtifacts;
+        FONTCONFIG_FILE = testFonts;
+      }
+    );
 
     format = craneLib.cargoFmt {
       inherit src pname version;
@@ -362,6 +370,7 @@ in
         pkgs.taplo
       ];
       inherit (crateArgs) buildInputs FFMPEG_DIR;
+      FONTCONFIG_FILE = testFonts;
     }
   );
 }
