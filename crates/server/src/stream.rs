@@ -29,7 +29,9 @@ const RANGE_PREFIX: &str = "bytes=";
 const INIT_SEGMENT: i64 = -1;
 const TS_EXTENSION: &str = "ts";
 const MP4_EXTENSION: &str = "mp4";
-const IMAGE_SUBTITLE: &str = "sup";
+const IMAGE_SUBTITLES: [&str; 3] = ["sup", "pgssub", "pgs"];
+const FONT_TYPE_WORDS: [&str; 3] = ["font", "truetype", "opentype"];
+const NO_SNIFF: &str = "nosniff";
 const TICKS_PER_MICROSECOND: u64 = 10;
 const CONTAINER_TYPES: [(&str, &str); 7] = [
     ("mkv", "video/x-matroska"),
@@ -100,6 +102,14 @@ async fn opened<B: Backend>(
     if let Some(play) = own_session(app, viewer, key, &query) {
         return Ok(Arc::clone(&play.opened));
     }
+    if let Some(play) = app
+        .play
+        .latest(viewer.user.id, key)
+        .filter(|play| play.opened.fresh(now))
+    {
+        play.opened.touch(now);
+        return Ok(Arc::clone(&play.opened));
+    }
     app.play
         .open(&app.meta, key, viewer.taste(), now)
         .await
@@ -131,7 +141,13 @@ fn wanted_range(headers: &HeaderMap, size: u64) -> Wanted {
     let Some(text) = headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().strip_prefix(RANGE_PREFIX))
+        .map(str::trim)
+        .and_then(|value| {
+            value
+                .get(..RANGE_PREFIX.len())
+                .filter(|unit| unit.eq_ignore_ascii_case(RANGE_PREFIX))
+                .and_then(|_| value.get(RANGE_PREFIX.len()..))
+        })
     else {
         return Wanted::Whole;
     };
@@ -190,7 +206,26 @@ fn header_value(text: &str) -> HeaderValue {
 }
 
 fn bytes(kind: &str, data: Bytes) -> Response {
-    ([(header::CONTENT_TYPE, header_value(kind))], data).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, header_value(kind)),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static(NO_SNIFF),
+            ),
+        ],
+        data,
+    )
+        .into_response()
+}
+
+fn passed_on(uri: &Uri) -> String {
+    uri.query().unwrap_or_default().replace('"', "%22")
+}
+
+fn font_type(kind: &str) -> bool {
+    let kind = kind.to_ascii_lowercase();
+    FONT_TYPE_WORDS.iter().any(|word| kind.contains(word))
 }
 
 pub async fn direct<B: Backend>(
@@ -285,7 +320,7 @@ pub async fn master<B: Backend>(
     let Some(found) = variant(&play.opened.info, output).filter(|_| !play.starts.is_empty()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let query = uri.query().unwrap_or_default();
+    let query = passed_on(&uri);
     let text = master_playlist(&found, &format!("main.m3u8?{query}"));
     bytes(PLAYLIST_TYPE, Bytes::from(text))
 }
@@ -309,7 +344,7 @@ pub async fn main_playlist<B: Backend>(
     if play.starts.is_empty() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let query = uri.query().unwrap_or_default();
+    let query = passed_on(&uri);
     let kind = extension(output.segments);
     let text = media_playlist(
         &play.starts,
@@ -411,7 +446,10 @@ pub async fn subtitle<B: Backend>(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if format.eq_ignore_ascii_case(IMAGE_SUBTITLE) {
+    if IMAGE_SUBTITLES
+        .iter()
+        .any(|name| format.eq_ignore_ascii_case(name))
+    {
         if text {
             return StatusCode::NOT_FOUND.into_response();
         }
@@ -464,6 +502,7 @@ pub async fn attachment<B: Backend>(
                 attachment
                     .mime_type
                     .clone()
+                    .filter(|kind| font_type(kind))
                     .unwrap_or_else(|| BINARY_TYPE.to_owned()),
             ),
             _ => None,

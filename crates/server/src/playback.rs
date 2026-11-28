@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use crabby_media::{
     Allow, AudioPlan, Decision, DeliveryMethod, DeviceProfile, Kind, MediaInfo, Method, Preference,
     ProfileType, Request, StreamInfo, SubtitleDelivery, Unplayable, VideoPlan, container_names,
-    decide, default_tracks, same_language,
+    copy_boundaries, decide, default_tracks, same_language,
 };
 use crabby_meta::ItemKey;
 use crabby_pipeline::Upstream;
@@ -185,14 +185,16 @@ struct Links<'a> {
     item: &'a str,
     token: &'a str,
     device: &'a str,
+    session: &'a str,
     original: Option<&'a str>,
 }
 
 impl Links<'_> {
     fn query(&self) -> String {
         format!(
-            "DeviceId={}&api_key={}",
+            "DeviceId={}&PlaySessionId={}&api_key={}",
             encoded(self.device),
+            self.session,
             encoded(self.token)
         )
     }
@@ -323,7 +325,23 @@ fn deliveries(
             found.insert(index, (subtitle.method, subtitle.format));
         }
     }
+    for (method, _) in found.values_mut() {
+        if *method == DeliveryMethod::Hls {
+            *method = DeliveryMethod::External;
+        }
+    }
     found
+}
+
+fn keyframes_fit<M>(opened: &Opened<M>, decision: &Decision) -> bool {
+    let (Some(output), Some(duration)) = (&decision.output, opened.info.duration) else {
+        return true;
+    };
+    if output.video != VideoPlan::Copy {
+        return true;
+    }
+    let length = std::time::Duration::from_secs(u64::from(output.segment_seconds));
+    copy_boundaries(duration, length, &opened.keyframes).is_some()
 }
 
 fn embedded(info: &MediaInfo) -> HashMap<usize, (DeliveryMethod, String)> {
@@ -408,6 +426,7 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
         item: answer.item,
         token: answer.token,
         device: answer.device,
+        session: answer.session,
         original: answer.opened.original_language.as_deref(),
     };
     let streams: Vec<Value> = info
@@ -551,7 +570,14 @@ pub async fn playback_info<B: Backend>(
     request.max_audio_channels = asked.max_audio_channels;
     request.burn_in = asked.burn_in;
     request.allow = asked.allow;
-    let decision = match chosen(&opened.info, &request, asked.profiled) {
+    let decision = chosen(&opened.info, &request, asked.profiled).and_then(|decision| {
+        if keyframes_fit(&opened, &decision) {
+            return Ok(decision);
+        }
+        request.allow.video_copy = false;
+        chosen(&opened.info, &request, asked.profiled)
+    });
+    let decision = match decision {
         Ok(decision) => decision,
         Err(unplayable) => {
             let reasons: Vec<&str> = unplayable

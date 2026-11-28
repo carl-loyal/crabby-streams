@@ -49,7 +49,10 @@ pub enum TextFormat {
     Vtt,
     Srt,
     Ass,
+    Json,
 }
+
+const TICKS_PER_MICROSECOND: u64 = 10;
 
 impl TextFormat {
     pub fn from_name(name: &str) -> Option<Self> {
@@ -57,6 +60,7 @@ impl TextFormat {
             "vtt" | "webvtt" => Some(Self::Vtt),
             "srt" | "subrip" => Some(Self::Srt),
             "ass" | "ssa" => Some(Self::Ass),
+            "js" | "json" => Some(Self::Json),
             _ => None,
         }
     }
@@ -66,6 +70,7 @@ impl TextFormat {
             Self::Vtt => "text/vtt",
             Self::Srt => "application/x-subrip",
             Self::Ass => "text/x-ssa",
+            Self::Json => "application/json",
         }
     }
 }
@@ -268,9 +273,9 @@ fn apply_tag(
 
 fn escape(character: char, format: TextFormat, out: &mut String) {
     match (format, character) {
-        (TextFormat::Vtt, '&') => out.push_str("&amp;"),
-        (TextFormat::Vtt, '<') => out.push_str("&lt;"),
-        (TextFormat::Vtt, '>') => out.push_str("&gt;"),
+        (TextFormat::Vtt | TextFormat::Json, '&') => out.push_str("&amp;"),
+        (TextFormat::Vtt | TextFormat::Json, '<') => out.push_str("&lt;"),
+        (TextFormat::Vtt | TextFormat::Json, '>') => out.push_str("&gt;"),
         _ => out.push(character),
     }
 }
@@ -349,6 +354,12 @@ fn ass_header(header: &str) -> String {
     text
 }
 
+fn ticks(time: Duration) -> u64 {
+    u64::try_from(time.as_micros())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(TICKS_PER_MICROSECOND)
+}
+
 pub fn render(script: &Script, format: TextFormat, shift: Duration) -> Bytes {
     let mut out = String::new();
     let cues = script
@@ -357,6 +368,24 @@ pub fn render(script: &Script, format: TextFormat, shift: Duration) -> Bytes {
         .filter(|cue| cue.end > shift)
         .map(|cue| (cue.start.saturating_sub(shift), cue.end - shift, cue));
     match format {
+        TextFormat::Json => {
+            let events: Vec<serde_json::Value> = cues
+                .filter_map(|(start, end, cue)| {
+                    let text = plain(&cue.event, format);
+                    (!text.is_empty()).then_some((start, end, text))
+                })
+                .enumerate()
+                .map(|(number, (start, end, text))| {
+                    serde_json::json!({
+                        "Id": (number + 1).to_string(),
+                        "Text": text,
+                        "StartPositionTicks": ticks(start),
+                        "EndPositionTicks": ticks(end),
+                    })
+                })
+                .collect();
+            return Bytes::from(serde_json::json!({ "TrackEvents": events }).to_string());
+        }
         TextFormat::Ass => {
             out.push_str(&ass_header(&script.header));
             for (start, end, cue) in cues {

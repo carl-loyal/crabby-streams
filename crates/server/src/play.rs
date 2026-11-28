@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -22,6 +22,7 @@ use crabby_sources::{Found, Http, Query, Resolved, Resolver, Taste, Title, Wante
 use crabby_store::UserId;
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 
 const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
@@ -42,6 +43,10 @@ const SCRIPT_LIMIT: Duration = Duration::from_secs(300);
 const ATTACHMENT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_RESTARTS: usize = 2;
 const FONT_DIRECTORY_PREFIX: &str = "crabby-fonts-";
+const MAX_PICTURES: usize = 4;
+const IDLE_TRANSCODE_SECONDS: i64 = 120;
+const PERMIT_WAIT: Duration = Duration::from_secs(20);
+const INIT_LIMIT: Duration = Duration::from_secs(20);
 
 pub trait Releases: Send + Sync + 'static {
     type Media: Upstream;
@@ -163,6 +168,7 @@ pub struct Opened<M> {
     link_expires: Option<i64>,
     used: AtomicI64,
     scripts: Flights<usize, Arc<Script>, String>,
+    pictures: Flights<usize, Bytes, String>,
 }
 
 impl<M> Opened<M> {
@@ -190,8 +196,23 @@ pub struct Play<M> {
     pub starts: Vec<Duration>,
     stop: Arc<Stop>,
     transcode: tokio::sync::Mutex<Option<Transcode>>,
-    init: Arc<OnceLock<Bytes>>,
+    init: Arc<watch::Sender<Option<Bytes>>>,
     fonts: PathBuf,
+    used: AtomicI64,
+}
+
+impl<M> Play<M> {
+    fn burn(&self) -> Option<usize> {
+        self.decision
+            .subtitle
+            .as_ref()
+            .filter(|subtitle| subtitle.method == crabby_media::DeliveryMethod::Encode)
+            .map(|subtitle| subtitle.index)
+    }
+
+    fn idle(&self, now: i64) -> bool {
+        now.saturating_sub(self.used.load(Ordering::Relaxed)) >= IDLE_TRANSCODE_SECONDS
+    }
 }
 
 pub struct Request<M> {
@@ -208,7 +229,17 @@ pub struct Request<M> {
 impl<M> Drop for Play<M> {
     fn drop(&mut self) {
         self.stop.stop();
-        let _ = std::fs::remove_dir_all(&self.fonts);
+        if self.burn().is_none() {
+            return;
+        }
+        let fonts = std::mem::take(&mut self.fonts);
+        let remove = move || {
+            let _ = std::fs::remove_dir_all(fonts);
+        };
+        match Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(remove)),
+            Err(_) => remove(),
+        }
     }
 }
 
@@ -258,7 +289,7 @@ struct Work<M> {
     starts: Vec<Duration>,
     burn: Option<usize>,
     fonts: PathBuf,
-    init: Arc<OnceLock<Bytes>>,
+    init: Arc<watch::Sender<Option<Bytes>>>,
     runtime: Handle,
 }
 
@@ -278,6 +309,9 @@ impl<M: Upstream> Work<M> {
         let demuxer = crabby_media::open(reader, Arc::clone(&flag))?;
         let burn = match self.burn {
             Some(stream) => {
+                if flag.load(Ordering::Relaxed) {
+                    return Err(crabby_pipeline::Error::Stopped);
+                }
                 std::fs::create_dir_all(&self.fonts)
                     .map_err(|error| crabby_pipeline::Error::Media(error.to_string()))?;
                 crabby_media::write_fonts(&demuxer, &self.opened.info, &self.fonts)?;
@@ -301,7 +335,13 @@ impl<M: Upstream> Work<M> {
             },
         )?;
         if let Some(init) = session.init() {
-            let _ = self.init.set(init);
+            self.init.send_if_modified(|known| {
+                let empty = known.is_none();
+                if empty {
+                    *known = Some(init);
+                }
+                empty
+            });
         }
         Ok(session)
     }
@@ -548,6 +588,7 @@ async fn open_release<R: Releases>(
                     link_expires,
                     used: AtomicI64::new(crate::web::now()),
                     scripts: Flights::new(MAX_SCRIPTS),
+                    pictures: Flights::new(MAX_PICTURES),
                 }));
             }
             Err(error) => {
@@ -621,8 +662,9 @@ impl<R: Releases> Playback<R> {
             starts,
             stop: Stop::new(),
             transcode: tokio::sync::Mutex::new(None),
-            init: Arc::new(OnceLock::new()),
+            init: Arc::new(watch::Sender::new(None)),
             fonts: std::env::temp_dir().join(format!("{FONT_DIRECTORY_PREFIX}{}", request.id)),
+            used: AtomicI64::new(crate::web::now()),
         });
         let user = request.user;
         let evicted = {
@@ -662,26 +704,65 @@ impl<R: Releases> Playback<R> {
             .cloned()?;
         sessions.touch(id);
         drop(sessions);
+        play.used.fetch_max(now, Ordering::Relaxed);
         play.opened.touch(now);
         Some(play)
     }
 
+    pub fn latest(&self, user: UserId, key: ItemKey) -> Option<Arc<Play<R::Media>>> {
+        let sessions = lock(&self.sessions);
+        sessions
+            .order
+            .iter()
+            .rev()
+            .filter_map(|id| sessions.entries.get(id))
+            .find(|play| play.user == user && play.opened.key == key)
+            .cloned()
+    }
+
+    fn release_idle(&self, now: i64) {
+        let idle: Vec<Arc<Play<R::Media>>> = lock(&self.sessions)
+            .entries
+            .values()
+            .filter(|play| play.idle(now))
+            .cloned()
+            .collect();
+        for play in idle {
+            if let Ok(mut current) = play.transcode.try_lock() {
+                current.take();
+            }
+        }
+    }
+
     fn work(&self, play: &Play<R::Media>, output: Output) -> Work<R::Media> {
-        let burn = play
-            .decision
-            .subtitle
-            .as_ref()
-            .filter(|subtitle| subtitle.method == crabby_media::DeliveryMethod::Encode)
-            .map(|subtitle| subtitle.index);
         Work {
             opened: Arc::clone(&play.opened),
             output,
             starts: play.starts.clone(),
-            burn,
+            burn: play.burn(),
             fonts: play.fonts.clone(),
             init: Arc::clone(&play.init),
             runtime: Handle::current(),
         }
+    }
+
+    async fn launch(
+        &self,
+        play: &Play<R::Media>,
+        output: Output,
+        index: usize,
+    ) -> Result<Transcode, String> {
+        self.release_idle(crate::web::now());
+        let work = self.work(play, output);
+        let started = self.transcoders.start(
+            move |stop| work.start(index, stop),
+            index,
+            Arc::clone(&play.stop),
+        );
+        tokio::time::timeout(PERMIT_WAIT, started)
+            .await
+            .map_err(|_| "no transcode is free".to_owned())?
+            .map_err(|error| error.to_string())
     }
 
     async fn reach(
@@ -699,19 +780,7 @@ impl<R: Releases> Playback<R> {
         for _ in 0..MAX_RESTARTS {
             let transcode = match current {
                 Some(transcode) => transcode,
-                None => {
-                    let work = self.work(play, output.clone());
-                    let started = self
-                        .transcoders
-                        .start(
-                            move |stop| work.start(index, stop),
-                            index,
-                            Arc::clone(&play.stop),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    current.insert(started)
-                }
+                None => current.insert(self.launch(play, output.clone(), index).await?),
             };
             match transcode.segment(index).await {
                 Ok(Lookup::Ready(segment)) => return Ok(Some(segment.data)),
@@ -736,13 +805,25 @@ impl<R: Releases> Playback<R> {
     }
 
     pub async fn init(&self, play: &Play<R::Media>) -> Result<Option<Bytes>, String> {
-        if let Some(init) = play.init.get() {
-            return Ok(Some(init.clone()));
+        let mut ready = play.init.subscribe();
+        if let Some(init) = ready.borrow().clone() {
+            return Ok(Some(init));
         }
-        let mut current = play.transcode.lock().await;
-        let next = current.as_ref().map_or(0, Transcode::next_index);
-        self.reach(play, &mut current, next).await?;
-        Ok(play.init.get().cloned())
+        let Some(output) = play.decision.output.clone() else {
+            return Ok(None);
+        };
+        {
+            let mut current = play.transcode.lock().await;
+            if current.is_none() && ready.borrow().is_none() {
+                let first = 0;
+                *current = Some(self.launch(play, output, first).await?);
+            }
+        }
+        match tokio::time::timeout(INIT_LIMIT, ready.wait_for(Option::is_some)).await {
+            Ok(Ok(init)) => Ok(init.clone()),
+            Ok(Err(_)) => Ok(None),
+            Err(_) => Err("the init segment took too long".to_owned()),
+        }
     }
 
     pub async fn script(
@@ -775,10 +856,22 @@ impl<R: Releases> Playback<R> {
         opened: &Arc<Opened<R::Media>>,
         index: usize,
     ) -> Result<Bytes, String> {
-        blocking(Arc::clone(opened), SCRIPT_LIMIT, move |demuxer, cancel| {
-            crabby_media::extract_sup(demuxer, index, cancel).map_err(|error| error.to_string())
-        })
-        .await
+        if let Some(mut flight) = opened.pictures.get(&index)
+            && let Some(Ok(data)) = flight.wait().await
+        {
+            return Ok(data);
+        }
+        let shared = Arc::clone(opened);
+        let mut flight = opened.pictures.start(index, async move {
+            blocking(shared, SCRIPT_LIMIT, move |demuxer, cancel| {
+                crabby_media::extract_sup(demuxer, index, cancel).map_err(|error| error.to_string())
+            })
+            .await
+        });
+        flight
+            .wait()
+            .await
+            .unwrap_or_else(|| Err("the subtitle read stopped".to_owned()))
     }
 
     pub async fn attachment(

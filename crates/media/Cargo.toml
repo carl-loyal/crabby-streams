@@ -10,8 +10,6 @@ bytes.workspace = true
 crabby-config.workspace = true
 ffmpeg-next.workspace = true
 serde.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
 
 [lints.rust]

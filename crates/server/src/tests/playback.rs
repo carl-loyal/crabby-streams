@@ -47,6 +47,9 @@ const REQUIRED_STREAM_FIELDS: [&str; 10] = [
     "Index",
 ];
 const MISSING_MOVIE: u32 = 999_999;
+const SHIFT_SECONDS: i64 = 3;
+const LATER_SEGMENT: usize = 3;
+const FIRST_CUE_TICKS: i64 = TICKS_PER_SECOND;
 const USER_SESSIONS: usize = 16;
 const MISSING_EPISODE: u16 = 99;
 const SESSION_DIGITS: usize = 32;
@@ -628,11 +631,19 @@ async fn hls_in_fmp4_serves_the_init_segment() {
     assert_eq!(init.status(), StatusCode::OK);
     let init = data(init).await;
     assert_eq!(&init[BOX_TYPE], FILE_TYPE_BOX);
-    let first = client
-        .fetch("GET", &format!("{base}hls1/main/0.mp4?{query}"), None)
+    let later = client
+        .fetch(
+            "GET",
+            &format!("{base}hls1/main/{LATER_SEGMENT}.mp4?{query}"),
+            None,
+        )
         .await;
-    assert_eq!(first.status(), StatusCode::OK);
-    assert!(!data(first).await.is_empty());
+    assert_eq!(later.status(), StatusCode::OK);
+    assert!(!data(later).await.is_empty());
+    let again = client
+        .fetch("GET", &format!("{base}hls1/main/-1.mp4?{query}"), None)
+        .await;
+    assert_eq!(data(again).await, init);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -652,6 +663,24 @@ async fn subtitles_and_attachments_come_from_the_file() {
     assert_eq!(subtitle["DeliveryMethod"], json!("External"));
     let url = subtitle["DeliveryUrl"].as_str().expect("a delivery URL");
     assert!(url.ends_with(&format!("api_key={}", client.token)));
+    assert!(url.contains("PlaySessionId="));
+    let events = client
+        .harness
+        .send(
+            Request::get(url.replace(".vtt", ".js"))
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(events.status(), StatusCode::OK);
+    assert!(header_text(&events, header::CONTENT_TYPE).starts_with("application/json"));
+    let events = body_json(events).await;
+    assert_eq!(events["TrackEvents"][0]["Text"], json!("First line"));
+    assert_eq!(
+        events["TrackEvents"][0]["StartPositionTicks"],
+        json!(FIRST_CUE_TICKS)
+    );
+    assert_eq!(events["TrackEvents"][1]["Text"], json!("Second line"));
     let vtt = client
         .harness
         .send(Request::get(url).body(Body::empty()).expect("a request"))
@@ -680,7 +709,7 @@ async fn subtitles_and_attachments_come_from_the_file() {
                 "GET",
                 &format!(
                     "/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/{}/Stream.srt",
-                    3 * TICKS_PER_SECOND
+                    SHIFT_SECONDS * TICKS_PER_SECOND
                 ),
                 None,
             )
@@ -692,6 +721,7 @@ async fn subtitles_and_attachments_come_from_the_file() {
     for missing in [
         format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.xyz"),
         format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.sup"),
+        format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.pgssub"),
         format!("/Videos/{item}/{item}/Subtitles/1/Stream.vtt"),
         format!(
             "/Videos/{item}/{}/Subtitles/{SUBTITLE_INDEX}/Stream.vtt",
@@ -711,7 +741,14 @@ async fn subtitles_and_attachments_come_from_the_file() {
         )
         .await;
     assert_eq!(attachment.status(), StatusCode::OK);
-    assert_eq!(header_text(&attachment, header::CONTENT_TYPE), "text/plain");
+    assert_eq!(
+        header_text(&attachment, header::CONTENT_TYPE),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        header_text(&attachment, header::X_CONTENT_TYPE_OPTIONS),
+        "nosniff"
+    );
     assert_eq!(text(attachment).await, ATTACHMENT_TEXT);
 }
 
