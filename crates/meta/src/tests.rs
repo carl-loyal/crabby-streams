@@ -1376,3 +1376,21 @@ async fn a_second_lookup_of_an_item_waits_until_the_first_ends() {
     assert!(waited.is_ok());
     assert!(Running::claim(&claims, key).is_some());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_episodes_of_a_cold_show_send_one_show_lookup() {
+    let source = Mock::new(skipme_answers);
+    let meta = Meta::new(Arc::clone(&source));
+    let episode = |number: u16| ItemKey::Episode {
+        show: 7,
+        season: 1,
+        episode: number,
+    };
+    let (first, second) = tokio::join!(
+        meta.skips(episode(1), local(), Language::En, NOW),
+        meta.skips(episode(2), local(), Language::En, NOW)
+    );
+    assert_eq!(first.expect("the first marks").len(), 2);
+    assert_eq!(second.expect("the second marks").len(), 1);
+    assert_eq!(source.count("skipme shows"), 1);
+}

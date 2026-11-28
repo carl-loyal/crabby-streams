@@ -126,6 +126,7 @@ pub struct Meta<S> {
     series: Cache<u32, Option<Arc<SeriesResponse>>>,
     skip_errors: Cache<ItemKey, ()>,
     skips_running: Claims,
+    series_running: Claims,
 }
 
 #[derive(Default)]
@@ -239,6 +240,7 @@ impl<S: Source> Meta<S> {
             series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
             skip_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
             skips_running: Claims::default(),
+            series_running: Claims::default(),
         }
     }
 
@@ -314,11 +316,7 @@ impl<S: Source> Meta<S> {
             } => {
                 let series = match self.series.get(&show, now) {
                     Some(series) => series,
-                    None => {
-                        let series = self.series_skips(show, language, now).await?;
-                        self.series.insert(show, series.clone(), now);
-                        series
-                    }
+                    None => self.shared_series(show, language, now).await?,
                 };
                 Ok(series.map_or_else(Vec::new, |series| {
                     episode_marks(&series, season, episode, duration)
@@ -326,6 +324,26 @@ impl<S: Source> Meta<S> {
             }
             _ => Ok(Vec::new()),
         }
+    }
+
+    async fn shared_series(
+        &self,
+        show: u32,
+        language: Language,
+        now: i64,
+    ) -> Result<Option<Arc<SeriesResponse>>, Error> {
+        let shared = ItemKey::Show(show);
+        let claim = Running::claim(&self.series_running, shared);
+        if claim.is_none() {
+            self.series_running.released(shared).await;
+            if let Some(series) = self.series.get(&show, now) {
+                return Ok(series);
+            }
+        }
+        let series = self.series_skips(show, language, now).await?;
+        self.series.insert(show, series.clone(), now);
+        drop(claim);
+        Ok(series)
     }
 
     async fn series_skips(
