@@ -21,6 +21,7 @@ mod browse;
 mod catalog;
 mod images;
 mod playback;
+mod shape;
 
 use catalog::Catalog;
 use playback::Clips;
