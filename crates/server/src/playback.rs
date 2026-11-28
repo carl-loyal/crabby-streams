@@ -520,8 +520,9 @@ pub async fn playback_info<B: Backend>(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(body) = axum::body::to_bytes(body, MAX_BODY).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let body = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(body) => body,
+        Err(error) => return crate::listen::body_status(&error).into_response(),
     };
     let body: Value = if body.is_empty() {
         Value::Object(Map::new())

@@ -72,7 +72,7 @@ fn report(body: &Value) -> Option<Report> {
 async fn read(body: Body) -> Result<Value, StatusCode> {
     let bytes = axum::body::to_bytes(body, MAX_BODY)
         .await
-        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        .map_err(|error| crate::listen::body_status(&error))?;
     if bytes.is_empty() {
         return Ok(Value::Object(Map::new()));
     }

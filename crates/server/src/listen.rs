@@ -39,7 +39,8 @@ pub const LIMITS: Limits = Limits {
 
 struct Timed {
     body: Incoming,
-    deadline: Pin<Box<Sleep>>,
+    limit: Duration,
+    deadline: Option<Pin<Box<Sleep>>>,
 }
 
 impl HttpBody for Timed {
@@ -54,7 +55,11 @@ impl HttpBody for Timed {
         if let Poll::Ready(frame) = Pin::new(&mut this.body).poll_frame(context) {
             return Poll::Ready(frame.map(|frame| frame.map_err(BoxError::from)));
         }
-        match this.deadline.as_mut().poll(context) {
+        let limit = this.limit;
+        let deadline = this
+            .deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        match deadline.as_mut().poll(context) {
             Poll::Ready(()) => Poll::Ready(Some(Err(BoxError::from(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the request body is too slow",
@@ -70,6 +75,20 @@ impl HttpBody for Timed {
     fn size_hint(&self) -> SizeHint {
         self.body.size_hint()
     }
+}
+
+pub fn body_status(error: &axum::Error) -> axum::http::StatusCode {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = cause {
+        if current
+            .downcast_ref::<io::Error>()
+            .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        {
+            return axum::http::StatusCode::REQUEST_TIMEOUT;
+        }
+        cause = current.source();
+    }
+    axum::http::StatusCode::PAYLOAD_TOO_LARGE
 }
 
 fn dropped(error: &io::Error) -> bool {
@@ -185,7 +204,8 @@ async fn connect(stream: TcpStream, router: Router, limits: &Limits, stop: watch
     let bounded = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
         service.call(request.map(|body| Timed {
             body,
-            deadline: Box::pin(tokio::time::sleep(body_limit)),
+            limit: body_limit,
+            deadline: None,
         }))
     });
     let connection = builder
@@ -314,6 +334,36 @@ mod tests {
             .expect("an answer");
         assert!(!buffer[..read].starts_with(b"HTTP/1.1 200"));
         assert!(closed(&mut stream).await);
+    }
+
+    #[tokio::test]
+    async fn a_slow_body_read_by_a_handler_gives_a_request_timeout() {
+        const BODY_LIMIT: usize = 4096;
+        let router = Router::new().route(
+            "/",
+            axum::routing::post(|body: axum::body::Body| async move {
+                match axum::body::to_bytes(body, BODY_LIMIT).await {
+                    Ok(_) => axum::http::StatusCode::OK,
+                    Err(error) => body_status(&error),
+                }
+            }),
+        );
+        let (address, _stop) = started(router).await;
+        let mut stream = TcpStream::connect(address).await.expect("a connection");
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\nab")
+            .await
+            .expect("a head and a part of the body");
+        let mut buffer = [0; 256];
+        let read = tokio::time::timeout(WAIT, stream.read(&mut buffer))
+            .await
+            .expect("an answer in time")
+            .expect("an answer");
+        assert!(
+            buffer[..read].starts_with(b"HTTP/1.1 408"),
+            "{:?}",
+            &buffer[..read]
+        );
     }
 
     #[tokio::test]
