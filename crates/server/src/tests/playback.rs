@@ -1496,6 +1496,7 @@ async fn media_segments_come_from_the_stored_results_of_a_file_of_the_same_lengt
     let client = &client;
     let stored = |duration: i64| {
         let value = json!({
+            "Rule": 2,
             "Duration": duration / TICKS_PER_MILLISECOND,
             "Segments": [["Intro", 1000, 2000], ["Outro", 4000, 5000]],
         });
@@ -1561,6 +1562,7 @@ async fn a_failed_skipme_lookup_keeps_the_stored_segments() {
     let (_, source) = client.session(movie, &direct_profile()).await;
     let runtime = source["RunTimeTicks"].as_i64().expect("a runtime");
     let value = json!({
+        "Rule": 2,
         "Duration": runtime / TICKS_PER_MILLISECOND,
         "Segments": [["Intro", 1000, 2000]],
         "Checked": 0,
@@ -1575,4 +1577,8 @@ async fn a_failed_skipme_lookup_keeps_the_stored_segments() {
     let found = body_json(client.fetch("GET", &path, None).await).await;
     assert_eq!(found["TotalRecordCount"], json!(1), "{found}");
     assert_eq!(found["Items"][0]["StartTicks"], json!(TICKS_PER_SECOND));
+    assert_eq!(client.harness.skipme_calls.load(Ordering::SeqCst), 1);
+    let again = body_json(client.fetch("GET", &path, None).await).await;
+    assert_eq!(again["TotalRecordCount"], json!(1), "{again}");
+    assert_eq!(client.harness.skipme_calls.load(Ordering::SeqCst), 1);
 }

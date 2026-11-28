@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Bytes;
 use crabby_config::library::{ANIME, MOVIES, SHOWS};
@@ -18,6 +18,7 @@ pub const SVG_START: &[u8] = b"<sv";
 
 pub struct Catalog {
     pub skipme_down: Arc<AtomicBool>,
+    pub skipme_calls: Arc<AtomicUsize>,
 }
 
 impl Source for Catalog {
@@ -48,6 +49,7 @@ impl Source for Catalog {
     }
 
     async fn skipme(&self, path: &'static str, body: Value) -> Result<Value, Error> {
+        self.skipme_calls.fetch_add(1, Ordering::SeqCst);
         if self.skipme_down.load(Ordering::SeqCst) {
             return Err(Error::Transport("the test lookup fails".to_owned()));
         }

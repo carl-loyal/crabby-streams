@@ -1,12 +1,11 @@
 use std::collections::VecDeque;
-use std::iter;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crabby_config::segments::{BATCH_SIZE, DURATION_TOLERANCE};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -88,18 +87,27 @@ struct Entry {
     segment: Option<String>,
 }
 
+fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Entry>, D::Error> {
+    Option::<Vec<Entry>>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct MediaResponse {
+    #[serde(deserialize_with = "nullable")]
     intro: Vec<Entry>,
+    #[serde(deserialize_with = "nullable")]
     recap: Vec<Entry>,
+    #[serde(deserialize_with = "nullable")]
     credits: Vec<Entry>,
+    #[serde(deserialize_with = "nullable")]
     preview: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct SeriesResponse {
+    #[serde(deserialize_with = "nullable")]
     segments: Vec<Entry>,
 }
 
@@ -171,9 +179,45 @@ pub fn episode_marks(
     marks
 }
 
+type Answer<R> = Result<Option<R>, Error>;
+
 struct Waiting<L, R> {
     lookup: L,
-    reply: oneshot::Sender<Option<R>>,
+    reply: oneshot::Sender<Answer<R>>,
+}
+
+fn settled<R>(result: Option<Answer<R>>) -> Answer<R> {
+    result.unwrap_or_else(|| Err(Error::Transport("the batched lookup stopped".to_owned())))
+}
+
+fn answers<L, R: DeserializeOwned>(batch: Vec<Waiting<L, R>>, sent: Result<Value, Error>) {
+    let parsed: Result<Vec<Option<R>>, Error> = sent.and_then(|value| {
+        let Value::Array(items) = value else {
+            return Err(Error::Malformed("the answer is not a list"));
+        };
+        if items.len() != batch.len() {
+            return Err(Error::Malformed("the answer does not fit the batch"));
+        }
+        items
+            .into_iter()
+            .map(|item| {
+                serde_json::from_value::<Option<R>>(item)
+                    .map_err(|_| Error::Malformed("an answer item is not valid"))
+            })
+            .collect()
+    });
+    match parsed {
+        Ok(items) => {
+            for (waiting, item) in batch.into_iter().zip(items) {
+                drop(waiting.reply.send(Ok(item)));
+            }
+        }
+        Err(error) => {
+            for waiting in batch {
+                drop(waiting.reply.send(Err(error.clone())));
+            }
+        }
+    }
 }
 
 pub struct Lane<L, R> {
@@ -208,9 +252,9 @@ impl Skips {
 
     fn pause(&self, now: i64, wait: Option<Duration>) {
         let wait = wait
-            .and_then(|wait| i64::try_from(wait.as_secs()).ok())
-            .unwrap_or(0)
-            .max(USAGE_PAUSE_SECONDS);
+            .map(|wait| i64::try_from(wait.as_secs()).unwrap_or(i64::MAX))
+            .filter(|wait| *wait > 0)
+            .unwrap_or(USAGE_PAUSE_SECONDS);
         self.paused_until
             .fetch_max(now.saturating_add(wait), Ordering::Relaxed);
     }
@@ -228,21 +272,25 @@ impl Skips {
         F: Fn(Value) -> Fut,
         Fut: Future<Output = Result<Value, Error>>,
     {
+        let started = Instant::now();
+        let current =
+            || now.saturating_add(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX));
         if self.paused(now) {
             return Err(Error::Limited(None));
         }
         let (reply, mut answer) = oneshot::channel();
         lock(&lane.queue).push_back(Waiting { lookup, reply });
         loop {
-            let turn = lane.turn.lock().await;
+            let turn = tokio::select! {
+                result = &mut answer => return settled(result.ok()),
+                turn = lane.turn.lock() => turn,
+            };
             match answer.try_recv() {
-                Ok(result) => return Ok(result),
-                Err(TryRecvError::Closed) => {
-                    return Err(Error::Transport("the batched lookup failed".to_owned()));
-                }
+                Ok(result) => return result,
+                Err(TryRecvError::Closed) => return settled(None),
                 Err(TryRecvError::Empty) => {}
             }
-            if self.paused(now) {
+            if self.paused(current()) {
                 lock(&lane.queue).clear();
                 return Err(Error::Limited(None));
             }
@@ -257,22 +305,13 @@ impl Skips {
                 .map(|waiting| serde_json::to_value(&waiting.lookup))
                 .collect::<Result<Vec<Value>, _>>()
                 .map_err(|_| Error::Malformed("the lookup cannot be written"))?;
-            match send(Value::Array(body)).await {
-                Ok(Value::Array(items)) => {
-                    let items = items.into_iter().chain(iter::repeat(Value::Null));
-                    for (waiting, item) in batch.into_iter().zip(items) {
-                        let parsed = serde_json::from_value::<Option<R>>(item).ok().flatten();
-                        drop(waiting.reply.send(parsed));
-                    }
-                }
-                Ok(_) => return Err(Error::Malformed("the answer is not a list")),
-                Err(Error::Limited(wait)) => {
-                    self.pause(now, wait);
-                    lock(&lane.queue).clear();
-                    return Err(Error::Limited(wait));
-                }
-                Err(error) => return Err(error),
+            let sent = send(Value::Array(body)).await;
+            if let Err(Error::Limited(wait)) = &sent {
+                self.pause(current(), *wait);
+                let waiting: Vec<Waiting<L, R>> = lock(&lane.queue).drain(..).collect();
+                answers(waiting, Err(Error::Limited(*wait)));
             }
+            answers(batch, sent);
             drop(turn);
         }
     }

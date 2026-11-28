@@ -1211,3 +1211,30 @@ fn skipme_errors_name_a_usage_limit() {
     assert!(!crate::skips::usage_limit(b"internal error"));
     assert!(!crate::skips::usage_limit(b""));
 }
+
+#[tokio::test]
+async fn a_short_skipme_answer_is_an_error_and_null_lists_are_empty() {
+    let short = Mock::new(|path, _| (path == "skipme/movies").then(|| json!([])));
+    let meta = Meta::new(Arc::clone(&short));
+    let marks = meta
+        .skips(ItemKey::Movie(5), local(), Language::En, NOW)
+        .await;
+    assert_eq!(
+        marks,
+        Err(Error::Malformed("the answer does not fit the batch"))
+    );
+    let nulls = Mock::new(|path, _| {
+        (path == "skipme/movies").then(|| {
+            json!([{
+                "intro": null,
+                "credits": [{"start_ms": 55_000, "end_ms": 60_000, "duration_ms": 60_000}],
+            }])
+        })
+    });
+    let meta = Meta::new(Arc::clone(&nulls));
+    let marks = meta
+        .skips(ItemKey::Movie(5), local(), Language::En, NOW)
+        .await
+        .expect("the marks");
+    assert_eq!(marks, vec![mark(Skip::Credits, 55_000, LOCAL_MILLISECONDS)]);
+}

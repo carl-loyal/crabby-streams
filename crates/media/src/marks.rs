@@ -60,6 +60,9 @@ const NAMES: [(&str, SegmentType); 28] = [
 ];
 
 const SEPARATORS: [char; 6] = ['-', ':', '|', '(', '[', '/'];
+const BRACKETS: [(char, char); 2] = [('[', ']'), ('(', ')')];
+const RECAP_PREFIX: &str = "previously on ";
+const SCENE_WORDS: [&str; 5] = ["scene", "post", "mid", "stinger", "bonus"];
 const MAX_SHARE_PERCENT: u128 = 50;
 const HALF_PERCENT: u128 = 50;
 const PERCENT: u128 = 100;
@@ -91,10 +94,24 @@ fn named(normal: &str) -> Option<SegmentType> {
         .map(|(_, kind)| *kind)
 }
 
+fn bracketed(title: &str) -> Option<SegmentType> {
+    let trimmed = title.trim_start();
+    BRACKETS.iter().find_map(|(open, close)| {
+        let (head, _) = trimmed.strip_prefix(*open)?.split_once(*close)?;
+        named(&words(head))
+    })
+}
+
 fn kind(title: &str) -> Option<SegmentType> {
-    named(&words(title)).or_else(|| {
+    let normal = words(title);
+    if normal.starts_with(RECAP_PREFIX) {
+        return Some(SegmentType::Recap);
+    }
+    named(&normal).or_else(|| bracketed(title)).or_else(|| {
         let (head, rest) = title.split_once(SEPARATORS)?;
-        (!words(rest).is_empty())
+        let rest = words(rest);
+        let scene = rest.split(' ').any(|word| SCENE_WORDS.contains(&word));
+        (!rest.is_empty() && !scene)
             .then(|| named(&words(head)))
             .flatten()
     })
@@ -142,8 +159,10 @@ pub fn tidy(mut segments: Vec<MediaSegment>, duration: Duration) -> Vec<MediaSeg
     segments.sort_by_key(|segment| (segment.start, segment.end));
     let mut kept: Vec<MediaSegment> = Vec::with_capacity(segments.len());
     let mut covered = Duration::ZERO;
-    for segment in segments {
-        if kept.last().is_some_and(|last| segment.start < last.end) {
+    for mut segment in segments {
+        segment.end = segment.end.min(duration);
+        if segment.end <= segment.start || kept.last().is_some_and(|last| segment.start < last.end)
+        {
             continue;
         }
         let total = covered + (segment.end - segment.start);
@@ -213,6 +232,9 @@ mod tests {
         ] {
             assert_eq!(kind(title), None, "{title}");
         }
+        assert_eq!(kind("Credits (Post-credits scene)"), None);
+        assert_eq!(kind("[OP] Some Song"), Some(SegmentType::Intro));
+        assert_eq!(kind("Previously on Lost"), Some(SegmentType::Recap));
         assert_eq!(kind("OP1"), Some(SegmentType::Intro));
         assert_eq!(kind("Opening 2"), Some(SegmentType::Intro));
         assert_eq!(kind("ED: Some Song"), Some(SegmentType::Outro));
@@ -248,6 +270,19 @@ mod tests {
                 segment(SegmentType::Intro, 0, 500),
                 segment(SegmentType::Preview, 1000, 1200),
             ]
+        );
+    }
+
+    #[test]
+    fn tidy_drops_empty_segments_and_clips_the_end() {
+        let duration = Duration::from_secs(EPISODE_SECONDS);
+        let stored = vec![
+            segment(SegmentType::Intro, 200, 100),
+            segment(SegmentType::Outro, 1300, 1500),
+        ];
+        assert_eq!(
+            tidy(stored, duration),
+            [segment(SegmentType::Outro, 1300, EPISODE_SECONDS)]
         );
     }
 

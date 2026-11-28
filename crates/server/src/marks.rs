@@ -6,8 +6,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use crabby_config::segments::DURATION_TOLERANCE;
 use crabby_media::{MediaSegment, SegmentType, chapter_segments, tidy};
-use crabby_meta::{ItemKey, Skip, Timestamp};
+use crabby_meta::{Error, ItemKey, Skip, Timestamp};
 use serde_json::{Value, json};
 
 use crate::app::{App, Backend, Viewer};
@@ -18,7 +19,7 @@ const TYPES_KEY: &str = "includesegmenttypes";
 const SEGMENT_MARK: u128 = 0x5e9 << 116;
 const MILLISECONDS_PER_SECOND: i64 = 1000;
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / MILLISECONDS_PER_SECOND;
-const DURATION_TOLERANCE: Duration = Duration::from_secs(5);
+const RULE_VERSION: u64 = 2;
 const HEX: u32 = 16;
 const LOOKUP_WAIT: Duration = Duration::from_secs(3);
 const RECHECK_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -33,6 +34,21 @@ type Params = HashMap<String, String>;
 
 fn milliseconds(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn whole(duration: Duration) -> Duration {
+    Duration::from_millis(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn rounded(segments: Vec<MediaSegment>) -> Vec<MediaSegment> {
+    segments
+        .into_iter()
+        .map(|segment| MediaSegment {
+            start: whole(segment.start),
+            end: whole(segment.end),
+            ..segment
+        })
+        .collect()
 }
 
 struct Stored {
@@ -57,6 +73,7 @@ fn encode(
         })
         .collect();
     let value = json!({
+        "Rule": RULE_VERSION,
         "Duration": duration.map(milliseconds),
         "Segments": list,
         "Checked": checked,
@@ -72,6 +89,9 @@ fn kind(name: &str) -> Option<SegmentType> {
 
 fn decode(data: &[u8]) -> Option<Stored> {
     let value: Value = serde_json::from_slice(data).ok()?;
+    if value["Rule"].as_u64() != Some(RULE_VERSION) {
+        return None;
+    }
     let duration = value["Duration"].as_u64().map(Duration::from_millis);
     let segments = value["Segments"]
         .as_array()?
@@ -136,14 +156,21 @@ async fn looked_up<B: Backend>(
     let lookup = tokio::spawn(async move {
         match app.meta.skips(key, duration, language, now).await {
             Ok(marks) => {
-                let segments = tidy(marks.into_iter().map(segment).collect(), duration);
-                store(
-                    &app,
-                    &items::id(key),
-                    encode(Some(duration), &segments, Some(now)),
-                );
+                let segments = rounded(tidy(marks.into_iter().map(segment).collect(), duration));
+                let id = items::id(key);
+                let chapters = stored(&app, &id).is_some_and(|stored| {
+                    stored.checked.is_none() && close(stored.duration, Some(duration))
+                });
+                if !chapters {
+                    store(
+                        &app,
+                        &id,
+                        encode(Some(whole(duration)), &segments, Some(now)),
+                    );
+                }
                 Some(segments)
             }
+            Err(Error::Pending | Error::RecentlyFailed) => None,
             Err(error) => {
                 eprintln!("{}: the SkipMe.db lookup failed: {error}", crate::NAME);
                 None
@@ -163,11 +190,14 @@ async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<M
         .latest(viewer.user.id, key)
         .map(|play| Arc::clone(&play.opened))
         .or_else(|| app.play.known(key, viewer.taste()));
-    let duration = opened.as_ref().and_then(|opened| opened.info.duration);
+    let duration = opened
+        .as_ref()
+        .and_then(|opened| opened.info.duration)
+        .map(whole);
     let id = items::id(key);
     let kept = stored(app, &id);
     if let Some(opened) = &opened {
-        let segments = chapter_segments(&opened.info.chapters, duration);
+        let segments = rounded(chapter_segments(&opened.info.chapters, duration));
         if !segments.is_empty() {
             let unchanged = kept.as_ref().is_some_and(|stored| {
                 stored.checked.is_none()

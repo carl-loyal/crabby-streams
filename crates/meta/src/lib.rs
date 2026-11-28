@@ -11,7 +11,7 @@ mod tmdb;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use crabby_config::Language;
@@ -48,6 +48,7 @@ const ERRORS_CAPACITY: usize = 4096;
 const MAX_CACHED_IMAGE: usize = 64 * 1024;
 const MAX_IMAGE_FETCHES: usize = 16;
 const ERROR_LIFETIME_SECONDS: i64 = 300;
+const SKIP_ERROR_LIFETIME_SECONDS: i64 = 10 * 60;
 const LOOKUP_SLACK: usize = 8;
 const MAX_EXTRA_TITLES: usize = 200;
 const TMDB_PAGE_LIMIT: u32 = 500;
@@ -69,6 +70,7 @@ pub enum Error {
     NotFound,
     RecentlyFailed,
     Limited(Option<Duration>),
+    Pending,
 }
 
 impl fmt::Display for Error {
@@ -79,6 +81,7 @@ impl fmt::Display for Error {
             Self::NotFound => formatter.write_str("the item is not on TMDB"),
             Self::RecentlyFailed => formatter.write_str("the metadata request failed recently"),
             Self::Limited(_) => formatter.write_str("the service limits the requests"),
+            Self::Pending => formatter.write_str("the same lookup is still running"),
         }
     }
 }
@@ -121,6 +124,31 @@ pub struct Meta<S> {
     image_fetches: tokio::sync::Semaphore,
     skips: skips::Skips,
     series: Cache<u32, Option<Arc<SeriesResponse>>>,
+    skip_errors: Cache<ItemKey, ()>,
+    skips_running: Mutex<HashSet<ItemKey>>,
+}
+
+struct Running<'a> {
+    keys: &'a Mutex<HashSet<ItemKey>>,
+    key: ItemKey,
+}
+
+impl<'a> Running<'a> {
+    fn claim(keys: &'a Mutex<HashSet<ItemKey>>, key: ItemKey) -> Option<Self> {
+        keys.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key)
+            .then_some(Self { keys, key })
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
 }
 
 type Index = HashMap<ItemKey, Arc<Localized>>;
@@ -178,10 +206,35 @@ impl<S: Source> Meta<S> {
             image_fetches: tokio::sync::Semaphore::new(MAX_IMAGE_FETCHES),
             skips: skips::Skips::default(),
             series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
+            skip_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
+            skips_running: Mutex::new(HashSet::new()),
         }
     }
 
     pub async fn skips(
+        &self,
+        key: ItemKey,
+        duration: Duration,
+        language: Language,
+        now: i64,
+    ) -> Result<Vec<Timestamp>, Error> {
+        if self.skip_errors.get(&key, now).is_some() {
+            return Err(Error::RecentlyFailed);
+        }
+        let Some(_running) = Running::claim(&self.skips_running, key) else {
+            return Err(Error::Pending);
+        };
+        let result = self.look_up_skips(key, duration, language, now).await;
+        if result
+            .as_ref()
+            .is_err_and(|error| !matches!(error, Error::Limited(_)))
+        {
+            self.skip_errors.insert(key, (), now);
+        }
+        result
+    }
+
+    async fn look_up_skips(
         &self,
         key: ItemKey,
         duration: Duration,
