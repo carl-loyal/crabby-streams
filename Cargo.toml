@@ -28,6 +28,8 @@ crabby-sources = { path = "crates/sources" }
 crabby-store = { path = "crates/store" }
 crabby-trash = { path = "crates/trash" }
 crabby-usenet = { path = "crates/usenet" }
+crc32fast = "1.5.6"
+memchr = "2.8.3"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = [
   "std",
 ] }

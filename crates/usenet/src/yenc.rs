@@ -1,7 +1,6 @@
 use bytes::BytesMut;
 
 use crate::Error;
-use crate::crc::Crc32;
 
 const OFFSET: u8 = 42;
 const ESCAPE_OFFSET: u8 = 64;
@@ -44,7 +43,6 @@ pub struct Decoder {
     stage: Stage,
     multipart: bool,
     part: Part,
-    crc: Crc32,
     written: u64,
     end_size: Option<u64>,
     expected_crc: Option<u32>,
@@ -60,7 +58,6 @@ impl Default for Decoder {
                 end: 0,
                 total: 0,
             },
-            crc: Crc32::default(),
             written: 0,
             end_size: None,
             expected_crc: None,
@@ -92,27 +89,32 @@ fn decimal(line: &[u8], key: &[u8]) -> Option<u64> {
     field(line, key).and_then(|value| number(value, DECIMAL_RADIX))
 }
 
-fn decode_in_place(line: &mut [u8]) -> usize {
+fn decode_run(input: &[u8], output: &mut [u8]) {
+    for (target, byte) in output.iter_mut().zip(input) {
+        *target = byte.wrapping_sub(OFFSET);
+    }
+}
+
+fn decode(input: &[u8], output: &mut [u8]) -> usize {
+    let mut read = 0;
     let mut written = 0;
-    let mut escaped = false;
-    for index in 0..line.len() {
-        let byte = line[index];
-        if escaped {
-            line[written] = byte.wrapping_sub(ESCAPE_OFFSET).wrapping_sub(OFFSET);
-            written += 1;
-            escaped = false;
-        } else if byte == ESCAPE {
-            escaped = true;
-        } else {
-            line[written] = byte.wrapping_sub(OFFSET);
+    while read < input.len() {
+        let rest = &input[read..];
+        let run = memchr::memchr(ESCAPE, rest).unwrap_or(rest.len());
+        decode_run(&rest[..run], &mut output[written..written + run]);
+        read += run;
+        written += run;
+        if let Some(next) = input.get(read + 1) {
+            output[written] = next.wrapping_sub(ESCAPE_OFFSET).wrapping_sub(OFFSET);
             written += 1;
         }
+        read += 2;
     }
     written
 }
 
 impl Decoder {
-    pub fn line(&mut self, line: &mut [u8], output: &mut BytesMut) -> Result<(), Error> {
+    pub fn line(&mut self, line: &[u8], output: &mut BytesMut) -> Result<(), Error> {
         match self.stage {
             Stage::Start => {
                 if line.starts_with(BEGIN) {
@@ -145,14 +147,14 @@ impl Decoder {
                 Ok(())
             }
             Stage::Data => {
-                let written = decode_in_place(line);
-                let decoded = &line[..written];
-                self.written += decoded.len() as u64;
+                let start = output.len();
+                output.resize(start + line.len(), 0);
+                let written = decode(line, &mut output[start..]);
+                output.truncate(start + written);
+                self.written += written as u64;
                 if self.written > self.part.len() {
                     return Err(Error::Yenc("the part has too much data"));
                 }
-                self.crc.update(decoded);
-                output.extend_from_slice(decoded);
                 Ok(())
             }
             Stage::Done => Ok(()),
@@ -174,7 +176,7 @@ impl Decoder {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<Part, Error> {
+    pub fn finish(self, decoded: &[u8]) -> Result<Part, Error> {
         if self.stage != Stage::Done {
             return Err(Error::Yenc("the article ends early"));
         }
@@ -185,7 +187,7 @@ impl Decoder {
         }
         if self
             .expected_crc
-            .is_some_and(|expected| expected != self.crc.finish())
+            .is_some_and(|expected| expected != crc32fast::hash(decoded))
         {
             return Err(Error::Checksum);
         }
@@ -228,7 +230,7 @@ pub fn encode(data: &[u8], begin: u64, total: u64, multipart: bool) -> Vec<u8> {
     if column > 0 {
         lines.extend_from_slice(b"\r\n");
     }
-    let crc = Crc32::of(data);
+    let crc = crc32fast::hash(data);
     let key = if multipart { "pcrc32" } else { "crc32" };
     lines.extend_from_slice(
         format!("=yend size={} part=1 {key}={crc:08x}\r\n", data.len()).as_bytes(),

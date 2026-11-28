@@ -3,7 +3,6 @@ use std::io::Read;
 use lzma_rust2::{Lzma2Reader, LzmaReader};
 
 use crate::Error;
-use crate::crc::Crc32;
 use crate::rar::Member;
 use crate::window::{Stop, Window, joined, split};
 
@@ -461,7 +460,7 @@ pub fn members<W: Window>(window: &W) -> Result<Vec<Member>, Stop> {
     let u32_at =
         |at: usize| u32::from_le_bytes([start[at], start[at + 1], start[at + 2], start[at + 3]]);
     let u64_at = |at: usize| u64::from_le_bytes(start[at..at + 8].try_into().unwrap_or_default());
-    if Crc32::of(&start[START_HEADER_CHECKED..START_HEADER]) != u32_at(START_HEADER_CRC) {
+    if crc32fast::hash(&start[START_HEADER_CHECKED..START_HEADER]) != u32_at(START_HEADER_CRC) {
         return Err(Stop::Fail(Error::Archive(
             "the 7z start header checksum is not correct",
         )));
@@ -475,7 +474,7 @@ pub fn members<W: Window>(window: &W) -> Result<Vec<Member>, Stop> {
         .ok_or_else(broken)?;
     let length = usize::try_from(size).map_err(|_| broken())?;
     let mut header = joined(window, offset, length)?;
-    if Crc32::of(&header) != u32_at(NEXT_CRC) {
+    if crc32fast::hash(&header) != u32_at(NEXT_CRC) {
         return Err(Stop::Fail(Error::Archive(
             "the 7z header checksum is not correct",
         )));

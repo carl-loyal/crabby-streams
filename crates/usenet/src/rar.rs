@@ -1,5 +1,4 @@
 use crate::Error;
-use crate::crc::Crc32;
 use crate::volume::Piece;
 use crate::window::{Stop, Window};
 
@@ -168,7 +167,9 @@ fn rar4_volume<W: Window>(
             return Err(Stop::Fail(Error::Archive("a RAR header is too short")));
         }
         let header = window.bytes(volume, position, header_size)?;
-        if Crc32::of(&header[RAR4_CHECKED_FROM..]) & LOW_16_BITS != u32::from(u16_at(&header, 0)) {
+        if crc32fast::hash(&header[RAR4_CHECKED_FROM..]) & LOW_16_BITS
+            != u32::from(u16_at(&header, 0))
+        {
             return Err(Stop::Fail(Error::Archive(
                 "a RAR header checksum is not correct",
             )));
@@ -327,7 +328,7 @@ fn rar5_volume<W: Window>(
         }
         let total = cursor.at + header_size;
         let header = window.bytes(volume, position, total)?;
-        if Crc32::of(&header[RAR5_CRC..]) != u32_at(&header, 0) {
+        if crc32fast::hash(&header[RAR5_CRC..]) != u32_at(&header, 0) {
             return Err(Stop::Fail(Error::Archive(
                 "a RAR header checksum is not correct",
             )));

@@ -412,7 +412,9 @@ dependencies = [
  "bytes",
  "crabby-config",
  "crabby-egress",
+ "crc32fast",
  "lzma-rust2",
+ "memchr",
  "tokio",
 ]
 

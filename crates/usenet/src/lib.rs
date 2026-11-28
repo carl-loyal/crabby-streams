@@ -1,4 +1,3 @@
-mod crc;
 mod error;
 mod nntp;
 mod pool;

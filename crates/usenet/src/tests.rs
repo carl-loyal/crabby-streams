@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use crabby_config::credentials::NntpLogin;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 
-use crate::crc::Crc32;
 use crate::window::{Memory, Stop};
 use crate::yenc::{Decoder, encode};
 use crate::*;
@@ -191,27 +190,17 @@ async fn read_all(pool: &Pool<Local>, media: &Media) -> Vec<u8> {
     bytes
 }
 
-#[test]
-fn crc32_matches_the_standard_check_value() {
-    assert_eq!(Crc32::of(b"123456789"), 0xCBF4_3926);
-    let long = data(10_000, 7);
-    let mut split = Crc32::default();
-    split.update(&long[..3]);
-    split.update(&long[3..]);
-    assert_eq!(split.finish(), Crc32::of(&long));
-}
-
 fn decode(article: &[u8]) -> Result<(Part, Vec<u8>), Error> {
     let mut decoder = Decoder::default();
     let mut output = bytes::BytesMut::new();
     for line in article.split(|&byte| byte == b'\n') {
-        let mut line = line.strip_suffix(b"\r").unwrap_or(line).to_vec();
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
             continue;
         }
-        decoder.line(&mut line, &mut output)?;
+        decoder.line(line, &mut output)?;
     }
-    Ok((decoder.finish()?, output.to_vec()))
+    Ok((decoder.finish(&output)?, output.to_vec()))
 }
 
 #[test]
@@ -422,7 +411,7 @@ fn rar4_header(kind: u8, flags: u16, body: &[u8]) -> Vec<u8> {
     header.extend_from_slice(&flags.to_le_bytes());
     header.extend_from_slice(&size.to_le_bytes());
     header.extend_from_slice(body);
-    let crc = (Crc32::of(&header[2..]) & 0xFFFF) as u16;
+    let crc = (crc32fast::hash(&header[2..]) & 0xFFFF) as u16;
     header[..2].copy_from_slice(&crc.to_le_bytes());
     header
 }
@@ -447,7 +436,7 @@ fn rar4_volumes(name: &str, content: &[u8], volumes: usize, method: u8) -> Vec<V
             body.extend_from_slice(&(piece.len() as u32).to_le_bytes());
             body.extend_from_slice(&(content.len() as u32).to_le_bytes());
             body.push(3);
-            body.extend_from_slice(&Crc32::of(piece).to_le_bytes());
+            body.extend_from_slice(&crc32fast::hash(piece).to_le_bytes());
             body.extend_from_slice(&0u32.to_le_bytes());
             body.extend_from_slice(&[29, method]);
             body.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -478,7 +467,7 @@ fn rar5_header(fields: &[u8]) -> Vec<u8> {
     vint(fields.len() as u64, &mut size);
     let mut checked = size;
     checked.extend_from_slice(fields);
-    let mut header = Crc32::of(&checked).to_le_bytes().to_vec();
+    let mut header = crc32fast::hash(&checked).to_le_bytes().to_vec();
     header.extend(checked);
     header
 }
@@ -603,9 +592,9 @@ fn sevenzip(files: &[(&str, &[u8])], coder: &[u8], encode_header: bool) -> Vec<u
     let mut start = Vec::new();
     start.extend_from_slice(&(packed.len() as u64).to_le_bytes());
     start.extend_from_slice(&(header.len() as u64).to_le_bytes());
-    start.extend_from_slice(&Crc32::of(&header).to_le_bytes());
+    start.extend_from_slice(&crc32fast::hash(&header).to_le_bytes());
     let mut archive = b"7z\xBC\xAF\x27\x1C\x00\x04".to_vec();
-    archive.extend_from_slice(&Crc32::of(&start).to_le_bytes());
+    archive.extend_from_slice(&crc32fast::hash(&start).to_le_bytes());
     archive.extend(start);
     archive.extend(packed);
     archive.extend(header);
@@ -616,9 +605,9 @@ fn wrap7(packed: &[u8], header: &[u8]) -> Vec<u8> {
     let mut start = Vec::new();
     start.extend_from_slice(&(packed.len() as u64).to_le_bytes());
     start.extend_from_slice(&(header.len() as u64).to_le_bytes());
-    start.extend_from_slice(&Crc32::of(header).to_le_bytes());
+    start.extend_from_slice(&crc32fast::hash(header).to_le_bytes());
     let mut archive = b"7z\xBC\xAF\x27\x1C\x00\x04".to_vec();
-    archive.extend_from_slice(&Crc32::of(&start).to_le_bytes());
+    archive.extend_from_slice(&crc32fast::hash(&start).to_le_bytes());
     archive.extend(start);
     archive.extend_from_slice(packed);
     archive.extend_from_slice(header);
@@ -976,4 +965,98 @@ async fn unnamed_files_need_video_bytes() {
         segments: Vec::new(),
     };
     assert!(super::sets(&[split]).is_empty());
+}
+
+struct Trickle {
+    data: Vec<u8>,
+    at: usize,
+    step: usize,
+}
+
+impl tokio::io::AsyncRead for Trickle {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let at = self.at;
+        let length = (self.data.len() - at)
+            .min(self.step)
+            .min(buffer.remaining());
+        buffer.put_slice(&self.data[at..at + length]);
+        self.at += length;
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl tokio::io::AsyncWrite for Trickle {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buffer: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::task::Poll::Ready(Ok(buffer.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+fn stuffed(article: &[u8]) -> Vec<u8> {
+    let mut wire = b"222 0 <x@test> body\r\n".to_vec();
+    for line in article.split_inclusive(|&byte| byte == b'\n') {
+        if line.starts_with(b".") {
+            wire.push(b'.');
+        }
+        wire.extend_from_slice(line);
+    }
+    wire.extend_from_slice(b".\r\n");
+    wire
+}
+
+const DOT_BYTE: u8 = b'.'.wrapping_sub(42);
+const READ_STEPS: [usize; 5] = [1, 7, 127, 130, 1 << 20];
+
+#[tokio::test]
+async fn articles_decode_across_every_read_boundary() {
+    let mut first = data(3000, 5);
+    first[0] = DOT_BYTE;
+    let second = data(2000, 9);
+    let mut corrupt = encode(&data(500, 1), 0, 500, false);
+    let damaged = corrupt.len() / 2;
+    corrupt[damaged] = corrupt[damaged].wrapping_add(1);
+    let mut wire = b"200 ready\r\n".to_vec();
+    let encoded = stuffed(&encode(&first, 0, 3000, false));
+    assert!(encoded.windows(3).any(|window| window == b"\n.."));
+    wire.extend_from_slice(&encoded);
+    wire.extend_from_slice(&stuffed(&corrupt));
+    wire.extend_from_slice(&stuffed(&encode(&second, 0, 2000, false)));
+    for step in READ_STEPS {
+        let stream = Trickle {
+            data: wire.clone(),
+            at: 0,
+            step,
+        };
+        let mut connection = Connection::open(stream, None).await.expect("a connection");
+        let article = connection.body("x@test").await.expect("the first article");
+        assert_eq!(article.data.as_ref(), first.as_slice(), "step {step}");
+        assert_eq!(
+            connection.body("x@test").await.map(|_| ()),
+            Err(Error::Checksum),
+            "step {step}"
+        );
+        let article = connection.body("x@test").await.expect("the second article");
+        assert_eq!(article.data.as_ref(), second.as_slice(), "step {step}");
+    }
 }

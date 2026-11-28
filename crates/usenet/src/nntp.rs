@@ -30,6 +30,28 @@ pub struct Article {
     pub data: Bytes,
 }
 
+struct Body<'a> {
+    decoder: Decoder,
+    failure: Option<Error>,
+    output: &'a mut BytesMut,
+}
+
+impl Body<'_> {
+    fn line(&mut self, line: &[u8]) -> bool {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line == TERMINATOR {
+            return true;
+        }
+        if self.failure.is_none() {
+            let start = usize::from(line.starts_with(STUFFED_DOT));
+            if let Err(error) = self.decoder.line(&line[start..], self.output) {
+                self.failure = Some(error);
+            }
+        }
+        false
+    }
+}
+
 pub struct Connection<S> {
     reader: BufReader<S>,
     line: Vec<u8>,
@@ -145,7 +167,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if available.is_empty() {
                 return Err(Error::Io(std::io::ErrorKind::UnexpectedEof));
             }
-            if let Some(position) = available.iter().position(|&byte| byte == b'\n') {
+            if let Some(position) = memchr::memchr(b'\n', available) {
                 self.line.extend_from_slice(&available[..=position]);
                 self.reader.consume(position + 1);
                 break;
@@ -186,27 +208,62 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             NO_SUCH_ARTICLE => return Err(Error::Missing),
             code => return Err(refusal(code)),
         }
-        let mut decoder = Decoder::default();
-        let mut failure = None;
+        self.output.clear();
+        let mut body = Body {
+            decoder: Decoder::default(),
+            failure: None,
+            output: &mut self.output,
+        };
+        self.line.clear();
         loop {
-            self.read_line().await?;
-            if self.line == TERMINATOR {
+            let available = self.reader.fill_buf().await?;
+            if available.is_empty() {
+                return Err(Error::Io(std::io::ErrorKind::UnexpectedEof));
+            }
+            let mut used = 0;
+            let mut ended = false;
+            if !self.line.is_empty() {
+                let Some(position) = memchr::memchr(b'\n', available) else {
+                    let length = available.len();
+                    self.line.extend_from_slice(available);
+                    self.reader.consume(length);
+                    if self.line.len() > MAX_LINE {
+                        return Err(Error::Protocol);
+                    }
+                    continue;
+                };
+                self.line.extend_from_slice(&available[..position]);
+                used = position + 1;
+                ended = body.line(&self.line);
+                self.line.clear();
+            }
+            while !ended {
+                let rest = &available[used..];
+                let Some(position) = memchr::memchr(b'\n', rest) else {
+                    self.line.extend_from_slice(rest);
+                    used = available.len();
+                    break;
+                };
+                ended = body.line(&rest[..position]);
+                used += position + 1;
+            }
+            self.reader.consume(used);
+            if ended {
                 break;
             }
-            if failure.is_some() {
-                continue;
-            }
-            let start = usize::from(self.line.starts_with(STUFFED_DOT));
-            if let Err(error) = decoder.line(&mut self.line[start..], &mut self.output) {
-                failure = Some(error);
+            if self.line.len() > MAX_LINE {
+                return Err(Error::Protocol);
             }
         }
+        let Body {
+            decoder, failure, ..
+        } = body;
+        let part = match failure {
+            Some(error) => Err(error),
+            None => decoder.finish(&self.output),
+        };
         let data = self.output.split().freeze();
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let part = decoder.finish()?;
-        Ok(Article { part, data })
+        Ok(Article { part: part?, data })
     }
 
     pub async fn stat(&mut self, ids: &[&str]) -> Result<Vec<bool>, Error> {
