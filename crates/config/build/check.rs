@@ -528,6 +528,18 @@ fn check_torbox(problems: &mut Problems, settings: &Settings) {
             );
         }
     }
+    let host_of = |value: &str| {
+        Url::parse(value)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+    };
+    if let (Some(api), Some(search)) = (host_of(&torbox.api_url), host_of(&torbox.search_url)) {
+        problems.require(
+            api != search,
+            "torbox.search-url",
+            "must have a host other than the host of torbox.api-url",
+        );
+    }
     problems.bounded(
         "torbox.requests-per-minute",
         torbox.requests_per_minute,
