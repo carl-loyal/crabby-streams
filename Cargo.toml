@@ -23,6 +23,7 @@ crabby-egress = { path = "crates/egress" }
 crabby-media = { path = "crates/media" }
 crabby-meta = { path = "crates/meta" }
 crabby-parse = { path = "crates/parse" }
+crabby-pipeline = { path = "crates/pipeline" }
 crabby-regex = { path = "crates/regex" }
 crabby-sources = { path = "crates/sources" }
 crabby-store = { path = "crates/store" }

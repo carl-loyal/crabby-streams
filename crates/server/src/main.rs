@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod app;
 mod browse;
 mod ids;
@@ -5,6 +7,8 @@ mod images;
 mod items;
 mod jellyfin;
 mod link;
+mod play;
+mod playback;
 mod routes;
 mod socket;
 mod system;
@@ -113,11 +117,12 @@ struct Production;
 impl Backend for Production {
     type Transport = Egress;
     type Source = Live;
+    type Releases = play::Live<crabby_sources::Live, NewsServer>;
 }
 
 fn router<B: Backend>(app: App<B>) -> Router {
     type Transport<B> = <B as Backend>::Transport;
-    Routes::new()
+    Routes::<App<B>>::new()
         .get("/health", health)
         .get("/", webui::root)
         .get("/web", webui::root)
@@ -150,6 +155,8 @@ fn router<B: Backend>(app: App<B>) -> Router {
             "/Items/{s2}/Images/{s4}/{s5}/{s6}/{s7}/{s8}/{s9}/{s10}/{s11}",
             images::long::<B>,
         )
+        .get("/Items/{s2}/PlaybackInfo", playback::playback_info::<B>)
+        .post("/Items/{s2}/PlaybackInfo", playback::playback_info::<B>)
         .get("/UserItems/Resume", browse::resume::<B>)
         .get("/Shows/NextUp", browse::next_up::<B>)
         .get("/Shows/{s2}/Seasons", browse::seasons::<B>)
@@ -349,7 +356,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         credentials.torbox_api_key,
         credentials.indexer_keys,
     )?);
-    let resolver = Resolver::new(sources, Arc::clone(&store));
+    let resolver = Resolver::new(Arc::clone(&sources), Arc::clone(&store));
     let resolver = Arc::new(match credentials.nntp {
         Some(login) if usenet::DIRECT_STREAMING => resolver.with_direct(Arc::new(Pool::new(
             NewsServer,
@@ -358,12 +365,18 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         ))),
         _ => resolver,
     });
+    let releases = play::Live::new(
+        sources,
+        Arc::clone(&resolver),
+        crabby_egress::Anonymous::new()?,
+    );
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let (stop, stop_receiver) = watch::channel(false);
     let app = App::<Production> {
         auth: Arc::clone(&auth),
         meta: Arc::clone(&meta),
+        play: Arc::new(play::Playback::new(Arc::new(releases))),
         stop: stop_receiver.clone(),
     };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));

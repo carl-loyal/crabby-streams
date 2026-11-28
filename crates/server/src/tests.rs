@@ -15,12 +15,15 @@ use tower::ServiceExt;
 
 use super::{router, web};
 use crate::app::{App, Backend};
+use crate::play::Playback;
 
 mod browse;
 mod catalog;
 mod images;
+mod playback;
 
 use catalog::Catalog;
+use playback::Clips;
 
 const STORAGE_SECRET: &str = "0123456789abcdef0123456789abcdef-server-test";
 const BODY_LIMIT: usize = 1 << 20;
@@ -45,12 +48,15 @@ struct Test;
 impl Backend for Test {
     type Transport = Offline;
     type Source = Catalog;
+    type Releases = Clips;
 }
 
 struct Harness {
     directory: PathBuf,
     auth: Arc<Auth<Offline>>,
     meta: Arc<Meta<Catalog>>,
+    releases: Arc<Clips>,
+    play: Arc<Playback<Clips>>,
     user: User,
     session: String,
     csrf: String,
@@ -103,10 +109,13 @@ impl Harness {
         meta.refresh_libraries(web::now())
             .await
             .expect("the test libraries");
+        let releases = Arc::new(Clips::default());
         Self {
             directory,
             auth,
             meta,
+            play: Arc::new(Playback::new(Arc::clone(&releases))),
+            releases,
             user,
             session,
             csrf,
@@ -118,6 +127,7 @@ impl Harness {
         App {
             auth: Arc::clone(&self.auth),
             meta: Arc::clone(&self.meta),
+            play: Arc::clone(&self.play),
             stop: self.stop.subscribe(),
         }
     }

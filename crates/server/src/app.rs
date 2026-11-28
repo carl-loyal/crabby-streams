@@ -4,21 +4,25 @@ use axum::extract::{FromRef, FromRequestParts};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use crabby_auth::{Auth, Category, Preferences, Transport};
-use crabby_config::Language;
+use crabby_config::{AnimeAudio, Language};
 use crabby_meta::{Meta, Source};
+use crabby_sources::Taste;
 use crabby_store::{Store, User};
 use tokio::sync::watch;
 
 use crate::jellyfin::{self, Binding};
+use crate::play::{Playback, Releases};
 
 pub trait Backend: Send + Sync + 'static {
     type Transport: Transport + 'static;
     type Source: Source + 'static;
+    type Releases: Releases;
 }
 
 pub struct App<B: Backend> {
     pub auth: Arc<Auth<B::Transport>>,
     pub meta: Arc<Meta<B::Source>>,
+    pub play: Arc<Playback<B::Releases>>,
     pub stop: watch::Receiver<bool>,
 }
 
@@ -27,6 +31,7 @@ impl<B: Backend> Clone for App<B> {
         Self {
             auth: Arc::clone(&self.auth),
             meta: Arc::clone(&self.meta),
+            play: Arc::clone(&self.play),
             stop: self.stop.clone(),
         }
     }
@@ -48,6 +53,8 @@ pub struct Viewer {
     pub user: User,
     pub language: Language,
     pub anime: bool,
+    pub anime_audio: AnimeAudio,
+    taste: Taste,
 }
 
 impl Viewer {
@@ -56,8 +63,20 @@ impl Viewer {
         Self {
             language: preferences.language,
             anime: preferences.categories.contains(&Category::Anime),
+            anime_audio: preferences.anime_audio,
+            taste: Taste {
+                language: preferences.language,
+                quality: preferences.quality,
+                anime_audio: preferences.anime_audio,
+            },
             user,
         }
+    }
+}
+
+impl Viewer {
+    pub fn taste(&self) -> Taste {
+        self.taste
     }
 }
 

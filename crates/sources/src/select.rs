@@ -20,7 +20,7 @@ const SEASON_WORD: &str = "season";
 const SEASON_PREFIX: char = 's';
 const ORDINAL_SUFFIXES: [&str; 4] = ["st", "nd", "rd", "th"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Taste {
     pub language: Spoken,
     pub quality: Quality,
