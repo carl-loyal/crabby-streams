@@ -1,0 +1,712 @@
+{
+  pkgs,
+  jobserver,
+  testAuthority,
+  package,
+  module,
+  hosts,
+  secrets,
+}:
+let
+  cdnHost = "cdn.vm-test.example.org";
+  allHosts = hosts ++ [ cdnHost ];
+
+  serverCertificate =
+    pkgs.runCommand "crabby-streams-web-certificate"
+      {
+        nativeBuildInputs = [
+          jobserver
+          pkgs.openssl
+        ];
+        names = builtins.concatStringsSep "," (map (host: "DNS:${host}") allHosts);
+      }
+      ''
+        mkdir -p $out
+        openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+          -subj /CN=crabby-streams-mock -keyout $out/server.key -out request.pem
+        openssl x509 -req -in request.pem -days 3650 \
+          -CA ${testAuthority}/authority.pem -CAkey ${testAuthority}/authority.key \
+          -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "$names") \
+          -out $out/server.pem
+        openssl x509 -in $out/server.pem -noout -pubkey | openssl pkey -pubin -outform der \
+          | openssl dgst -sha256 -binary | openssl base64 -A > $out/server.spki
+      '';
+
+  subtitles = pkgs.writeText "crabby-streams-web-subtitles.ass" ''
+    [Script Info]
+    ScriptType: v4.00+
+    PlayResX: 640
+    PlayResY: 360
+
+    [V4+ Styles]
+    Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+    Style: Default,DejaVu Sans,56,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,20,1
+
+    [Events]
+    Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    Dialogue: 0,0:00:00.00,0:01:30.00,Default,,0,0,0,,SYNTHETIC SUBTITLE
+  '';
+
+  chapters = pkgs.writeText "crabby-streams-web-chapters.txt" ''
+    ;FFMETADATA1
+    [CHAPTER]
+    TIMEBASE=1/1000
+    START=0
+    END=20000
+    title=Opening
+    [CHAPTER]
+    TIMEBASE=1/1000
+    START=20000
+    END=90000
+    title=Story
+  '';
+
+  media =
+    pkgs.runCommand "crabby-streams-web-media"
+      {
+        nativeBuildInputs = [
+          jobserver
+          pkgs.ffmpeg
+        ];
+      }
+      ''
+        mkdir -p $out
+        ffmpeg -nostdin -loglevel error \
+          -f lavfi -i color=c=0x202020:s=640x360:r=25:d=90 \
+          -f lavfi -i sine=frequency=440:duration=90 \
+          -i ${subtitles} -f ffmetadata -i ${chapters} \
+          -map 0:v -map 1:a -map 2:s -map_chapters 3 \
+          -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 50 \
+          -b:v ${videoBitrate} -minrate ${videoBitrate} -maxrate ${videoBitrate} \
+          -bufsize ${videoBitrate} -x264-params nal-hrd=cbr \
+          -c:a aac -b:a 64k -c:s ass \
+          -metadata:s:a:0 language=deu -metadata:s:s:0 language=eng \
+          -disposition:s:0 default \
+          $out/movie.mkv
+        test "$(stat -c %s $out/movie.mkv)" -gt ${toString minimumMediaBytes}
+      '';
+
+  videoBitrate = "4M";
+  minimumMediaBytes = 30000000;
+
+  secretDirectory = "/run/crabby-streams-test-secrets";
+  secretFiles = builtins.mapAttrs (name: _: "${secretDirectory}/${name}") secrets;
+  secretRules = pkgs.lib.mapAttrsToList (
+    name: value: "f ${secretDirectory}/${name} 0400 root root - ${value}"
+  ) secrets;
+
+  mock =
+    pkgs.writers.writePython3 "crabby-streams-web-mock"
+      {
+        libraries = [ pkgs.python3Packages.cryptography ];
+        flakeIgnore = [ "E501" ];
+      }
+      ''
+        import base64
+        import json
+        import secrets
+        import ssl
+        import sys
+        import time
+        import urllib.parse
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+        CERTIFICATE, KEY, ISSUER, MEDIA, CDN_HOST = sys.argv[1:6]
+        CLIENT_ID = "crabby-streams"
+        SUBJECT = "00000000-0000-4000-8000-0000000000aa"
+        KEY_ID = "vm-test-key"
+        COORDINATE_BYTES = 32
+        TOKEN_SECONDS = 300
+        MOVIE = 424242
+        IMDB = "tt4242424"
+        TITLE = "Synthetic Signal"
+        HASH = "a1" * 20
+        RELEASE = "Synthetic.Signal.2024.1080p.WEB-DL.AAC2.0.H.264-CRABBY"
+        MEGABYTE = 1024 * 1024
+        FILE = RELEASE + ".mkv"
+        TORRENT = 77
+        CDN_PATH = "/movie.mkv"
+        GENRE = {"id": 878, "name": "Science Fiction"}
+        MAPPING = [{"type": "TV", "anidb_id": 1, "anilist_id": 10, "themoviedb_id": {"tv": 100}}]
+        EMPTY_PAGE = {"page": 1, "results": [], "total_pages": 1, "total_results": 0}
+        PUBLIC_HOSTS = {"torrentio.strem.fun", "image.tmdb.org", "raw.githubusercontent.com", CDN_HOST}
+
+        with open(MEDIA, "rb") as source:
+            MEDIA_BYTES = source.read()
+        SIGNING = ec.generate_private_key(ec.SECP256R1())
+        codes = {}
+        created = []
+
+
+        def encoded(data):
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+        def coordinate(number):
+            return encoded(number.to_bytes(COORDINATE_BYTES, "big"))
+
+
+        def public_key():
+            numbers = SIGNING.public_key().public_numbers()
+            return {"kty": "EC", "crv": "P-256", "use": "sig", "alg": "ES256", "kid": KEY_ID, "x": coordinate(numbers.x), "y": coordinate(numbers.y)}
+
+
+        def claims():
+            return {"sub": SUBJECT, "name": "VM Tester", "preferred_username": "tester", "media_language": "en", "media_quality": "1080p"}
+
+
+        def id_token(nonce):
+            now = int(time.time())
+            payload = dict(claims(), iss=ISSUER, aud=CLIENT_ID, iat=now, exp=now + TOKEN_SECONDS)
+            if nonce:
+                payload["nonce"] = nonce
+            header = {"alg": "ES256", "kid": KEY_ID, "typ": "JWT"}
+            signed = encoded(json.dumps(header).encode()) + "." + encoded(json.dumps(payload).encode())
+            r, s = decode_dss_signature(SIGNING.sign(signed.encode(), ec.ECDSA(hashes.SHA256())))
+            signature = r.to_bytes(COORDINATE_BYTES, "big") + s.to_bytes(COORDINATE_BYTES, "big")
+            return signed + "." + encoded(signature)
+
+
+        def tokens(nonce):
+            return {"access_token": "vm-access-" + secrets.token_hex(8), "token_type": "Bearer", "expires_in": TOKEN_SECONDS, "refresh_token": "vm-refresh-" + secrets.token_hex(8), "id_token": id_token(nonce)}
+
+
+        def entry():
+            return {"id": MOVIE, "media_type": "movie", "title": TITLE, "original_title": TITLE, "overview": "A synthetic test signal.", "release_date": "2024-03-01", "genre_ids": [GENRE["id"]], "original_language": "en", "poster_path": None, "backdrop_path": None, "vote_average": 7.1, "vote_count": 10, "popularity": 50.0}
+
+
+        def details():
+            value = entry()
+            value.update({
+                "runtime": 2, "status": "Released", "tagline": "A tagline.", "genres": [GENRE], "imdb_id": IMDB,
+                "external_ids": {"imdb_id": IMDB}, "keywords": {"keywords": []}, "credits": {"cast": [], "crew": []},
+                "release_dates": {"results": []}, "recommendations": {"results": []}, "similar": {"results": []},
+                "videos": {"results": []}, "images": {"logos": [], "posters": [], "backdrops": []},
+            })
+            return value
+
+
+        def torbox(data):
+            return {"success": True, "error": None, "detail": "", "data": data}
+
+
+        def torrent():
+            files = [{"id": 0, "name": RELEASE + "/" + FILE, "short_name": FILE, "size": len(MEDIA_BYTES)}]
+            return {"id": TORRENT, "hash": HASH, "name": RELEASE, "size": len(MEDIA_BYTES), "download_present": True, "download_finished": True, "files": files}
+
+
+        def oidc(path, query, form):
+            base = urllib.parse.urlparse(ISSUER).path
+            if path == base + "/.well-known/openid-configuration":
+                return 200, {
+                    "issuer": ISSUER,
+                    "authorization_endpoint": "https://idm.example.org/ui/oauth2",
+                    "token_endpoint": "https://idm.example.org/oauth2/token",
+                    "userinfo_endpoint": ISSUER + "/userinfo",
+                    "jwks_uri": ISSUER + "/public_key.jwk",
+                    "response_types_supported": ["code"],
+                    "id_token_signing_alg_values_supported": ["ES256"],
+                }
+            if path == base + "/public_key.jwk":
+                return 200, {"keys": [public_key()]}
+            if path == base + "/userinfo":
+                return 200, claims()
+            if path == "/oauth2/token":
+                if form.get("grant_type") == "authorization_code":
+                    code = form.get("code", "")
+                    if code not in codes:
+                        return 400, {"error": "invalid_grant"}
+                    return 200, tokens(codes.pop(code))
+                return 200, tokens(None)
+            return 404, {}
+
+
+        def tmdb(path, query):
+            if path == "/3/movie/popular" or path.startswith("/3/search/"):
+                return 200, dict(EMPTY_PAGE, results=[entry()], total_results=1)
+            if path == "/3/movie/" + str(MOVIE):
+                return 200, details()
+            if path.startswith("/3/genre/"):
+                return 200, {"genres": [GENRE]}
+            if path.startswith(("/3/movie/", "/3/trending/", "/3/tv/", "/3/discover/")):
+                return 200, EMPTY_PAGE
+            return 404, {"success": False, "status_code": 34}
+
+
+        def torbox_api(path, query):
+            name = path.rsplit("/", 1)[-1]
+            kind = path.rsplit("/", 2)[-2]
+            if kind != "torrents":
+                return 200, torbox([])
+            if name == "checkcached":
+                return 200, torbox([{"hash": HASH, "name": RELEASE, "size": len(MEDIA_BYTES), "files": [{"name": RELEASE + "/" + FILE, "size": len(MEDIA_BYTES)}]}])
+            if name == "createtorrent":
+                created.append(TORRENT)
+                return 200, torbox({"torrent_id": TORRENT, "hash": HASH, "auth_id": "vm"})
+            if name == "mylist":
+                if "id" in query:
+                    return 200, torbox(torrent())
+                return 200, torbox([torrent()] if created else [])
+            if name == "requestdl":
+                return 200, torbox("https://" + CDN_HOST + CDN_PATH)
+            return 200, torbox(None)
+
+
+        def addon(path):
+            if path == "/stream/movie/" + IMDB + ".json":
+                title = RELEASE + "\n" + FILE + "\n\U0001F464 50 \U0001F4BE " + str(len(MEDIA_BYTES) // MEGABYTE) + " MB"
+                return 200, {"streams": [{"name": "Torrentio\n1080p", "title": title, "infoHash": HASH, "fileIdx": 0, "behaviorHints": {"filename": FILE, "videoSize": len(MEDIA_BYTES)}}]}
+            return 200, {"streams": []}
+
+
+        def answer(host, path, query, form):
+            if host == "idm.example.org":
+                return oidc(path, query, form)
+            if host == "api.themoviedb.org":
+                return tmdb(path, query)
+            if host == "api.torbox.app":
+                return torbox_api(path, query)
+            if host == "torrentio.strem.fun":
+                return addon(path)
+            if host == "raw.githubusercontent.com":
+                return 200, MAPPING
+            return 404, {}
+
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):
+                pass
+
+            def audit(self, host, path):
+                agent = self.headers.get("User-Agent", "")
+                authorized = "yes" if self.headers.get("Authorization") else "no"
+                jellyfin = "yes" if any(name.lower().startswith(("x-emby", "x-mediabrowser")) for name in self.headers.keys()) else "no"
+                public = "yes" if host in PUBLIC_HOSTS else "no"
+                print(f"mock: host={host} path={path} public={public} auth={authorized} jellyfin={jellyfin} agent={agent}", flush=True)
+
+            def send(self, status, body, content_type="application/json", extra=None):
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                for name, value in (extra or {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def media(self):
+                size = len(MEDIA_BYTES)
+                wanted = self.headers.get("Range", "")
+                if not wanted.startswith("bytes="):
+                    self.send(200, MEDIA_BYTES, "video/x-matroska", {"Accept-Ranges": "bytes"})
+                    return
+                first, _, last = wanted[len("bytes="):].partition("-")
+                start = int(first or 0)
+                end = min(int(last) if last else size - 1, size - 1)
+                if start >= size:
+                    self.send(416, b"", "video/x-matroska", {"Content-Range": f"bytes */{size}"})
+                    return
+                headers = {"Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{size}"}
+                self.send(206, MEDIA_BYTES[start:end + 1], "video/x-matroska", headers)
+
+            def reply(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length) if length else b""
+                host = self.headers.get("Host", "").split(":")[0]
+                parsed = urllib.parse.urlparse(self.path)
+                query = dict(urllib.parse.parse_qsl(parsed.query))
+                self.audit(host, parsed.path)
+                if host == CDN_HOST and parsed.path == CDN_PATH:
+                    self.media()
+                    return
+                if host == "idm.example.org" and parsed.path == "/ui/oauth2":
+                    code = secrets.token_hex(16)
+                    codes[code] = query.get("nonce")
+                    target = query["redirect_uri"] + "?" + urllib.parse.urlencode({"code": code, "state": query.get("state", "")})
+                    self.send(302, b"", "text/plain", {"Location": target})
+                    return
+                form = {}
+                if self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
+                    form = dict(urllib.parse.parse_qsl(body.decode()))
+                status, value = answer(host, parsed.path, query, form)
+                self.send(status, json.dumps(value).encode())
+
+            def do_GET(self):
+                self.reply()
+
+            def do_HEAD(self):
+                self.reply()
+
+            def do_POST(self):
+                self.reply()
+
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(CERTIFICATE, KEY)
+        server = ThreadingHTTPServer(("127.0.0.1", 443), Handler)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.serve_forever()
+      '';
+
+  webCheck =
+    pkgs.writers.writePython3 "crabby-streams-web-check"
+      {
+        flakeIgnore = [ "E501" ];
+      }
+      ''
+        import json
+        import re
+        import subprocess
+        import sys
+        import time
+        import urllib.error
+        import urllib.request
+
+        CHROMIUM, CHROMEDRIVER, SPKI = sys.argv[1:4]
+        BASE = "http://127.0.0.1:8096"
+        DRIVER = "http://127.0.0.1:9515"
+        TITLE = "Synthetic Signal"
+        WAIT = 120
+        POLL = 0.5
+        TICKS_PER_SECOND = 10_000_000
+        INTRO_END = 20
+        RESUMED_AFTER = 15
+        DARK = 100
+        BRIGHT = 180
+        ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+        ACTIVE = ".page:not(.hide) "
+        VISIBLE = "const e = document.querySelector(arguments[0]); return !!e && e.offsetParent !== null && !e.classList.contains('hide');"
+        VIDEO_TIME = "const v = document.querySelector('video'); return v && !v.paused && v.readyState > 2 ? v.currentTime : null;"
+        BOTTOM_BRIGHTNESS = """
+        const v = document.querySelector('video');
+        if (!v || !v.videoWidth) { return null; }
+        const c = document.createElement('canvas');
+        c.width = v.videoWidth;
+        c.height = v.videoHeight;
+        const g = c.getContext('2d');
+        g.drawImage(v, 0, 0);
+        const top = Math.floor(c.height * 0.6);
+        const d = g.getImageData(0, top, c.width, c.height - top).data;
+        let brightest = 0;
+        for (let i = 0; i < d.length; i += 4) { brightest = Math.max(brightest, d[i], d[i + 1], d[i + 2]); }
+        return brightest;
+        """
+        FAILED_RESOURCES = "return performance.getEntriesByType('resource').filter(e => e.responseStatus >= 400).map(e => e.responseStatus + ' ' + e.name);"
+        RECORD_PLAYBACK_INFO = """
+        const original = window.fetch;
+        window.recordedPlaybackInfo = [];
+        window.fetch = function (resource, options) {
+          const url = typeof resource === 'string' ? resource : resource.url;
+          if (url.includes('/PlaybackInfo')) {
+            window.recordedPlaybackInfo.push({url: url.replace(/api_key=[^&]*/i, 'api_key=X'), body: options && options.body});
+          }
+          return original.apply(this, arguments);
+        };
+        const open = XMLHttpRequest.prototype.open;
+        const send = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          this.recordedUrl = String(url);
+          return open.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function (body) {
+          if (this.recordedUrl && this.recordedUrl.includes('/PlaybackInfo')) {
+            window.recordedPlaybackInfo.push({url: this.recordedUrl.replace(/api_key=[^&]*/i, 'api_key=X'), body: body});
+          }
+          return send.apply(this, arguments);
+        };
+        """
+        API = """
+        const done = arguments[arguments.length - 1];
+        const c = JSON.parse(localStorage.getItem('jellyfin_credentials'));
+        const s = c.Servers[0];
+        const device = localStorage.getItem('_deviceId2');
+        const header = 'MediaBrowser Client="Jellyfin Web", Device="Chrome", DeviceId="' + device + '", Version="12.4.0", Token="' + s.AccessToken + '"';
+        fetch(arguments[0], {headers: {'Authorization': header}})
+          .then(r => r.text().then(text => done({status: r.status, text: text})), e => done({status: 0, text: String(e)}));
+        """
+
+
+        def step(name):
+            print("web check: " + name, flush=True)
+
+
+        def call(method, path, body=None):
+            data = None if body is None else json.dumps(body).encode()
+            request = urllib.request.Request(DRIVER + path, data=data, method=method, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=WAIT) as response:
+                    return json.load(response)["value"]
+            except urllib.error.HTTPError as error:
+                raise RuntimeError(method + " " + path + ": " + error.read().decode()) from None
+
+
+        class Browser:
+            def __init__(self):
+                self.process = subprocess.Popen([CHROMEDRIVER, "--port=9515"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.session = None
+                deadline = time.time() + WAIT
+                while True:
+                    try:
+                        if call("GET", "/status")["ready"]:
+                            break
+                    except (OSError, RuntimeError):
+                        if time.time() > deadline:
+                            raise
+                    time.sleep(POLL)
+                arguments = ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,800", "--user-data-dir=/tmp/web-check-profile", "--ignore-certificate-errors-spki-list=" + open(SPKI).read().strip()]
+                options = {"binary": CHROMIUM, "args": arguments}
+                capabilities = {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": options, "goog:loggingPrefs": {"browser": "ALL"}}}
+                self.session = "/session/" + call("POST", "/session", {"capabilities": capabilities})["sessionId"]
+                call("POST", self.session + "/goog/cdp/execute", {"cmd": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": RECORD_PLAYBACK_INFO}})
+
+            def close(self):
+                try:
+                    if self.session:
+                        call("DELETE", self.session)
+                finally:
+                    self.process.kill()
+                    self.process.wait()
+
+            def run(self, script, *arguments):
+                return call("POST", self.session + "/execute/sync", {"script": script, "args": list(arguments)})
+
+            def api(self, path):
+                answer = call("POST", self.session + "/execute/async", {"script": API, "args": [path]})
+                if answer["status"] != 200:
+                    raise RuntimeError(path + ": " + str(answer["status"]) + " " + answer["text"][:500])
+                return json.loads(answer["text"])
+
+            def go(self, url):
+                call("POST", self.session + "/url", {"url": url})
+
+            def text(self):
+                return self.run("return document.body ? document.body.innerText : \"\";")
+
+            def problems(self):
+                failed = self.run(FAILED_RESOURCES)
+                console = call("POST", self.session + "/se/log", {"type": "browser"})
+                messages = [entry["level"] + " " + entry["message"] for entry in console if entry["level"] in ("WARNING", "SEVERE")]
+                return "failed resources:\n" + "\n".join(failed) + "\nbrowser log:\n" + "\n".join(messages[-30:])
+
+            def until(self, description, script, *arguments, timeout=WAIT):
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    value = self.run(script, *arguments)
+                    if value:
+                        return value
+                    time.sleep(POLL)
+                location = self.run("return location.href;")
+                raise RuntimeError("timeout: " + description + " at " + location + "\n" + self.text()[:3000] + "\n" + self.problems())
+
+            def element(self, css):
+                self.until("visible " + css, VISIBLE, css)
+                found = call("POST", self.session + "/element", {"using": "css selector", "value": css})
+                if not isinstance(found, dict) or ELEMENT not in found:
+                    raise RuntimeError("no element reference for " + css + ": " + json.dumps(found)[:500])
+                return found[ELEMENT]
+
+            def click(self, css):
+                call("POST", self.session + "/element/" + self.element(css) + "/click", {})
+
+            def type(self, css, text):
+                call("POST", self.session + "/element/" + self.element(css) + "/value", {"text": text})
+
+            def shows(self, text):
+                return self.until("the text " + text, "return document.body && document.body.innerText.includes(arguments[0]);", text)
+
+            def playing(self, after=0):
+                return self.until("playback after " + str(after), VIDEO_TIME + "", timeout=WAIT) and self.until(
+                    "playback after " + str(after),
+                    "const t = (function() {" + VIDEO_TIME + "})(); return t !== null && t > arguments[0] ? t : null;",
+                    after,
+                )
+
+            def first_time(self):
+                return self.until("the start of playback", "const t = (function() {" + VIDEO_TIME + "})(); return t !== null && t > 0 ? t : null;")
+
+            def resources(self):
+                return self.run("const v = document.querySelector('video'); return performance.getEntriesByType('resource').map(e => e.name).concat(v && v.currentSrc ? [v.currentSrc] : []);")
+
+            def stop(self):
+                self.run("history.back();")
+                self.until("the end of playback", "return !document.querySelector('video');")
+
+
+        def main():
+            browser = Browser()
+            try:
+                check(browser)
+            finally:
+                browser.close()
+
+
+        def check(browser):
+            step("log in with Quick Connect")
+            browser.go(BASE + "/web/")
+            browser.click(ACTIVE + ".btnQuick")
+            code = browser.until("a Quick Connect code", "const d = document.getElementById('quickConnectAlert'); const m = d && d.innerText.match(/\\b[0-9]{6}\\b/); return m && m[0];")
+            main_window = call("GET", browser.session + "/window")
+            link_window = call("POST", browser.session + "/window/new", {"type": "tab"})["handle"]
+            call("POST", browser.session + "/window", {"handle": link_window})
+            browser.go(BASE + "/link/login")
+            browser.type("#code", code)
+            browser.click("form[action='/link/authorize'] button")
+            browser.shows("is authorized")
+            call("DELETE", browser.session + "/window")
+            call("POST", browser.session + "/window", {"handle": main_window})
+            browser.until("the home page", "return location.hash.includes('home');")
+
+            step("browse")
+            browser.shows(TITLE)
+            views = browser.api(BASE + "/UserViews")
+            movies = next(view["Id"] for view in views["Items"] if view.get("CollectionType") == "movies")
+            browser.go(BASE + "/web/#/movies?topParentId=" + movies + "&collectionType=movies")
+            browser.shows(TITLE)
+
+            step("search")
+            browser.go(BASE + "/web/#/search?query=Synthetic")
+            browser.shows(TITLE)
+            browser.run("const card = Array.from(document.querySelectorAll(arguments[0])).find(c => c.innerText.includes(arguments[1])); card.querySelector('a, button').click();", ACTIVE + ".card", TITLE)
+            details = browser.until("the details page", "return location.hash.includes('details') && location.href;")
+            item = re.search(r"id=([0-9a-f]+)", details).group(1)
+
+            step("play directly")
+            browser.click(ACTIVE + ".btnPlay")
+            browser.playing(after=3)
+            names = browser.resources()
+            assert any("/Videos/" + item in name and "/stream" in name for name in names), [name for name in names if "/web/" not in name]
+            dark = browser.run(BOTTOM_BRIGHTNESS)
+            assert dark is not None and dark < DARK, dark
+
+            step("skip the intro")
+            browser.until("the skip button", "const b = document.querySelector('.skip-button'); return !!b && !b.classList.contains('hide') && !b.classList.contains('skip-button-hidden');")
+            browser.click(".skip-button")
+            browser.playing(after=INTRO_END - 1)
+            browser.playing(after=INTRO_END + 3)
+            browser.stop()
+
+            step("resume")
+            browser.until("a saved position", "return true;")
+            deadline = time.time() + WAIT
+            while browser.api(BASE + "/UserItems/" + item + "/UserData").get("PlaybackPositionTicks", 0) < RESUMED_AFTER * TICKS_PER_SECOND:
+                assert time.time() < deadline, "no saved position"
+                time.sleep(POLL)
+            resume = browser.api(BASE + "/UserItems/Resume")
+            assert any(entry["Id"] == item for entry in resume["Items"]), resume
+            detail = browser.api(BASE + "/Items/" + item)
+            assert detail["UserData"]["PlaybackPositionTicks"] >= RESUMED_AFTER * TICKS_PER_SECOND, detail["UserData"]
+            browser.go(details)
+            browser.run("location.reload();")
+            browser.click(ACTIVE + ".btnPlay")
+            started = browser.first_time()
+            assert started >= RESUMED_AFTER, started
+            browser.stop()
+
+            step("play transcoded with subtitles that the server renders")
+            browser.run("localStorage.setItem('subtitleburnin', 'all'); performance.clearResourceTimings();")
+            browser.go(details)
+            browser.run("location.reload();")
+            browser.click(ACTIVE + ".btnPlay")
+            started = browser.first_time()
+            browser.playing(after=started + 3)
+            names = browser.resources()
+            recorded = browser.run("return JSON.stringify(window.recordedPlaybackInfo || []);")
+            assert any("master.m3u8" in name and "VideoCodec=copy" not in name for name in names), recorded
+            bright = browser.until("burned-in subtitles", "const b = (function() {" + BOTTOM_BRIGHTNESS + "})(); return b !== null && b > arguments[0] ? b : null;", BRIGHT)
+            print("web check: subtitle brightness " + str(bright), flush=True)
+            browser.stop()
+
+            step("mark as played")
+            browser.go(details)
+            browser.click(ACTIVE + ".btnPlaystate")
+            deadline = time.time() + WAIT
+            while not browser.api(BASE + "/UserItems/" + item + "/UserData").get("Played"):
+                assert time.time() < deadline, "not played"
+                time.sleep(POLL)
+
+            step("done")
+
+
+        main()
+      '';
+
+  secretValues = builtins.attrValues secrets;
+  checkSeconds = 900;
+in
+(pkgs.testers.runNixOSTest {
+  name = "crabby-streams-web";
+
+  nodes.machine = {
+    imports = [ module ];
+
+    virtualisation = {
+      memorySize = 4096;
+      cores = 4;
+    };
+
+    networking.hosts."127.0.0.1" = allHosts;
+
+    fonts.packages = [ pkgs.dejavu_fonts ];
+
+    systemd.tmpfiles.rules = [ "d ${secretDirectory} 0700 root root -" ] ++ secretRules;
+
+    systemd.services.mock = {
+      wantedBy = [ "multi-user.target" ];
+      before = [ "crabby-streams.service" ];
+      serviceConfig.ExecStart = "${mock} ${serverCertificate}/server.pem ${serverCertificate}/server.key ${package.settings.oidc.issuer} ${media}/movie.mkv ${cdnHost}";
+    };
+
+    services.crabby-streams = {
+      enable = true;
+      inherit package;
+      credentials = secretFiles;
+      fonts = [ pkgs.dejavu_fonts ];
+    };
+  };
+
+  testScript = ''
+    machine.wait_for_unit("mock.service")
+    machine.wait_for_unit("crabby-streams.service")
+    machine.wait_for_open_port(8096)
+
+    import datetime
+
+    status, _ = machine.execute(
+        "timeout --kill-after=10 ${toString checkSeconds} ${webCheck} ${pkgs.chromium}/bin/chromium ${pkgs.chromedriver}/bin/chromedriver ${serverCertificate}/server.spki 2>&1"
+        + " | tee /tmp/web-check.log | systemd-cat -t web-check; exit ''${PIPESTATUS[0]}",
+        timeout=datetime.timedelta(seconds=${toString (checkSeconds + 60)}),
+    )
+    if status != 0:
+        print(machine.succeed("cat /tmp/web-check.log"))
+        print(machine.succeed("journalctl -u crabby-streams --no-pager | tail -n 80"))
+    assert status == 0, "the Jellyfin Web checks failed"
+
+    audit = [
+        line for line in machine.succeed("journalctl -u mock --no-pager -o cat").splitlines()
+        if line.startswith("mock: ")
+    ]
+    hosts = {line.split()[1] for line in audit}
+    for expected in ["host=idm.example.org", "host=api.themoviedb.org", "host=api.torbox.app",
+                     "host=torrentio.strem.fun", "host=${cdnHost}"]:
+        assert expected in hosts, (expected, hosts)
+    for line in audit:
+        assert "jellyfin=no" in line, line
+        if "path=/ui/oauth2 " not in line:
+            assert "HeadlessChrome" not in line, line
+        if "public=yes" in line:
+            assert "auth=no" in line, line
+
+    journal = machine.succeed("journalctl -b --no-pager")
+    for secret in ${builtins.toJSON secretValues}:
+        assert secret not in journal, "the journal has a secret"
+  '';
+}).overrideTestDerivation
+  (previous: {
+    nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
+  })

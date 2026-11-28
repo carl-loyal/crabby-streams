@@ -227,6 +227,26 @@ let
     };
   };
 
+  webTest = import ./vm-web.nix {
+    inherit
+      pkgs
+      jobserver
+      testAuthority
+      module
+      ;
+    hosts = serviceHosts;
+    package = packageWithSettings {
+      tls.extra-roots = [ "${testAuthority}/authority.pem" ];
+      media.encoder = "software";
+    };
+    secrets = {
+      torbox-api-key = "web-test-torbox-key-3e1c";
+      tmdb-read-token = "web-test-tmdb-token-77d0";
+      oidc-client-secret = "web-test-oidc-secret-a9f2";
+      storage-key = "web-test-storage-key-5b6e-0123456789abcdef";
+    };
+  };
+
   refusedSettings = name: settings: refusedSettingsWith name settings "invalid build setting";
 
   refusedSettingsWith =
@@ -301,6 +321,8 @@ in
     inherit package;
 
     vm = vmTest;
+
+    web = webTest;
 
     module = import ./module-checks.nix {
       inherit
