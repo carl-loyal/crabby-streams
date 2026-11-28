@@ -63,18 +63,19 @@ const NAMES: [(&str, SegmentType); 29] = [
 const SEPARATORS: [char; 6] = ['-', ':', '|', '(', '[', '/'];
 const BRACKETS: [(char, char); 2] = [('[', ']'), ('(', ')')];
 const RECAP_PREFIX: &str = "previously on ";
-const SCENE_WORDS: [&str; 9] = [
+const SCENE_WORDS: [&str; 7] = [
     "scene",
     "post",
     "mid",
     "stinger",
     "bonus",
-    "teaser",
     "epilogue",
     "postscript",
-    "extra",
 ];
-const AFTER_CREDITS: &str = "after credits";
+const TEASER: &str = "teaser";
+const AFTER: &str = "after";
+const CREDITS: &str = "credits";
+const ARTICLE: &str = "the";
 const OPUS_PREFIX: &str = "op.";
 const MAX_NUMBER_DIGITS: usize = 2;
 const COMBINING_MARKS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{36f}';
@@ -142,9 +143,19 @@ fn kind(title: &str) -> Option<SegmentType> {
         return None;
     }
     let kind = named(&words(head))?;
-    let scene =
-        rest.split(' ').any(|word| SCENE_WORDS.contains(&word)) || rest.contains(AFTER_CREDITS);
-    (kind != SegmentType::Outro || !scene).then_some(kind)
+    let rest: Vec<&str> = rest.split(' ').collect();
+    let teaser = kind != SegmentType::Preview && rest.contains(&TEASER);
+    (!teaser && !scene(&rest)).then_some(kind)
+}
+
+fn scene(words: &[&str]) -> bool {
+    let after_credits = words.iter().enumerate().any(|(at, word)| {
+        let next = &words[at + 1..];
+        *word == AFTER
+            && (next.first() == Some(&CREDITS)
+                || (next.first() == Some(&ARTICLE) && next.get(1) == Some(&CREDITS)))
+    });
+    after_credits || words.iter().any(|word| SCENE_WORDS.contains(word))
 }
 
 fn share(part: Duration, whole: Duration, percent: u128) -> bool {
@@ -270,6 +281,16 @@ mod tests {
         assert_eq!(kind("Opening - After Dark"), Some(SegmentType::Intro));
         assert_eq!(kind("OP - Extra Long Version"), Some(SegmentType::Intro));
         assert_eq!(kind("[ED] After the Rain"), Some(SegmentType::Outro));
+        assert_eq!(kind("End Credits - After the Credits"), None);
+        assert_eq!(kind("Credits (After the credits)"), None);
+        assert_eq!(kind("Opening - Scene 1"), None);
+        assert_eq!(kind("Intro - Bonus Scene"), None);
+        assert_eq!(kind("Preview - Post-Credits Scene"), None);
+        assert_eq!(kind("ED - Extra Long Version"), Some(SegmentType::Outro));
+        assert_eq!(
+            kind("Credits - Thereafter Credits"),
+            Some(SegmentType::Outro)
+        );
         assert_eq!(kind("Op. 1"), None);
         assert_eq!(kind("Ending 1999"), None);
         assert_eq!(kind("Ending 2"), Some(SegmentType::Outro));
