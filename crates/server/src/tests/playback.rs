@@ -125,6 +125,8 @@ pub struct Clips {
     busy: AtomicBool,
     expiring: AtomicBool,
     expired: AtomicBool,
+    probe_expiring: AtomicBool,
+    vanishing: AtomicBool,
     slow: AtomicBool,
     kept: Arc<Mutex<Vec<String>>>,
     forgotten: Mutex<Vec<String>>,
@@ -192,7 +194,10 @@ impl Releases for Clips {
 
     async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Opening<Clip>, Refusal> {
         self.opens.fetch_add(1, Ordering::SeqCst);
-        if found.title == BROKEN {
+        let gone = found.title == EXPIRING
+            && self.vanishing.load(Ordering::SeqCst)
+            && self.expired.load(Ordering::SeqCst);
+        if found.title == BROKEN || gone {
             return Err(Refusal {
                 reason: "a dead link".to_owned(),
                 dead: true,
@@ -203,7 +208,11 @@ impl Releases for Clips {
         } else if found.title == BUSY {
             0
         } else if found.title == EXPIRING && !self.expired.swap(true, Ordering::SeqCst) {
-            CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
+            if self.probe_expiring.load(Ordering::SeqCst) {
+                0
+            } else {
+                CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
+            }
         } else {
             CLIP.len()
         };
@@ -1679,4 +1688,42 @@ async fn an_own_session_with_an_expired_link_gets_the_same_file_again() {
         .expect("the whole clip");
     assert_eq!(body.len(), CLIP.len());
     assert_eq!(releases.opens.load(Ordering::SeqCst), opens + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_expires_before_the_probe_is_renewed_once() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.expiring.store(true, Ordering::SeqCst);
+    releases.probe_expiring.store(true, Ordering::SeqCst);
+    let (_, source) = client
+        .session(ItemKey::Movie(ARRIVAL), &direct_profile())
+        .await;
+    assert_eq!(source["Name"], json!(EXPIRING));
+    assert_eq!(releases.forgotten(), vec![EXPIRING.to_owned()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_session_with_an_expired_link_gets_no_other_file() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.expiring.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(EXPIRING));
+    let item = id(movie);
+    let path = format!(
+        "/Videos/{item}/stream.mkv?Static=true&MediaSourceId={item}&PlaySessionId={session}"
+    );
+    let response = client.fetch("GET", &path, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .is_err()
+    );
+    assert!(eventually(|| releases.forgotten() == vec![EXPIRING.to_owned()]).await);
+    releases.vanishing.store(true, Ordering::SeqCst);
+    let again = client.fetch("GET", &path, None).await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
 }
