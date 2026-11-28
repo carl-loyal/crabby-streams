@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::app::{App, Backend, Viewer};
 use crate::items::{self, TICKS_PER_SECOND};
-use crate::play::{Opened, Session};
+use crate::play::{Opened, Request as Remembered};
 use crate::web;
 
 const MAX_BODY: usize = 256 * 1024;
@@ -163,6 +163,7 @@ fn display_title(stream: &StreamInfo) -> String {
 struct Links<'a> {
     item: &'a str,
     token: &'a str,
+    device: &'a str,
 }
 
 fn stream_dto(
@@ -217,9 +218,10 @@ fn stream_dto(
                 dto["DeliveryMethod"] = json!(method.name());
                 if *method == DeliveryMethod::External {
                     dto["DeliveryUrl"] = json!(format!(
-                        "/Videos/{item}/{item}/Subtitles/{index}/0/Stream.{format}?api_key={token}",
+                        "/Videos/{item}/{item}/Subtitles/{index}/0/Stream.{format}?DeviceId={device}&api_key={token}",
                         item = links.item,
                         index = stream.index,
+                        device = encoded(links.device),
                         token = encoded(links.token),
                     ));
                     dto["IsExternalUrl"] = json!(false);
@@ -353,6 +355,7 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
     let links = Links {
         item: answer.item,
         token: answer.token,
+        device: answer.device,
     };
     let streams: Vec<Value> = info
         .streams
@@ -456,13 +459,8 @@ pub async fn playback_info<B: Backend>(
         }
     };
     let now = web::now();
-    let title = match key {
-        ItemKey::Episode { show, .. } => ItemKey::Show(show),
-        _ => key,
-    };
-    match app.meta.summary(title, viewer.language, now).await {
-        Ok(summary) if !summary.anime || viewer.anime => {}
-        _ => return StatusCode::NOT_FOUND.into_response(),
+    if !crate::stream::visible(&app, &viewer, key, now).await {
+        return StatusCode::NOT_FOUND.into_response();
     }
     let query = web::query(&uri);
     let asked = asked(&body, &query);
@@ -526,18 +524,16 @@ pub async fn playback_info<B: Backend>(
         session: &session,
     });
     let (audio, subtitle, max_bitrate) = (request.audio, request.subtitle, request.max_bitrate);
-    app.play.remember(
-        session.clone(),
-        Session {
-            user: viewer.user.id,
-            opened,
-            decision,
-            profile: asked.profile,
-            audio,
-            subtitle,
-            max_bitrate,
-        },
-    );
+    app.play.remember(Remembered {
+        id: session.clone(),
+        user: viewer.user.id,
+        opened,
+        decision,
+        profile: asked.profile,
+        audio,
+        subtitle,
+        max_bitrate,
+    });
     Json(json!({
         "MediaSources": [source],
         "PlaySessionId": session,

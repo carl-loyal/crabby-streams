@@ -1,14 +1,23 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use crabby_config::Language;
 use crabby_config::media;
-use crabby_media::{Decision, DeviceProfile, MediaInfo};
+use crabby_media::{
+    Burn, Decision, Demuxer, DeviceProfile, MediaInfo, Output, Plan, Script, VideoPlan, boundaries,
+    copy_boundaries,
+};
 use crabby_meta::{Details, ItemKey, Meta, SeasonSummary, Source};
 use crabby_parse::Date;
-use crabby_pipeline::{Cdn, Flights, Nntp, Reader, Sink, Spans, Stop, Timeline, Upstream};
+use crabby_pipeline::{
+    Cdn, Flights, Lookup, Nntp, Reader, Sink, Spans, Stop, Timeline, Transcode, Transcoders,
+    Upstream,
+};
 use crabby_sources::{Found, Http, Query, Resolved, Resolver, Taste, Title, Wanted};
 use crabby_store::UserId;
 use crabby_usenet::Connect;
@@ -24,6 +33,11 @@ const SEARCH_LANGUAGE: Language = Language::En;
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 const OPEN_LIFETIME_SECONDS: i64 = 30 * 60;
 const SPECIALS_SEASON: u16 = 0;
+const MAX_SCRIPTS: usize = 8;
+const SCRIPT_LIMIT: Duration = Duration::from_secs(300);
+const ATTACHMENT_LIMIT: Duration = Duration::from_secs(20);
+const MAX_RESTARTS: usize = 2;
+const FONT_DIRECTORY_PREFIX: &str = "crabby-fonts-";
 
 pub trait Releases: Send + Sync + 'static {
     type Media: Upstream;
@@ -131,9 +145,26 @@ pub struct Opened<M> {
     pub original_language: Option<String>,
     pub anime: bool,
     pub opened_at: i64,
+    scripts: Flights<usize, Arc<Script>, String>,
 }
 
-pub struct Session<M> {
+pub struct Play<M> {
+    pub user: UserId,
+    pub opened: Arc<Opened<M>>,
+    pub decision: Decision,
+    pub profile: DeviceProfile,
+    pub audio: Option<usize>,
+    pub subtitle: Option<usize>,
+    pub max_bitrate: Option<u64>,
+    pub starts: Vec<Duration>,
+    stop: Arc<Stop>,
+    transcode: tokio::sync::Mutex<Option<Transcode>>,
+    init: Arc<OnceLock<Bytes>>,
+    fonts: PathBuf,
+}
+
+pub struct Request<M> {
+    pub id: String,
     pub user: UserId,
     pub opened: Arc<Opened<M>>,
     pub decision: Decision,
@@ -143,9 +174,119 @@ pub struct Session<M> {
     pub max_bitrate: Option<u64>,
 }
 
+impl<M> Drop for Play<M> {
+    fn drop(&mut self) {
+        self.stop.stop();
+        let _ = std::fs::remove_dir_all(&self.fonts);
+    }
+}
+
+pub fn segment_starts<M>(opened: &Opened<M>, output: Option<&Output>) -> Vec<Duration> {
+    let (Some(output), Some(duration)) = (output, opened.info.duration) else {
+        return Vec::new();
+    };
+    let length = Duration::from_secs(u64::from(output.segment_seconds));
+    match output.video {
+        VideoPlan::Copy => copy_boundaries(duration, length, &opened.keyframes)
+            .unwrap_or_else(|| boundaries(duration, length)),
+        VideoPlan::Encode(_) => boundaries(duration, length),
+    }
+}
+
+struct Halt(Arc<Stop>);
+
+impl Drop for Halt {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+async fn blocking<M, T, F>(opened: Arc<Opened<M>>, limit: Duration, work: F) -> Result<T, String>
+where
+    M: Upstream,
+    T: Send + 'static,
+    F: FnOnce(&mut Demuxer, &AtomicBool) -> Result<T, String> + Send + 'static,
+{
+    let stop = Stop::new();
+    let _halt = Halt(Arc::clone(&stop));
+    let runtime = Handle::current();
+    let task = tokio::task::spawn_blocking(move || {
+        let flag = stop.flag();
+        let reader = Reader::new(
+            Arc::clone(&opened.upstream),
+            Arc::clone(&opened.spans),
+            stop,
+            runtime,
+        );
+        let mut demuxer =
+            crabby_media::open(reader, Arc::clone(&flag)).map_err(|error| error.to_string())?;
+        work(&mut demuxer, &flag)
+    });
+    match tokio::time::timeout(limit, task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("the media work stopped".to_owned()),
+        Err(_) => Err("the media work took too long".to_owned()),
+    }
+}
+
+struct Work<M> {
+    opened: Arc<Opened<M>>,
+    output: Output,
+    starts: Vec<Duration>,
+    burn: Option<usize>,
+    fonts: PathBuf,
+    init: Arc<OnceLock<Bytes>>,
+    runtime: Handle,
+}
+
+impl<M: Upstream> Work<M> {
+    fn start(
+        self,
+        first: usize,
+        stop: Arc<Stop>,
+    ) -> Result<crabby_media::Session, crabby_pipeline::Error> {
+        let flag = stop.flag();
+        let reader = Reader::new(
+            Arc::clone(&self.opened.upstream),
+            Arc::clone(&self.opened.spans),
+            stop,
+            self.runtime,
+        );
+        let demuxer = crabby_media::open(reader, Arc::clone(&flag))?;
+        let burn = match self.burn {
+            Some(stream) => {
+                std::fs::create_dir_all(&self.fonts)
+                    .map_err(|error| crabby_pipeline::Error::Media(error.to_string()))?;
+                crabby_media::write_fonts(&demuxer, &self.opened.info, &self.fonts)?;
+                Some(Burn {
+                    stream,
+                    directory: self.fonts,
+                })
+            }
+            None => None,
+        };
+        let session = crabby_media::Session::start(
+            demuxer,
+            &self.opened.info,
+            Plan {
+                output: &self.output,
+                starts: &self.starts,
+                first,
+                encoder: media::ENCODER,
+                burn,
+                cancel: flag,
+            },
+        )?;
+        if let Some(init) = session.init() {
+            let _ = self.init.set(init);
+        }
+        Ok(session)
+    }
+}
+
 #[derive(Default)]
 struct Sessions<M> {
-    entries: HashMap<String, Arc<Session<M>>>,
+    entries: HashMap<String, Arc<Play<M>>>,
     order: VecDeque<String>,
 }
 
@@ -155,6 +296,7 @@ pub struct Playback<R: Releases> {
     releases: Arc<R>,
     opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     sessions: Mutex<Sessions<R::Media>>,
+    transcoders: Transcoders,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -351,6 +493,7 @@ async fn open_release<R: Releases>(
                         .filter(|code| !code.is_empty()),
                     anime,
                     opened_at: now,
+                    scripts: Flights::new(MAX_SCRIPTS),
                 }));
             }
             Err(error) => {
@@ -371,6 +514,7 @@ impl<R: Releases> Playback<R> {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
             }),
+            transcoders: Transcoders::default(),
         }
     }
 
@@ -403,19 +547,165 @@ impl<R: Releases> Playback<R> {
             .unwrap_or_else(|| Err("the open stopped".to_owned()))
     }
 
-    pub fn remember(&self, id: String, session: Session<R::Media>) {
-        let mut sessions = lock(&self.sessions);
-        while sessions.entries.len() >= MAX_SESSIONS {
-            let Some(oldest) = sessions.order.pop_front() else {
-                break;
-            };
-            sessions.entries.remove(&oldest);
-        }
-        sessions.order.push_back(id.clone());
-        sessions.entries.insert(id, Arc::new(session));
+    pub fn remember(&self, request: Request<R::Media>) {
+        let starts = segment_starts(&request.opened, request.decision.output.as_ref());
+        let play = Arc::new(Play {
+            user: request.user,
+            opened: request.opened,
+            decision: request.decision,
+            profile: request.profile,
+            audio: request.audio,
+            subtitle: request.subtitle,
+            max_bitrate: request.max_bitrate,
+            starts,
+            stop: Stop::new(),
+            transcode: tokio::sync::Mutex::new(None),
+            init: Arc::new(OnceLock::new()),
+            fonts: std::env::temp_dir().join(format!("{FONT_DIRECTORY_PREFIX}{}", request.id)),
+        });
+        let evicted = {
+            let mut sessions = lock(&self.sessions);
+            let mut evicted = Vec::new();
+            while sessions.entries.len() >= MAX_SESSIONS {
+                let Some(oldest) = sessions.order.pop_front() else {
+                    break;
+                };
+                evicted.extend(sessions.entries.remove(&oldest));
+            }
+            sessions.order.push_back(request.id.clone());
+            sessions.entries.insert(request.id, play);
+            evicted
+        };
+        drop(evicted);
     }
 
-    pub fn session(&self, id: &str) -> Option<Arc<Session<R::Media>>> {
+    pub fn session(&self, id: &str) -> Option<Arc<Play<R::Media>>> {
         lock(&self.sessions).entries.get(id).cloned()
+    }
+
+    fn work(&self, play: &Play<R::Media>, output: Output) -> Work<R::Media> {
+        let burn = play
+            .decision
+            .subtitle
+            .as_ref()
+            .filter(|subtitle| subtitle.method == crabby_media::DeliveryMethod::Encode)
+            .map(|subtitle| subtitle.index);
+        Work {
+            opened: Arc::clone(&play.opened),
+            output,
+            starts: play.starts.clone(),
+            burn,
+            fonts: play.fonts.clone(),
+            init: Arc::clone(&play.init),
+            runtime: Handle::current(),
+        }
+    }
+
+    async fn reach(
+        &self,
+        play: &Play<R::Media>,
+        current: &mut Option<Transcode>,
+        index: usize,
+    ) -> Result<Option<Bytes>, String> {
+        let Some(output) = play.decision.output.clone() else {
+            return Ok(None);
+        };
+        if index >= play.starts.len() {
+            return Ok(None);
+        }
+        for _ in 0..MAX_RESTARTS {
+            let transcode = match current {
+                Some(transcode) => transcode,
+                None => {
+                    let work = self.work(play, output.clone());
+                    let started = self
+                        .transcoders
+                        .start(
+                            move |stop| work.start(index, stop),
+                            index,
+                            Arc::clone(&play.stop),
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    current.insert(started)
+                }
+            };
+            match transcode.segment(index).await {
+                Ok(Lookup::Ready(segment)) => return Ok(Some(segment.data)),
+                Ok(Lookup::End) => return Ok(None),
+                Ok(Lookup::Restart | Lookup::Skipped) => *current = None,
+                Err(error) => {
+                    *current = None;
+                    return Err(error.to_string());
+                }
+            }
+        }
+        Err("the transcode did not reach the segment".to_owned())
+    }
+
+    pub async fn segment(
+        &self,
+        play: &Play<R::Media>,
+        index: usize,
+    ) -> Result<Option<Bytes>, String> {
+        let mut current = play.transcode.lock().await;
+        self.reach(play, &mut current, index).await
+    }
+
+    pub async fn init(&self, play: &Play<R::Media>) -> Result<Option<Bytes>, String> {
+        if let Some(init) = play.init.get() {
+            return Ok(Some(init.clone()));
+        }
+        let mut current = play.transcode.lock().await;
+        let next = current.as_ref().map_or(0, Transcode::next_index);
+        self.reach(play, &mut current, next).await?;
+        Ok(play.init.get().cloned())
+    }
+
+    pub async fn script(
+        &self,
+        opened: &Arc<Opened<R::Media>>,
+        index: usize,
+    ) -> Result<Arc<Script>, String> {
+        if let Some(mut flight) = opened.scripts.get(&index)
+            && let Some(Ok(script)) = flight.wait().await
+        {
+            return Ok(script);
+        }
+        let shared = Arc::clone(opened);
+        let mut flight = opened.scripts.start(index, async move {
+            blocking(shared, SCRIPT_LIMIT, move |demuxer, cancel| {
+                crabby_media::read_text(demuxer, index, cancel)
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            })
+            .await
+        });
+        flight
+            .wait()
+            .await
+            .unwrap_or_else(|| Err("the subtitle read stopped".to_owned()))
+    }
+
+    pub async fn image_subtitle(
+        &self,
+        opened: &Arc<Opened<R::Media>>,
+        index: usize,
+    ) -> Result<Bytes, String> {
+        blocking(Arc::clone(opened), SCRIPT_LIMIT, move |demuxer, cancel| {
+            crabby_media::extract_sup(demuxer, index, cancel).map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn attachment(
+        &self,
+        opened: &Arc<Opened<R::Media>>,
+        index: usize,
+    ) -> Result<Option<Bytes>, String> {
+        blocking(Arc::clone(opened), ATTACHMENT_LIMIT, move |demuxer, _| {
+            Ok(demuxer.attachment(index).map(Bytes::from))
+        })
+        .await
     }
 }

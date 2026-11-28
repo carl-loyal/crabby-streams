@@ -2,19 +2,32 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::body::{Body, Bytes};
-use axum::http::StatusCode;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
 use crabby_meta::ItemKey;
 use crabby_pipeline::{Sink, Upstream};
 use crabby_sources::{Found, Identity, InfoHash, Query, Taste, Title, Wanted};
 use serde_json::{Value, json};
 
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE};
-use super::{Harness, body_json, signed, web_header};
+use super::{Harness, body_json, signed, text, web_header};
 use crate::items::{TICKS_PER_SECOND, id};
 use crate::play::Releases;
 
-const CLIP: &[u8] = include_bytes!("../../../pipeline/tests/data/clip.mkv");
-const CLIP_SECONDS: i64 = 30;
+const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
+const CLIP_SECONDS: i64 = 6;
+const CLIP_WIDTH: u32 = 64;
+const CLIP_SEGMENTS: usize = 6;
+const SUBTITLE_INDEX: usize = 2;
+const ATTACHMENT_INDEX: usize = 3;
+const ATTACHMENT_TEXT: &str = "synthetic attachment\n";
+const TRANSPORT_SYNC: u8 = 0x47;
+const FILE_TYPE_BOX: &[u8] = b"ftyp";
+const BOX_TYPE: std::ops::Range<usize> = 4..8;
+const RANGE_END: usize = 99;
+const RANGE_START: usize = 10;
+const SUFFIX_LENGTH: usize = 100;
+const BODY_LIMIT: usize = 1 << 20;
 const CHUNK_BYTES: usize = 1024;
 const BROKEN: &str = "Broken.Release.2016.1080p.WEB-DL-GRP";
 const WORKING: &str = "Working.Release.2016.1080p.WEB-DL-GRP";
@@ -133,6 +146,56 @@ impl Client {
         };
         (status, value)
     }
+
+    async fn fetch(&self, method: &str, path: &str, range: Option<&str>) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, &self.header);
+        if let Some(range) = range {
+            request = request.header(header::RANGE, range);
+        }
+        self.harness
+            .send(request.body(Body::empty()).expect("a request"))
+            .await
+    }
+
+    async fn session(&self, key: ItemKey, profile: &Value) -> (String, Value) {
+        let (status, value) = self.info(key, profile).await;
+        assert_eq!(status, StatusCode::OK);
+        let session = value["PlaySessionId"]
+            .as_str()
+            .expect("a session")
+            .to_owned();
+        (session, value["MediaSources"][0].clone())
+    }
+}
+
+async fn data(response: Response) -> Bytes {
+    axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .expect("a body")
+}
+
+fn header_text(response: &Response, name: header::HeaderName) -> &str {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+}
+
+fn segment_profile(container: &str) -> Value {
+    json!({
+        "DeviceProfile": {
+            "DirectPlayProfiles": [{"Container": "mp4", "Type": "Video", "VideoCodec": "hevc"}],
+            "TranscodingProfiles": [{
+                "Container": container, "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac",
+                "Protocol": "hls", "Context": "Streaming", "SegmentLength": 1
+            }],
+            "SubtitleProfiles": [{"Format": "vtt", "Method": "External"}],
+        }
+    })
 }
 
 fn direct_profile() -> Value {
@@ -176,15 +239,15 @@ async fn playback_info_probes_the_first_working_release_and_reuses_it() {
     assert_eq!(source["Name"], json!(WORKING));
     assert_eq!(source["SupportsDirectPlay"], json!(true));
     assert_eq!(source["SupportsDirectStream"], json!(true));
-    assert_eq!(
-        source["RunTimeTicks"],
-        json!(CLIP_SECONDS * TICKS_PER_SECOND)
+    let ticks = source["RunTimeTicks"].as_i64().expect("a runtime");
+    assert!(
+        (CLIP_SECONDS * TICKS_PER_SECOND..(CLIP_SECONDS + 1) * TICKS_PER_SECOND).contains(&ticks)
     );
     assert!(source.get("TranscodingUrl").is_none());
     let video = &source["MediaStreams"][0];
     assert_eq!(video["Type"], json!("Video"));
     assert_eq!(video["Codec"], json!("h264"));
-    assert_eq!(video["Width"], json!(32));
+    assert_eq!(video["Width"], json!(CLIP_WIDTH));
     assert_eq!(video["VideoRangeType"], json!("SDR"));
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(-1));
 
@@ -298,4 +361,291 @@ async fn playback_info_refuses_missing_hidden_and_unplayable_items() {
             .iter()
             .all(|(query, _)| query.title == EMPTY_MOVIE)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_play_serves_the_file_and_byte_ranges() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, _) = client.session(movie, &direct_profile()).await;
+    let item = id(movie);
+    let path = format!(
+        "/Videos/{item}/stream.mkv?Static=true&MediaSourceId={item}&PlaySessionId={session}"
+    );
+    let whole = client.fetch("GET", &path, None).await;
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert_eq!(header_text(&whole, header::ACCEPT_RANGES), "bytes");
+    assert_eq!(
+        header_text(&whole, header::CONTENT_TYPE),
+        "video/x-matroska"
+    );
+    assert_eq!(
+        header_text(&whole, header::CONTENT_LENGTH),
+        CLIP.len().to_string()
+    );
+    assert_eq!(data(whole).await, CLIP);
+
+    let part = client
+        .fetch(
+            "GET",
+            &path,
+            Some(&format!("bytes={RANGE_START}-{RANGE_END}")),
+        )
+        .await;
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        header_text(&part, header::CONTENT_RANGE),
+        format!("bytes {RANGE_START}-{RANGE_END}/{}", CLIP.len())
+    );
+    assert_eq!(data(part).await, &CLIP[RANGE_START..=RANGE_END]);
+
+    let suffix = client
+        .fetch("GET", &path, Some(&format!("bytes=-{SUFFIX_LENGTH}")))
+        .await;
+    assert_eq!(suffix.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(data(suffix).await, &CLIP[CLIP.len() - SUFFIX_LENGTH..]);
+
+    let reversed = client
+        .fetch(
+            "GET",
+            &path,
+            Some(&format!("bytes={RANGE_END}-{RANGE_START}")),
+        )
+        .await;
+    assert_eq!(reversed.status(), StatusCode::OK);
+
+    let beyond = client
+        .fetch("GET", &path, Some(&format!("bytes={}-", CLIP.len())))
+        .await;
+    assert_eq!(beyond.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        header_text(&beyond, header::CONTENT_RANGE),
+        format!("bytes */{}", CLIP.len())
+    );
+
+    let head = client.fetch("HEAD", &path, None).await;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(
+        header_text(&head, header::CONTENT_LENGTH),
+        CLIP.len().to_string()
+    );
+    assert!(data(head).await.is_empty());
+
+    let plain = client
+        .fetch("GET", &format!("/Videos/{item}/stream?static=true"), None)
+        .await;
+    assert_eq!(plain.status(), StatusCode::OK);
+    assert_eq!(data(plain).await, CLIP);
+
+    let keyed = client
+        .harness
+        .send(
+            Request::get(format!(
+                "/Videos/{item}/stream?DeviceId=web-1&api_key={}",
+                client.token
+            ))
+            .body(Body::empty())
+            .expect("a request"),
+        )
+        .await;
+    assert_eq!(keyed.status(), StatusCode::OK);
+    let other_device = client
+        .harness
+        .send(
+            Request::get(format!(
+                "/Videos/{item}/stream?DeviceId=web-2&api_key={}",
+                client.token
+            ))
+            .body(Body::empty())
+            .expect("a request"),
+        )
+        .await;
+    assert_eq!(other_device.status(), StatusCode::UNAUTHORIZED);
+    let anonymous = client
+        .harness
+        .send(
+            Request::get(format!("/Videos/{item}/stream"))
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let hidden = ItemKey::Episode {
+        show: ANIME_SHOW,
+        season: 1,
+        episode: 1,
+    };
+    let response = client
+        .fetch("GET", &format!("/Videos/{}/stream", id(hidden)), None)
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+fn lines(text: &str) -> Vec<&str> {
+    text.lines().filter(|line| !line.starts_with('#')).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hls_serves_playlists_and_transport_segments_and_restarts_on_a_seek() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &segment_profile("ts")).await;
+    let url = source["TranscodingUrl"]
+        .as_str()
+        .expect("a transcoding URL");
+    let master = client.fetch("GET", url, None).await;
+    assert_eq!(master.status(), StatusCode::OK);
+    assert_eq!(
+        header_text(&master, header::CONTENT_TYPE),
+        "application/vnd.apple.mpegurl"
+    );
+    let master = text(master).await;
+    assert!(master.contains("#EXT-X-STREAM-INF:BANDWIDTH="));
+    let main = lines(&master)[0].to_owned();
+    assert!(main.starts_with("main.m3u8?"));
+    assert!(main.contains(&format!("PlaySessionId={session}")));
+
+    let base = format!("/videos/{}/", id(movie));
+    let playlist = text(client.fetch("GET", &format!("{base}{main}"), None).await).await;
+    assert!(playlist.contains("#EXT-X-ENDLIST"));
+    let segments = lines(&playlist);
+    assert_eq!(segments.len(), CLIP_SEGMENTS);
+    assert!(segments[0].starts_with("hls1/main/0.ts?"));
+
+    for index in [0, 1, 4, 2] {
+        let response = client
+            .fetch("GET", &format!("{base}{}", segments[index]), None)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "segment {index}");
+        assert_eq!(header_text(&response, header::CONTENT_TYPE), "video/mp2t");
+        let body = data(response).await;
+        assert_eq!(body.first(), Some(&TRANSPORT_SYNC), "segment {index}");
+    }
+    let query = segments[0]
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or_default();
+    for missing in [
+        format!("{base}hls1/main/{CLIP_SEGMENTS}.ts?{query}"),
+        format!("{base}hls1/main/0.mp4?{query}"),
+        format!("{base}hls1/main/-1.mp4?{query}"),
+        format!("{base}hls1/main/0.ts?PlaySessionId=0123"),
+    ] {
+        let response = client.fetch("GET", &missing, None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hls_in_fmp4_serves_the_init_segment() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &segment_profile("mp4")).await;
+    assert_eq!(source["TranscodingContainer"], json!("mp4"));
+    let url = source["TranscodingUrl"]
+        .as_str()
+        .expect("a transcoding URL");
+    let query = url
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or_default();
+    let base = format!("/videos/{}/", id(movie));
+    let playlist = text(
+        client
+            .fetch("GET", &format!("{base}main.m3u8?{query}"), None)
+            .await,
+    )
+    .await;
+    assert!(playlist.contains(&format!("#EXT-X-MAP:URI=\"hls1/main/-1.mp4?{query}\"")));
+    let init = client
+        .fetch("GET", &format!("{base}hls1/main/-1.mp4?{query}"), None)
+        .await;
+    assert_eq!(init.status(), StatusCode::OK);
+    let init = data(init).await;
+    assert_eq!(&init[BOX_TYPE], FILE_TYPE_BOX);
+    let first = client
+        .fetch("GET", &format!("{base}hls1/main/0.mp4?{query}"), None)
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert!(!data(first).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subtitles_and_attachments_come_from_the_file() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    let subtitle = source["MediaStreams"]
+        .as_array()
+        .expect("streams")
+        .iter()
+        .find(|stream| stream["Index"] == json!(SUBTITLE_INDEX))
+        .expect("a subtitle stream")
+        .clone();
+    assert_eq!(subtitle["Type"], json!("Subtitle"));
+    assert_eq!(subtitle["DeliveryMethod"], json!("External"));
+    let url = subtitle["DeliveryUrl"].as_str().expect("a delivery URL");
+    assert!(url.ends_with(&format!("api_key={}", client.token)));
+    let vtt = client
+        .harness
+        .send(Request::get(url).body(Body::empty()).expect("a request"))
+        .await;
+    assert_eq!(vtt.status(), StatusCode::OK);
+    assert!(header_text(&vtt, header::CONTENT_TYPE).starts_with("text/vtt"));
+    let vtt = text(vtt).await;
+    assert!(vtt.starts_with("WEBVTT"));
+    assert!(vtt.contains("First line"));
+    assert!(vtt.contains("Second line"));
+
+    let srt = text(
+        client
+            .fetch(
+                "GET",
+                &format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.srt"),
+                None,
+            )
+            .await,
+    )
+    .await;
+    assert!(srt.contains("00:00:01,000 --> 00:00:02,500"));
+    let shifted = text(
+        client
+            .fetch(
+                "GET",
+                &format!(
+                    "/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/{}/Stream.srt",
+                    3 * TICKS_PER_SECOND
+                ),
+                None,
+            )
+            .await,
+    )
+    .await;
+    assert!(!shifted.contains("First line"));
+    assert!(shifted.contains("00:00:01,000 --> 00:00:02,000"));
+    for missing in [
+        format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.xyz"),
+        format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.sup"),
+        format!("/Videos/{item}/{item}/Subtitles/1/Stream.vtt"),
+        format!(
+            "/Videos/{item}/{}/Subtitles/{SUBTITLE_INDEX}/Stream.vtt",
+            id(ItemKey::Movie(BRAVE))
+        ),
+        format!("/Videos/{item}/{item}/Attachments/0"),
+    ] {
+        let response = client.fetch("GET", &missing, None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
+    }
+
+    let attachment = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Attachments/{ATTACHMENT_INDEX}"),
+            None,
+        )
+        .await;
+    assert_eq!(attachment.status(), StatusCode::OK);
+    assert_eq!(header_text(&attachment, header::CONTENT_TYPE), "text/plain");
+    assert_eq!(text(attachment).await, ATTACHMENT_TEXT);
 }

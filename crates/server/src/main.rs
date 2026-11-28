@@ -11,6 +11,7 @@ mod play;
 mod playback;
 mod routes;
 mod socket;
+mod stream;
 mod system;
 mod userdata;
 mod web;
@@ -157,6 +158,23 @@ fn router<B: Backend>(app: App<B>) -> Router {
         )
         .get("/Items/{s2}/PlaybackInfo", playback::playback_info::<B>)
         .post("/Items/{s2}/PlaybackInfo", playback::playback_info::<B>)
+        .get("/Videos/{s2}/stream", stream::direct::<B>)
+        .get("/Videos/{s2}/stream.{s3}", stream::direct::<B>)
+        .get("/Videos/{s2}/master.m3u8", stream::master::<B>)
+        .get("/Videos/{s2}/main.m3u8", stream::main_playlist::<B>)
+        .get("/Videos/{s2}/hls1/{s4}/{s5}", stream::segment::<B>)
+        .get(
+            "/Videos/{s2}/{s3}/Subtitles/{s5}/Stream.{s6}",
+            stream::subtitle::<B>,
+        )
+        .get(
+            "/Videos/{s2}/{s3}/Subtitles/{s5}/{s6}/Stream.{s7}",
+            stream::subtitle::<B>,
+        )
+        .get(
+            "/Videos/{s2}/{s3}/Attachments/{s5}",
+            stream::attachment::<B>,
+        )
         .get("/UserItems/Resume", browse::resume::<B>)
         .get("/Shows/NextUp", browse::next_up::<B>)
         .get("/Shows/{s2}/Seasons", browse::seasons::<B>)
