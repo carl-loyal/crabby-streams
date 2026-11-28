@@ -197,7 +197,7 @@ fn readable_title(summary: &mut Summary, english: &str, language: Language) {
         && !english.is_empty()
         && english != summary.title
     {
-        english.clone_into(&mut summary.title);
+        summary.set_title(english);
     }
 }
 
@@ -913,7 +913,7 @@ impl<S: Source> Meta<S> {
                         other.overview.clone_from(&summary.overview);
                     }
                     if other.title.is_empty() {
-                        other.title.clone_from(&summary.title);
+                        other.set_title(&summary.title);
                     }
                     readable_title(&mut other, &summary.title, *language);
                     Some((*language, other))

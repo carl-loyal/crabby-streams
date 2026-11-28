@@ -1435,3 +1435,15 @@ async fn later_episodes_of_a_show_whose_lookup_failed_send_no_more_lookups() {
     }
     assert_eq!(source.count("skipme shows"), 1);
 }
+
+#[test]
+fn a_rewritten_title_sorts_by_its_new_name() {
+    let mut original = item(1, "Zzz Original", "2001-01-01", &[16], 5.0);
+    original.original_language = "ja".into();
+    super::readable_title(&mut original, "Apple English", Language::De);
+    assert_eq!(original.title, "Apple English");
+    assert_eq!(original.sort_name, sort_name("Apple English"));
+    let mut empty = item(2, "", "2001-01-01", &[16], 5.0);
+    empty.set_title("Banana");
+    assert_eq!(empty.sort_name, sort_name("Banana"));
+}

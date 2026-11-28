@@ -26,6 +26,11 @@ pub struct Summary {
 }
 
 impl Summary {
+    pub fn set_title(&mut self, title: &str) {
+        title.clone_into(&mut self.title);
+        self.sort_name = crate::library::sort_name(title);
+    }
+
     pub fn kind(&self) -> Kind {
         self.key.kind().unwrap_or(Kind::Movie)
     }
