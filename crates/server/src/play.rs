@@ -490,7 +490,7 @@ fn alternatives<M>(
     known
 }
 
-fn same_file<M>(old: &Opened<M>, new: &Opened<M>) -> bool {
+pub fn same_file<M>(old: &Opened<M>, new: &Opened<M>) -> bool {
     old.release.identity == new.release.identity && old.info == new.info
 }
 
@@ -1056,6 +1056,7 @@ async fn open_release<R: Releases>(
     let mut skipped = Vec::new();
     let mut last = String::new();
     let mut attempts = 0;
+    let mut renewed = Vec::new();
     while attempts < MAX_ATTEMPTS {
         let Some(release) = ranked.pop_front() else {
             break;
@@ -1117,8 +1118,10 @@ async fn open_release<R: Releases>(
                 if let Some(hold) = failure.hold {
                     marks.mark(key, &release, &failure.reason, hold);
                 }
-                if failure.expired {
+                if failure.expired && !renewed.contains(&release.identity) {
                     releases.forget(&release, wanted);
+                    renewed.push(release.identity.clone());
+                    ranked.push_front(release);
                 }
                 last = failure.reason;
             }

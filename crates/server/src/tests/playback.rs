@@ -1650,3 +1650,33 @@ async fn a_failed_skipme_lookup_keeps_the_stored_segments() {
     assert_eq!(again["TotalRecordCount"], json!(1), "{again}");
     assert_eq!(client.harness.skipme_calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_session_with_an_expired_link_gets_the_same_file_again() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.expiring.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(EXPIRING));
+    let item = id(movie);
+    let path = format!(
+        "/Videos/{item}/stream.mkv?Static=true&MediaSourceId={item}&PlaySessionId={session}"
+    );
+    let opens = releases.opens.load(Ordering::SeqCst);
+    let response = client.fetch("GET", &path, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .is_err()
+    );
+    assert!(eventually(|| releases.forgotten() == vec![EXPIRING.to_owned()]).await);
+    let again = client.fetch("GET", &path, None).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(again.into_body(), BODY_LIMIT)
+        .await
+        .expect("the whole clip");
+    assert_eq!(body.len(), CLIP.len());
+    assert_eq!(releases.opens.load(Ordering::SeqCst), opens + 1);
+}
