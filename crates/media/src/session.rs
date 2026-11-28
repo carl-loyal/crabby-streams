@@ -35,7 +35,8 @@ const SOFTWARE_PIXELS: (&str, format::Pixel) = ("yuv420p", format::Pixel::YUV420
 const QSV_PIXELS: (&str, format::Pixel) = ("nv12", format::Pixel::NV12);
 const HEVC_TAG: [u8; 4] = *b"hvc1";
 const NO_TAG: [u8; 4] = [0; 4];
-const MP4_FLAGS: &str = "frag_custom+empty_moov+default_base_moof+skip_trailer";
+const MP4_FLAGS: &str = "frag_custom+empty_moov+default_base_moof+skip_trailer+frag_discont";
+const CUT_TOLERANCE_MICROS: i64 = 2_000;
 const H264_LEVEL_DIGITS: i32 = 10;
 
 #[derive(Clone, Default)]
@@ -157,6 +158,7 @@ pub struct Session {
     first: i64,
     lanes: Vec<Lane>,
     segments: Segments,
+    reorder: Option<i64>,
     init: Option<Bytes>,
     encoder: Option<&'static str>,
     finished: bool,
@@ -192,17 +194,49 @@ const fn audio_encoder(codec: AudioCodec) -> &'static str {
     }
 }
 
-const fn layout_name(channels: u16) -> &'static str {
+fn channel_layout(channels: u16) -> (&'static str, ChannelLayout) {
     match channels {
-        1 => "mono",
-        3 => "2.1",
-        4 => "quad",
-        5 => "5.0",
-        6 => "5.1",
-        7 => "6.1",
-        8 => "7.1",
-        _ => "stereo",
+        1 => ("mono", ChannelLayout::MONO),
+        3 => ("2.1", ChannelLayout::_2_1),
+        4 => ("quad", ChannelLayout::QUAD),
+        5 => ("5.0", ChannelLayout::_5POINT0),
+        6 => ("5.1", ChannelLayout::_5POINT1),
+        7 => ("6.1", ChannelLayout::_6POINT1),
+        8 => ("7.1", ChannelLayout::_7POINT1),
+        _ => ("stereo", ChannelLayout::STEREO),
     }
+}
+
+fn output_aspect(decoder: &decoder::Video, width: u32, height: u32) -> Rational {
+    let source = decoder.aspect_ratio();
+    let (numerator, denominator) = if source.numerator() > 0 && source.denominator() > 0 {
+        (source.numerator(), source.denominator())
+    } else {
+        (1, 1)
+    };
+    let scaled_numerator = i64::from(numerator) * i64::from(decoder.width()) * i64::from(height);
+    let scaled_denominator =
+        i64::from(denominator) * i64::from(decoder.height()) * i64::from(width);
+    if scaled_numerator <= 0 || scaled_denominator <= 0 {
+        return Rational(1, 1);
+    }
+    let divisor = greatest_common_divisor(scaled_numerator, scaled_denominator);
+    match (
+        i32::try_from(scaled_numerator / divisor),
+        i32::try_from(scaled_denominator / divisor),
+    ) {
+        (Ok(numerator), Ok(denominator)) => Rational(numerator, denominator),
+        _ => Rational(1, 1),
+    }
+}
+
+const fn greatest_common_divisor(mut left: i64, mut right: i64) -> i64 {
+    while right != 0 {
+        let rest = left % right;
+        left = right;
+        right = rest;
+    }
+    left
 }
 
 fn threaded() -> threading::Config {
@@ -354,6 +388,7 @@ fn open_video(
             .video()?;
         video.set_width(plan.width);
         video.set_height(plan.height);
+        video.set_aspect_ratio(output_aspect(&decoder, plan.width, plan.height));
         video.set_format(pixel_format);
         video.set_time_base(sink_base);
         let rate = stream.avg_frame_rate();
@@ -470,7 +505,7 @@ fn open_audio(
         .encoder()
         .audio()?;
     audio.set_rate(AUDIO_SAMPLE_RATE);
-    audio.set_channel_layout(ChannelLayout::default(i32::from(channels)));
+    audio.set_channel_layout(channel_layout(channels).1);
     audio.set_format(format);
     audio.set_bit_rate(usize::try_from(bit_rate).unwrap_or(usize::MAX));
     audio.set_time_base(Rational(1, AUDIO_SAMPLE_RATE));
@@ -499,7 +534,7 @@ fn open_audio(
     graph.output("in", 0)?.input("out", 0)?.parse(&format!(
         "aformat=sample_fmts={}:sample_rates={AUDIO_SAMPLE_RATE}:channel_layouts={}",
         format.name(),
-        layout_name(channels)
+        channel_layout(channels).0
     ))?;
     graph.validate()?;
     let frame_size = encoder.frame_size();
@@ -532,6 +567,17 @@ impl Session {
             cancel,
         } = plan;
         let starts: Vec<i64> = starts.iter().copied().map(micros).collect();
+        if output.video == VideoPlan::Copy {
+            let keyframes: Vec<i64> = demuxer.keyframes().into_iter().map(micros).collect();
+            let cut_at_keyframe = |start: &i64| {
+                keyframes
+                    .iter()
+                    .any(|frame| (frame - start).abs() <= CUT_TOLERANCE_MICROS)
+            };
+            if !starts.iter().skip(1).all(cut_at_keyframe) {
+                return Err(Error::Unsupported("a copy that is not cut at keyframes"));
+            }
+        }
         let first = first.min(starts.len().saturating_sub(1));
         let start = starts.get(first).copied().unwrap_or(0);
         let offset = ffi::start_time(demuxer.input()).unwrap_or(0);
@@ -551,10 +597,7 @@ impl Session {
             .iter()
             .find(|stream| {
                 matches!(stream.kind, Kind::Video(_))
-                    && !matches!(
-                        stream.codec.as_str(),
-                        "mjpeg" | "png" | "bmp" | "gif" | "webp"
-                    )
+                    && !crate::decide::IMAGE_CODECS.contains(&stream.codec.as_str())
             })
             .map(|stream| stream.index)
             .ok_or(Error::NoStreams)?;
@@ -596,6 +639,9 @@ impl Session {
         let video_base = video_stream.time_base();
         let (work, base) = match &output.video {
             VideoPlan::Copy => {
+                if output.segments == Segments::Fmp4 && ffi::extradata(&video_stream).is_empty() {
+                    return Err(Error::Unsupported("a copy to fMP4 without codec headers"));
+                }
                 let mut stream = muxer.add_stream(encoder::find(codec::Id::None))?;
                 stream.set_parameters(video_stream.parameters());
                 let index = stream.index();
@@ -617,7 +663,7 @@ impl Session {
                     global_header,
                     video_info.interlaced,
                     video_info.frame_rate,
-                    crabby_config::media::SEGMENT_SECONDS,
+                    output.segment_seconds,
                 )?;
                 used = Some(name);
                 work.forced = starts[first..].to_vec();
@@ -635,6 +681,10 @@ impl Session {
                 let base = work.encoder.time_base();
                 let mut stream = muxer.add_stream(encoder::find(codec::Id::None))?;
                 stream.set_parameters(&work.encoder);
+                let index = stream.index();
+                if output.segments == Segments::Fmp4 && plan.codec == VideoCodec::Hevc {
+                    ffi::set_codec_tag(&mut muxer, index, HEVC_TAG);
+                }
                 (Work::Video(Box::new(work)), base)
             }
         };
@@ -663,6 +713,10 @@ impl Session {
                 });
             let (work, base) = match plan {
                 AudioPlan::Copy => {
+                    if output.segments == Segments::Fmp4 && ffi::extradata(&audio_stream).is_empty()
+                    {
+                        return Err(Error::Unsupported("a copy to fMP4 without codec headers"));
+                    }
                     let mut stream = muxer.add_stream(encoder::find(codec::Id::None))?;
                     stream.set_parameters(audio_stream.parameters());
                     let index = stream.index();
@@ -704,6 +758,7 @@ impl Session {
         let mut options = Dictionary::new();
         if output.segments == Segments::Fmp4 {
             options.set("movflags", MP4_FLAGS);
+            options.set("avoid_negative_ts", "disabled");
         }
         muxer.write_header_with(options)?;
         for lane in &mut lanes {
@@ -734,6 +789,7 @@ impl Session {
             first: start,
             lanes,
             segments: output.segments,
+            reorder: (output.segments == Segments::Ts).then_some(0),
             init,
             encoder: used,
             finished: false,
@@ -904,7 +960,7 @@ impl Session {
                 && self
                     .starts
                     .get(self.current + 1)
-                    .is_some_and(|next| pts >= *next)
+                    .is_some_and(|next| pts + CUT_TOLERANCE_MICROS >= *next)
             {
                 ffi::flush(&mut self.muxer)?;
                 let data = self.sink.take();
@@ -912,10 +968,24 @@ impl Session {
                     index: self.current,
                     data,
                 });
-                self.current = self.starts.partition_point(|start| *start <= pts) - 1;
+                self.current = self
+                    .starts
+                    .partition_point(|start| *start <= pts + CUT_TOLERANCE_MICROS)
+                    - 1;
                 if self.segments == Segments::Ts {
                     ffi::resend_headers(&mut self.muxer);
                 }
+            }
+            if lane.video {
+                if self.reorder.is_none()
+                    && let (Some(pts), Some(dts)) = (packet.pts(), packet.dts())
+                {
+                    self.reorder = Some(lane.micros(pts).saturating_sub(lane.micros(dts)).max(0));
+                }
+            } else if let Some(reorder) = self.reorder.filter(|reorder| *reorder > 0) {
+                let delay = reorder.rescale(MICROSECONDS, lane.base);
+                packet.set_pts(packet.pts().map(|pts| pts.saturating_add(delay)));
+                packet.set_dts(packet.dts().map(|dts| dts.saturating_add(delay)));
             }
             packet.rescale_ts(lane.base, lane.output_base);
             packet.set_stream(lane.output);

@@ -179,15 +179,22 @@ pub fn extradata<'a>(stream: &'a Stream<'a>) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(parameters.extradata, size) }
 }
 
-pub fn keyframes(stream: &Stream) -> Vec<i64> {
+pub fn keyframes(stream: &Stream) -> (Vec<i64>, Option<i64>) {
     let pointer = unsafe { stream.as_ptr() }.cast_mut();
     let count = unsafe { sys::avformat_index_get_entries_count(pointer) };
-    (0..count)
-        .filter_map(|index| {
-            let entry = unsafe { sys::avformat_index_get_entry(pointer, index).as_ref() }?;
-            (entry.flags() & sys::AVINDEX_KEYFRAME != 0).then_some(entry.timestamp)
-        })
-        .collect()
+    let mut earliest = None;
+    let mut frames = Vec::new();
+    for index in 0..count {
+        let Some(entry) = (unsafe { sys::avformat_index_get_entry(pointer, index).as_ref() })
+        else {
+            continue;
+        };
+        earliest = Some(earliest.map_or(entry.timestamp, |seen: i64| seen.min(entry.timestamp)));
+        if entry.flags() & sys::AVINDEX_KEYFRAME != 0 {
+            frames.push(entry.timestamp);
+        }
+    }
+    (frames, earliest)
 }
 
 pub fn start_time(input: &Input) -> Option<i64> {

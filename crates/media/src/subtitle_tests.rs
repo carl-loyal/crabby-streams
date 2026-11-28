@@ -77,6 +77,29 @@ fn text_subtitles_convert_to_each_format() {
 }
 
 #[test]
+fn a_bad_subtitle_packet_is_skipped() {
+    let spec = Spec {
+        images: vec![ImageTrack {
+            codec: ffmpeg::codec::Id::SUBRIP,
+            extradata: Vec::new(),
+            packets: vec![
+                (0, 900, b"caf\xe9".to_vec()),
+                (1000, 1800, b"World".to_vec()),
+            ],
+        }],
+        ..Spec::h264()
+    };
+    let mut source = demuxer(build(&spec));
+    let script = read_text(&mut source, 2, &NO_STOP).expect("a script");
+    assert_eq!(script.cues.len(), 1);
+    assert!(
+        script.cues[0].event.ends_with(",World"),
+        "{:?}",
+        script.cues
+    );
+}
+
+#[test]
 fn ass_markup_becomes_plain_text() {
     let cue = |start: u64, event: &str| Cue {
         start: Duration::from_secs(start),
@@ -93,17 +116,26 @@ fn ass_markup_becomes_plain_text() {
             cue(1, "0,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}"),
             cue(2, "0,Default,,0,0,0,,{\\b1}open\\hbold"),
             cue(3, "0,Default,,0,0,0,,{\\i1}{\\i0}"),
+            cue(4, "0,Default,,0,0,0,,first\\N\\N second"),
+            cue(5, "0,Default,,0,0,0,,<3"),
+            cue(6, "0,Default,,0,0,0,,{\\i1}it{\\r}plain"),
         ],
     };
     assert_eq!(
         text(&render(&script, TextFormat::Vtt, Duration::ZERO)),
         "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<i>Hi</i> &amp; &lt;you&gt;\nnext\n\n\
-         00:00:02.000 --> 00:00:03.000\n<b>open bold</b>\n\n"
+         00:00:02.000 --> 00:00:03.000\n<b>open bold</b>\n\n\
+         00:00:04.000 --> 00:00:05.000\nfirst\nsecond\n\n\
+         00:00:05.000 --> 00:00:06.000\n&lt;3\n\n\
+         00:00:06.000 --> 00:00:07.000\n<i>it</i>plain\n\n"
     );
     assert_eq!(
         text(&render(&script, TextFormat::Srt, Duration::ZERO)),
         "1\n00:00:00,000 --> 00:00:01,000\n<i>Hi</i> & <you>\nnext\n\n\
-         2\n00:00:02,000 --> 00:00:03,000\n<b>open bold</b>\n\n"
+         2\n00:00:02,000 --> 00:00:03,000\n<b>open bold</b>\n\n\
+         3\n00:00:04,000 --> 00:00:05,000\nfirst\nsecond\n\n\
+         4\n00:00:05,000 --> 00:00:06,000\n<3\n\n\
+         5\n00:00:06,000 --> 00:00:07,000\n<i>it</i>plain\n\n"
     );
     let ass = render(&script, TextFormat::Ass, Duration::ZERO);
     assert!(text(&ass).starts_with("[Script Info]"));

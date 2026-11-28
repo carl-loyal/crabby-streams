@@ -58,6 +58,8 @@ pub struct VideoTrack {
     pub frames: i64,
     pub hdr: bool,
     pub dovi: Option<Dovi>,
+    pub aspect: (i32, i32),
+    pub b_frames: usize,
 }
 
 #[derive(Clone)]
@@ -110,6 +112,8 @@ impl Spec {
                 frames: 50,
                 hdr: false,
                 dovi: None,
+                aspect: (1, 1),
+                b_frames: 0,
             },
             audio: vec![AudioTrack {
                 language: "jpn",
@@ -132,6 +136,8 @@ impl Spec {
                 frames: 10,
                 hdr: true,
                 dovi,
+                aspect: (1, 1),
+                b_frames: 0,
             },
             audio: Vec::new(),
             ..Self::h264()
@@ -227,6 +233,8 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     context.set_time_base(video_base);
     context.set_frame_rate(Some(Rational(FRAME_RATE, 1)));
     context.set_gop(KEYFRAME_INTERVAL);
+    context.set_aspect_ratio(Rational(spec.video.aspect.0, spec.video.aspect.1));
+    context.set_max_b_frames(spec.video.b_frames);
     if spec.video.hdr {
         context.set_format(Pixel::YUV420P10LE);
         context.set_color_transfer_characteristic(color::TransferCharacteristic::SMPTE2084);

@@ -8,7 +8,7 @@ use crate::profile::{
     ProfileType, Property, Protocol, TranscodingProfile, listed,
 };
 
-const IMAGE_CODECS: [&str; 5] = ["mjpeg", "png", "bmp", "gif", "webp"];
+pub(crate) const IMAGE_CODECS: [&str; 5] = ["mjpeg", "png", "bmp", "gif", "webp"];
 const EFFICIENT_CODECS: [&str; 3] = ["hevc", "av1", "vp9"];
 const EFFICIENCY_NUMERATOR: u64 = 3;
 const EFFICIENCY_DENOMINATOR: u64 = 2;

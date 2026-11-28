@@ -144,7 +144,7 @@ impl ImageOverlay {
         let Some(pts) = packet.pts() else {
             return Ok(());
         };
-        if !ffi::decode_subtitle(&mut self.decoder, packet, &mut self.decoded)? {
+        if !ffi::decode_subtitle(&mut self.decoder, packet, &mut self.decoded).unwrap_or(false) {
             return Ok(());
         }
         let at = pts.rescale(self.base, MICROSECONDS) - self.offset;

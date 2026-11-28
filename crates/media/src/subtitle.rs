@@ -39,6 +39,7 @@ const PLAIN_EVENT_PREFIX: &str = "0,Default,,0,0,0,,";
 const VTT_HEADER: &str = "WEBVTT\n\n";
 const STYLE_TAGS: [char; 3] = ['i', 'b', 'u'];
 const DRAWING_TAG: char = 'p';
+const RESET_TAG: char = 'r';
 const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
 const FONT_MIME_WORDS: [&str; 3] = ["font", "truetype", "opentype"];
 const DEFAULT_FONT_EXTENSION: &str = "ttf";
@@ -120,7 +121,7 @@ impl TextReader {
         let Some(pts) = packet.pts() else {
             return Ok(());
         };
-        if !ffi::decode_subtitle(&mut self.decoder, packet, &mut self.decoded)? {
+        if !ffi::decode_subtitle(&mut self.decoder, packet, &mut self.decoded).unwrap_or(false) {
             return Ok(());
         }
         let at = pts.rescale(self.base, MICROSECONDS) - self.offset;
@@ -234,6 +235,15 @@ fn apply_tag(
     out: &mut String,
 ) {
     let digits = |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+    if tag.starts_with(RESET_TAG) {
+        for (slot, name) in STYLE_TAGS.iter().enumerate().rev() {
+            if styles[slot] {
+                styles[slot] = false;
+                let _ = write!(out, "</{name}>");
+            }
+        }
+        return;
+    }
     if let Some(level) = tag.strip_prefix(DRAWING_TAG)
         && digits(level)
     {
@@ -273,6 +283,7 @@ fn plain(event: &str, format: TextFormat) -> String {
     let mut out = String::with_capacity(text.len());
     let mut styles = [false; STYLE_TAGS.len()];
     let mut drawing = false;
+    let mut visible = false;
     let mut rest = text;
     while let Some(character) = rest.chars().next() {
         if character == '{'
@@ -293,6 +304,7 @@ fn plain(event: &str, format: TextFormat) -> String {
             if let Some(replacement) = replacement {
                 if !drawing {
                     out.push(replacement);
+                    visible |= !replacement.is_whitespace();
                 }
                 rest = &rest[2..];
                 continue;
@@ -300,6 +312,7 @@ fn plain(event: &str, format: TextFormat) -> String {
         }
         if !drawing {
             escape(character, format, &mut out);
+            visible |= !character.is_whitespace();
         }
         rest = &rest[character.len_utf8()..];
     }
@@ -308,16 +321,17 @@ fn plain(event: &str, format: TextFormat) -> String {
             let _ = write!(out, "</{name}>");
         }
     }
-    let trimmed = out.trim();
-    let only_tags = trimmed
-        .split(['<', '>'])
-        .enumerate()
-        .all(|(position, part)| position % 2 == 1 || part.trim().is_empty());
-    if only_tags {
-        String::new()
-    } else {
-        trimmed.to_owned()
+    if !visible {
+        return String::new();
     }
+    let mut lines = String::with_capacity(out.len());
+    for line in out.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if !lines.is_empty() {
+            lines.push('\n');
+        }
+        lines.push_str(line);
+    }
+    lines
 }
 
 fn ass_header(header: &str) -> String {

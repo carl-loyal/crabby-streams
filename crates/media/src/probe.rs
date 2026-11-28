@@ -23,6 +23,8 @@ const MICROSECONDS: Rational = Rational(1, 1_000_000);
 const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
 const DOVI_SDR_COMPATIBLE: u8 = 2;
 const DOVI_HDR10_COMPATIBLE: u8 = 1;
+const MAX_REORDER_MICROS: i64 = 1_000_000;
+const MATROSKA: &str = "matroska";
 const DOVI_HLG_COMPATIBLE: u8 = 4;
 const DOVI_PROFILE_WITH_ENHANCEMENT: u8 = 7;
 pub(crate) const TEXT_SUBTITLES: [&str; 8] = [
@@ -65,6 +67,11 @@ pub fn open<R: Read + Seek + Send + 'static>(
         })?;
     if input.nb_streams() == 0 {
         return Err(Error::NoStreams);
+    }
+    let mut input = input;
+    if input.format().name().contains(MATROSKA) {
+        let start = ffi::start_time(&input).unwrap_or(0);
+        let _ = input.seek(start, ..start);
     }
     Ok(Demuxer { input })
 }
@@ -151,11 +158,21 @@ impl Demuxer {
         };
         let base = stream.time_base();
         let offset = ffi::start_time(&self.input).unwrap_or(0);
-        let mut frames: Vec<Duration> = ffi::keyframes(&stream)
+        let (entries, earliest) = ffi::keyframes(&stream);
+        let presentation = stream.start_time();
+        let reorder = earliest
+            .filter(|_| presentation != ffmpeg::ffi::AV_NOPTS_VALUE)
+            .map(|earliest| presentation.saturating_sub(earliest))
+            .filter(|shift| *shift >= 0 && shift.rescale(base, MICROSECONDS) <= MAX_REORDER_MICROS)
+            .unwrap_or(0);
+        let mut frames: Vec<Duration> = entries
             .into_iter()
-            .filter_map(|timestamp| {
-                let micros = timestamp.rescale(base, MICROSECONDS) - offset;
-                u64::try_from(micros).ok().map(Duration::from_micros)
+            .map(|timestamp| {
+                let micros = timestamp
+                    .saturating_add(reorder)
+                    .rescale(base, MICROSECONDS)
+                    .saturating_sub(offset);
+                Duration::from_micros(u64::try_from(micros).unwrap_or(0))
             })
             .collect();
         frames.sort_unstable();

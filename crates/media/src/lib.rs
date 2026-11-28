@@ -27,7 +27,7 @@ pub use decide::{
     primary_audio,
 };
 pub use error::Error;
-pub use hls::{Variant, boundaries, master_playlist, media_playlist, variant};
+pub use hls::{Variant, boundaries, copy_boundaries, master_playlist, media_playlist, variant};
 pub use info::{
     Attachment, Audio, Chapter, Dovi, Kind, MediaInfo, Range, StreamInfo, Subtitle, Video,
 };

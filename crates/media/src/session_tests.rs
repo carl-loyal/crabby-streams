@@ -10,6 +10,7 @@ use crate::*;
 
 const SECOND: Duration = Duration::from_secs(1);
 const TRANSPORT_SYNC: u8 = 0x47;
+const SYNC_TOLERANCE: f64 = 0.03;
 
 fn demuxer(bytes: &[u8]) -> Demuxer {
     open(
@@ -78,7 +79,7 @@ fn a_remux_cuts_fmp4_segments_at_keyframes() {
     assert_eq!(decision.method, Method::DirectStream);
     let output = decision.output.expect("an output");
     let duration = info.duration.expect("a duration");
-    let starts = boundaries(duration, SECOND, Some(&keyframes));
+    let starts = copy_boundaries(duration, SECOND, &keyframes).expect("an index");
     assert_eq!(starts, vec![Duration::ZERO, SECOND]);
     let (init, segments) = run(&source, &output, &starts, 0);
     let init = init.expect("an init segment");
@@ -161,7 +162,7 @@ fn a_transcode_forces_keyframes_and_starts_at_a_later_segment() {
     };
     let source = build(&spec);
     let duration = demuxer(&source).info().duration.expect("a duration");
-    let starts = boundaries(duration, SECOND, None);
+    let starts = boundaries(duration, SECOND);
     assert_eq!(starts.len(), 3);
     let output = encode_plan(Segments::Fmp4, false, 320, 240);
     let (_, all) = run(&source, &output, &starts, 0);
@@ -210,13 +211,17 @@ fn a_stopped_session_reports_the_stop() {
 fn playlists_list_each_segment() {
     let duration = Duration::from_millis(14_500);
     let keyframes = [0, 4_000, 7_000, 9_000, 13_000].map(Duration::from_millis);
-    let starts = boundaries(duration, Duration::from_secs(6), Some(&keyframes));
+    let starts = copy_boundaries(duration, Duration::from_secs(6), &keyframes).expect("an index");
     assert_eq!(
         starts,
         [0, 7_000, 13_000].map(Duration::from_millis).to_vec()
     );
-    let even = boundaries(duration, Duration::from_secs(6), None);
+    let even = boundaries(duration, Duration::from_secs(6));
     assert_eq!(even, [0, 6_000].map(Duration::from_millis).to_vec());
+    assert_eq!(copy_boundaries(duration, Duration::from_secs(6), &[]), None);
+    let long = Duration::from_secs(600);
+    let sparse = [0, 1_000, 2_000].map(Duration::from_millis);
+    assert_eq!(copy_boundaries(long, Duration::from_secs(6), &sparse), None);
     let text = media_playlist(&starts, duration, Segments::Fmp4, "init.mp4", |index| {
         format!("{index}.mp4")
     });
@@ -266,4 +271,151 @@ fn sessions_move_to_a_worker_thread() {
     fn sendable<T: Send>() {}
     sendable::<Demuxer>();
     sendable::<Session>();
+}
+
+fn clip(frames: i64, format: &'static str) -> Spec {
+    Spec {
+        format,
+        video: crate::synthetic::VideoTrack {
+            width: 64,
+            height: 64,
+            frames,
+            ..Spec::h264().video
+        },
+        ..Spec::h264()
+    }
+}
+
+fn first_times(bytes: &[u8]) -> (f64, f64) {
+    let mut source = demuxer(bytes);
+    let input = source.input();
+    let bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
+    let mut first = [None, None];
+    for (stream, packet) in input.packets() {
+        let index = stream.index();
+        if index < 2 && first[index].is_none() {
+            let base = bases[index];
+            let pts = packet.pts().expect("a time") as f64;
+            first[index] = Some(pts * f64::from(base.numerator()) / f64::from(base.denominator()));
+        }
+        if first.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    (
+        first[0].expect("a video packet"),
+        first[1].expect("an audio packet"),
+    )
+}
+
+#[test]
+fn a_long_matroska_file_lists_all_its_keyframes() {
+    let source = build(&clip(500, "matroska"));
+    let probed = demuxer(&source);
+    let duration = probed.info().duration.expect("a duration");
+    let keyframes = probed.keyframes();
+    assert_eq!(keyframes.len(), 20, "{keyframes:?}");
+    let starts = copy_boundaries(duration, Duration::from_secs(6), &keyframes).expect("an index");
+    assert_eq!(starts, [0, 6, 12, 18].map(Duration::from_secs).to_vec());
+}
+
+#[test]
+fn a_copy_without_a_keyframe_index_is_refused() {
+    let source = build(&clip(100, "mpegts"));
+    let probed = demuxer(&source);
+    let info = probed.info();
+    let duration = info.duration.expect("a duration");
+    assert_eq!(copy_boundaries(duration, SECOND, &probed.keyframes()), None);
+    let starts = boundaries(duration, SECOND);
+    let output = Output {
+        video: VideoPlan::Copy,
+        audio: Some((1, AudioPlan::Copy)),
+        ..encode_plan(Segments::Ts, false, 64, 64)
+    };
+    let refused = Session::start(
+        probed,
+        &info,
+        Plan {
+            output: &output,
+            starts: &starts,
+            first: 0,
+            encoder: Encoder::Software,
+            burn: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    assert!(matches!(refused, Err(Error::Unsupported(_))));
+    let fmp4 = Output {
+        segments: Segments::Fmp4,
+        ..output
+    };
+    let source = demuxer(&build(&clip(100, "mpegts")));
+    let info = source.info();
+    let refused = Session::start(
+        source,
+        &info,
+        Plan {
+            output: &fmp4,
+            starts: &[Duration::ZERO],
+            first: 0,
+            encoder: Encoder::Software,
+            burn: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    assert!(matches!(refused, Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn fmp4_segments_keep_the_source_time_after_a_seek() {
+    let spec = Spec {
+        video: crate::synthetic::VideoTrack {
+            b_frames: 2,
+            ..clip(75, "matroska").video
+        },
+        ..clip(75, "matroska")
+    };
+    let source = build(&spec);
+    let duration = demuxer(&source).info().duration.expect("a duration");
+    let starts = boundaries(duration, SECOND);
+    let output = encode_plan(Segments::Fmp4, false, 64, 64);
+    let (init, all) = run(&source, &output, &starts, 0);
+    let (video, audio) = first_times(&joined(init, &all));
+    assert!((video - audio).abs() < SYNC_TOLERANCE, "{video} {audio}");
+    let (init, later) = run(&source, &output, &starts, 2);
+    let (later_video, later_audio) = first_times(&joined(init, &later));
+    assert!(
+        (later_video - video - 2.0).abs() < SYNC_TOLERANCE,
+        "{video} {later_video}"
+    );
+    assert!(
+        (later_video - later_audio).abs() < SYNC_TOLERANCE * 2.0,
+        "{later_video} {later_audio}"
+    );
+}
+
+#[test]
+fn hevc_fmp4_and_anamorphic_sources_keep_their_tags() {
+    let spec = Spec {
+        video: crate::synthetic::VideoTrack {
+            aspect: (4, 3),
+            ..clip(25, "matroska").video
+        },
+        ..clip(25, "matroska")
+    };
+    let source = build(&spec);
+    let anamorphic = |info: &MediaInfo| match &info.streams[0].kind {
+        Kind::Video(video) => (video.anamorphic, video.codec_tag.clone()),
+        _ => (None, None),
+    };
+    assert_eq!(anamorphic(&demuxer(&source).info()).0, Some(true));
+    let mut output = encode_plan(Segments::Fmp4, false, 64, 64);
+    if let VideoPlan::Encode(plan) = &mut output.video {
+        plan.codec = VideoCodec::Hevc;
+        plan.max_level = None;
+    }
+    let (init, segments) = run(&source, &output, &[Duration::ZERO], 0);
+    let encoded = demuxer(&joined(init, &segments)).info();
+    assert_eq!(kinds(&encoded), vec!["hevc", "aac"]);
+    assert_eq!(anamorphic(&encoded), (Some(true), Some("hvc1".to_owned())));
 }

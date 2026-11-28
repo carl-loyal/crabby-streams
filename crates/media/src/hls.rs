@@ -1,10 +1,12 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use crate::decide::{AudioCodec, AudioPlan, Output, Segments, VideoCodec, VideoPlan};
+use crate::decide::{AudioCodec, AudioPlan, IMAGE_CODECS, Output, Segments, VideoCodec, VideoPlan};
 use crate::info::{Kind, MediaInfo, Range, StreamInfo, Video};
 
 const MINIMUM_SEGMENT: Duration = Duration::from_secs(1);
+const MAX_INDEX_GAP: Duration = Duration::from_secs(60);
+const ESTIMATED_BITS_PER_PIXEL: u64 = 4;
 const FMP4_VERSION: u8 = 7;
 const TS_VERSION: u8 = 3;
 const H264_LEVEL_720: i32 = 31;
@@ -15,33 +17,38 @@ const HEVC_LEVEL_2160: i32 = 153;
 const HEIGHT_720: u32 = 720;
 const HEIGHT_1080: u32 = 1080;
 
-pub fn boundaries(
-    duration: Duration,
-    length: Duration,
-    keyframes: Option<&[Duration]>,
-) -> Vec<Duration> {
+pub fn boundaries(duration: Duration, length: Duration) -> Vec<Duration> {
     let length = length.max(MINIMUM_SEGMENT);
     let mut starts = vec![Duration::ZERO];
     let mut target = length;
-    match keyframes {
-        Some(frames) if !frames.is_empty() => {
-            for &frame in frames {
-                if frame >= target && frame < duration {
-                    starts.push(frame);
-                    while target <= frame {
-                        target += length;
-                    }
-                }
-            }
-        }
-        _ => {
-            while target + length / 2 < duration {
-                starts.push(target);
+    while target + length / 2 < duration {
+        starts.push(target);
+        target += length;
+    }
+    starts
+}
+
+pub fn copy_boundaries(
+    duration: Duration,
+    length: Duration,
+    keyframes: &[Duration],
+) -> Option<Vec<Duration>> {
+    let last = keyframes.last()?;
+    if duration.saturating_sub(*last) > MAX_INDEX_GAP.max(length * 2) {
+        return None;
+    }
+    let length = length.max(MINIMUM_SEGMENT);
+    let mut starts = vec![Duration::ZERO];
+    let mut target = length;
+    for &frame in keyframes {
+        if frame >= target && frame < duration {
+            starts.push(frame);
+            while target <= frame {
                 target += length;
             }
         }
     }
-    starts
+    Some(starts)
 }
 
 fn lengths(starts: &[Duration], duration: Duration) -> impl Iterator<Item = Duration> + '_ {
@@ -98,7 +105,7 @@ pub struct Variant {
 
 fn video_of(info: &MediaInfo) -> Option<(&StreamInfo, &Video)> {
     info.streams.iter().find_map(|stream| match &stream.kind {
-        Kind::Video(video) if stream.codec != "mjpeg" && stream.codec != "png" => {
+        Kind::Video(video) if !IMAGE_CODECS.contains(&stream.codec.as_str()) => {
             Some((stream, video))
         }
         _ => None,
@@ -222,7 +229,11 @@ pub fn variant(info: &MediaInfo, output: &Output) -> Option<Variant> {
     let (video_codec, video_rate, width, height, range) = match &output.video {
         VideoPlan::Copy => (
             copied_video(stream, video)?,
-            info.bit_rate.unwrap_or_default(),
+            info.bit_rate.unwrap_or_else(|| {
+                u64::from(video.width)
+                    .saturating_mul(u64::from(video.height))
+                    .saturating_mul(ESTIMATED_BITS_PER_PIXEL)
+            }),
             video.width,
             video.height,
             range_name(video.range),

@@ -53,7 +53,11 @@ let
         ln -s ${lib.getLib ffmpeg}/lib $out/lib
       '';
 
-  testFonts = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+  testFonts =
+    (pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }).overrideAttrs
+      (previous: {
+        nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ [ jobserver ];
+      });
 
   trashEnvironment = {
     CRABBY_TRASH_GUIDES = "${trash}/docs/json";
