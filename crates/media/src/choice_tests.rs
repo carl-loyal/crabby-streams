@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crabby_config::{AnimeAudio, Language};
+use crabby_config::{AnimeAudio, Encoder, Language};
 
 use crate::{
     Audio, AudioCodec, AudioPlan, ConditionType, DeliveryMethod, DeviceProfile, Kind, MediaInfo,
@@ -211,7 +211,11 @@ fn dolby_vision_without_a_fallback_is_tone_mapped() {
                 audio(1, "eac3", "eng", 6),
             ],
         );
-        let decision = decide(&info, &Request::new(&profile)).expect("playable");
+        let request = Request {
+            encoder: Encoder::Qsv,
+            ..Request::new(&profile)
+        };
+        let decision = decide(&info, &request).expect("playable");
         let output = decision.output.expect("an output");
         assert_eq!(output.audio, Some((1, AudioPlan::Copy)), "{range:?}");
         match output.video {
@@ -274,6 +278,7 @@ fn the_bitrate_limit_lowers_the_resolution() {
     let profile = browser();
     let request = Request {
         max_bitrate: Some(3_000_000),
+        encoder: Encoder::Qsv,
         ..Request::new(&profile)
     };
     let decision = decide(&info, &request).expect("playable");
@@ -495,4 +500,42 @@ fn other_titles_prefer_the_user_language_then_the_original() {
     assert_eq!((german.audio, german.subtitle), (Some(3), Some(5)));
     let english = default_tracks(&info, &preference(Language::En));
     assert_eq!((english.audio, english.subtitle), (Some(1), Some(6)));
+}
+
+#[test]
+fn software_encoding_prefers_h264_when_the_client_lists_it() {
+    let sources = [("h264", "High", 1080), ("hevc", "Main 10", 2160)];
+    for (codec, video_profile, height) in sources {
+        let info = media(
+            MKV,
+            8_000_000,
+            vec![
+                video(codec, video_profile, height, Range::Sdr),
+                audio(1, "aac", "eng", 2),
+            ],
+        );
+        for (listed, encoder, expected) in [
+            ("hevc,h264", Encoder::Software, VideoCodec::H264),
+            ("h264,hevc", Encoder::Software, VideoCodec::H264),
+            ("hevc", Encoder::Software, VideoCodec::Hevc),
+            ("hevc,h264", Encoder::Qsv, VideoCodec::Hevc),
+            ("h264,hevc", Encoder::Qsv, VideoCodec::H264),
+        ] {
+            let mut profile = browser();
+            for transcoding in &mut profile.transcoding_profiles {
+                transcoding.video_codec = listed.to_owned();
+            }
+            let request = Request {
+                max_bitrate: Some(3_000_000),
+                encoder,
+                ..Request::new(&profile)
+            };
+            let decision = decide(&info, &request).expect("playable");
+            assert_eq!(decision.method, Method::Transcode, "{codec} {listed}");
+            let VideoPlan::Encode(encode) = decision.output.expect("an output").video else {
+                panic!("the video must be encoded");
+            };
+            assert_eq!(encode.codec, expected, "{codec} {listed} {encoder:?}");
+        }
+    }
 }

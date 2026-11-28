@@ -40,7 +40,7 @@ pub use profile::{
     DeviceProfile, DirectPlayProfile, ProfileCondition, ProfileType, Property, Protocol,
     SubtitleProfile, TranscodingProfile,
 };
-pub use session::{Plan, Segment, Session};
+pub use session::{Plan, Segment, Session, usable_encoder};
 pub use subtitle::{
     Cue, Script, TextFormat, extract_sup, font_extension, read_text, render, write_fonts,
 };

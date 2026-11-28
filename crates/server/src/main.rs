@@ -30,7 +30,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
-use crabby_config::{anime, credentials, library, oidc, usenet};
+use crabby_config::{anime, credentials, library, media, oidc, usenet};
 use crabby_meta::{Live, Meta, Source};
 use crabby_sources::Resolver;
 use crabby_store::Store;
@@ -377,6 +377,11 @@ async fn cleanup_loop<H: crabby_sources::Http>(resolver: Arc<Resolver<H>>) {
 
 async fn serve() -> Result<(), Box<dyn Error>> {
     crabby_media::init()?;
+    if crabby_media::usable_encoder() != media::ENCODER {
+        eprintln!(
+            "{NAME}: the hardware encoder cannot be used, so transcodes use the software encoders"
+        );
+    }
     let credentials = credentials::load()?;
     let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
     crabby_egress::check_roots()?;

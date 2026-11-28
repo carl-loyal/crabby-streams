@@ -1,6 +1,6 @@
 use std::iter::once;
 
-use crabby_config::media;
+use crabby_config::{Encoder, media};
 
 use crate::info::{Audio, Kind, MediaInfo, Range, StreamInfo, Video};
 use crate::profile::{
@@ -303,6 +303,7 @@ pub struct Request<'a> {
     pub max_audio_channels: Option<u16>,
     pub burn_in: bool,
     pub allow: Allow,
+    pub encoder: Encoder,
 }
 
 impl<'a> Request<'a> {
@@ -315,6 +316,7 @@ impl<'a> Request<'a> {
             max_audio_channels: None,
             burn_in: false,
             allow: Allow::default(),
+            encoder: media::ENCODER,
         }
     }
 }
@@ -842,11 +844,20 @@ fn listed_items(list: &str) -> impl Iterator<Item = &str> {
         .filter(|item| !item.is_empty())
 }
 
-fn video_encoder(list: &str) -> Option<VideoCodec> {
-    listed_items(list).find_map(|item| match item.to_ascii_lowercase().as_str() {
-        "h264" | "avc" => Some(VideoCodec::H264),
-        "hevc" | "h265" => Some(VideoCodec::Hevc),
-        _ => None,
+fn video_encoder(list: &str, encoder: Encoder) -> Option<VideoCodec> {
+    let mut listed =
+        listed_items(list).filter_map(|item| match item.to_ascii_lowercase().as_str() {
+            "h264" | "avc" => Some(VideoCodec::H264),
+            "hevc" | "h265" => Some(VideoCodec::Hevc),
+            _ => None,
+        });
+    let first = listed.next()?;
+    let software_h264 = encoder == Encoder::Software
+        && (first == VideoCodec::H264 || listed.any(|codec| codec == VideoCodec::H264));
+    Some(if software_h264 {
+        VideoCodec::H264
+    } else {
+        first
     })
 }
 
@@ -1006,7 +1017,14 @@ pub fn decide(info: &MediaInfo, request: &Request) -> Result<Decision, Unplayabl
             Some((_, AudioPlan::Copy)) => source.audio.and_then(|(stream, _)| stream.bit_rate),
             None => None,
         };
-        let Some(encode) = video_plan(&source, profile, transcoding, limit, audio_bit_rate) else {
+        let Some(encode) = video_plan(
+            &source,
+            profile,
+            transcoding,
+            limit,
+            audio_bit_rate,
+            request.encoder,
+        ) else {
             add(&mut reasons, Reason::VideoCodecNotSupported);
             return Err(Unplayable { reasons });
         };
@@ -1159,8 +1177,9 @@ fn video_plan(
     transcoding: &TranscodingProfile,
     limit: Option<u64>,
     audio_bit_rate: Option<u64>,
+    encoder: Encoder,
 ) -> Option<VideoEncode> {
-    let codec = video_encoder(&transcoding.video_codec)?;
+    let codec = video_encoder(&transcoding.video_codec, encoder)?;
     let video = source.video;
     if video.width == 0 || video.height == 0 {
         return None;

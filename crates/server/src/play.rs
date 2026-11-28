@@ -746,7 +746,7 @@ impl<M: Upstream> Work<M> {
                 output: &self.output,
                 starts: &self.starts,
                 first,
-                encoder: media::ENCODER,
+                encoder: crabby_media::usable_encoder(),
                 burn,
                 cancel: flag,
             },
@@ -1411,6 +1411,7 @@ impl<R: Releases> Playback<R> {
             None => None,
         };
         let mut request = crabby_media::Request::new(&play.profile);
+        request.encoder = crabby_media::usable_encoder();
         request.audio = audio;
         request.subtitle = subtitle;
         request.max_bitrate = play.max_bitrate;

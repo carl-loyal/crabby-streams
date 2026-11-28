@@ -571,6 +571,7 @@ pub async fn playback_info<B: Backend>(
     request.max_audio_channels = asked.max_audio_channels;
     request.burn_in = asked.burn_in;
     request.allow = asked.allow;
+    request.encoder = crabby_media::usable_encoder();
     let decision = chosen(&opened.info, &request, asked.profiled).and_then(|decision| {
         if keyframes_fit(&opened, &decision) {
             return Ok(decision);

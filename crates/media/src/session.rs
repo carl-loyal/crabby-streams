@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use crabby_config::Encoder;
+use crabby_config::{Encoder, media};
 use ffmpeg::codec::threading;
 use ffmpeg::format::context::{Output as Muxer, StreamIo};
 use ffmpeg::util::color;
@@ -28,6 +28,10 @@ const MAX_QUEUED_PACKETS: usize = 1024;
 const MAX_HELD_PACKETS: usize = 4096;
 const SOFTWARE_PRESET: &str = "veryfast";
 const QSV_PRESET: &str = "veryfast";
+const PROBE_ENCODER: &str = "h264_qsv";
+const PROBE_WIDTH: u32 = 256;
+const PROBE_HEIGHT: u32 = 144;
+const PROBE_FRAME_RATE: i32 = 25;
 const BUFFER_SECONDS: usize = 2;
 const DEFAULT_FRAME_RATE: Rational = Rational(24, 1);
 const TONEMAP: &str = "tonemapx=tonemap=bt2390:desat=0:peak=100:t=bt709:m=bt709:p=bt709";
@@ -166,6 +170,38 @@ pub struct Session {
 
 fn micros(duration: Duration) -> i64 {
     i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
+}
+
+fn hardware_opens() -> bool {
+    if crate::init().is_err() {
+        return false;
+    }
+    let Some(codec) = encoder::find_by_name(PROBE_ENCODER) else {
+        return false;
+    };
+    let Ok(mut video) = codec::context::Context::new_with_codec(codec)
+        .encoder()
+        .video()
+    else {
+        return false;
+    };
+    if ffi::use_render_node(&mut video, crabby_config::RENDER_NODE).is_err() {
+        return false;
+    }
+    video.set_width(PROBE_WIDTH);
+    video.set_height(PROBE_HEIGHT);
+    video.set_format(QSV_PIXELS.1);
+    video.set_time_base(Rational(1, PROBE_FRAME_RATE));
+    video.set_frame_rate(Some(Rational(PROBE_FRAME_RATE, 1)));
+    video.open_as(codec).is_ok()
+}
+
+pub fn usable_encoder() -> Encoder {
+    static USABLE: OnceLock<Encoder> = OnceLock::new();
+    *USABLE.get_or_init(|| match media::ENCODER {
+        Encoder::Qsv if !hardware_opens() => Encoder::Software,
+        configured => configured,
+    })
 }
 
 fn video_encoders(codec: VideoCodec, preferred: Encoder) -> Vec<(&'static str, Encoder)> {
