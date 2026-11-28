@@ -970,6 +970,36 @@ async fn progress_near_the_end_preloads_the_next_episode() {
     assert!(!play.claim_next_preload());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_play_report_without_a_session_preloads_the_next_episode() {
+    let client = Client::new().await;
+    let first = ItemKey::Episode {
+        show: COASTLINE,
+        season: 1,
+        episode: 1,
+    };
+    client.session(first, &direct_profile()).await;
+    let near = CLIP_SECONDS * TICKS_PER_SECOND * NEAR_END_TENTHS / TENTHS;
+    let report = json!({"ItemId": id(first), "PositionTicks": near});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &report).await,
+        StatusCode::NO_CONTENT
+    );
+    let next = Wanted::Episode {
+        season: 1,
+        episode: 2,
+        absolute: None,
+    };
+    let releases = &client.harness.releases;
+    assert!(
+        eventually(|| releases
+            .searched()
+            .iter()
+            .any(|(query, _)| query.wanted == next))
+        .await
+    );
+}
+
 async fn flaky_client() -> Client {
     let client = Client::new().await;
     client.harness.releases.flaky.store(true, Ordering::SeqCst);
@@ -1100,6 +1130,62 @@ async fn a_marked_release_is_tried_last_and_a_dead_link_is_marked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_report_just_after_the_end_does_not_resume_a_played_item() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let runtime = ARRIVAL_MINUTES * SECONDS_PER_MINUTE * TICKS_PER_SECOND;
+    let end = json!({"ItemId": id(movie), "PositionTicks": runtime});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &end).await,
+        StatusCode::NO_CONTENT
+    );
+    let paused = json!({"ItemId": id(movie), "PositionTicks": runtime * NEAR_END_TENTHS / TENTHS});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &paused).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &end).await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(movie).expect("a state");
+    assert!(state.played);
+    assert_eq!(state.position_ticks, 0);
+    assert_eq!(state.play_count, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_after_the_encoding_is_deleted_is_recorded() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, _) = client.session(movie, &transcode_profile()).await;
+    let deleted = client
+        .fetch(
+            "DELETE",
+            &format!("/Videos/ActiveEncodings?playSessionId={session}"),
+            None,
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let end = CLIP_SECONDS * TICKS_PER_SECOND;
+    let stopped = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": end});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &stopped).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(client.watch_state(movie).expect("a state").played);
+    let late = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": end / 2});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &late).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        client.watch_state(movie).expect("a state").position_ticks,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reports_without_a_session_use_the_known_runtime() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
@@ -1173,7 +1259,7 @@ async fn a_stopped_session_ignores_late_reports_and_other_items() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_the_active_encoding_ends_the_session() {
+async fn stopping_the_active_encoding_keeps_the_session() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
     let user = client.harness.user.id;
@@ -1191,7 +1277,7 @@ async fn stopping_the_active_encoding_ends_the_session() {
             .harness
             .play
             .session(&session, user, web::now())
-            .is_none()
+            .is_some()
     );
 }
 

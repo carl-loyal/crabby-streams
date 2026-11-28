@@ -121,7 +121,7 @@ async fn opened<B: Backend>(
         .latest(viewer.user.id, key)
         .filter(|play| play.opened.fresh(now))
     {
-        play.opened.touch(now);
+        app.play.used(&play.opened, now);
         return Ok(Arc::clone(&play.opened));
     }
     app.play

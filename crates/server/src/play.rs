@@ -1021,6 +1021,18 @@ impl<R: Releases> Playback<R> {
         true
     }
 
+    pub async fn free(&self, id: &str, user: UserId) {
+        let play = lock(&self.sessions)
+            .entries
+            .get(id)
+            .filter(|play| play.user == user)
+            .cloned();
+        if let Some(play) = play {
+            let freed = play.transcode.lock().await.take();
+            drop(freed);
+        }
+    }
+
     pub fn known(&self, key: ItemKey, taste: Taste) -> Option<Arc<Opened<R::Media>>> {
         self.opened.get(&(key, taste))?.peek()?.ok()
     }
@@ -1357,8 +1369,13 @@ impl<R: Releases> Playback<R> {
             .cloned()?;
         sessions.touch(id);
         drop(sessions);
-        play.opened.touch(now);
+        self.used(&play.opened, now);
         Some(play)
+    }
+
+    pub fn used(&self, opened: &Opened<R::Media>, now: i64) {
+        opened.touch(now);
+        self.opened.get(&(opened.key, opened.taste));
     }
 
     pub fn latest(&self, user: UserId, key: ItemKey) -> Option<Arc<Play<R::Media>>> {

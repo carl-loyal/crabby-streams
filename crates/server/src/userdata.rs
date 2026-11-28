@@ -125,14 +125,18 @@ async fn set_played<B: Backend>(app: &App<B>, viewer: &Viewer, id: &str, played:
     };
     targets.push(key);
     let store = app.store();
-    for target in targets {
-        let id = items::id(target);
-        let previous = store.watch_state(viewer.user.id, &id).ok().flatten();
-        if let Some(state) = played_state(previous, played, now)
-            && let Err(error) = store.set_watch_state(viewer.user.id, &id, state)
-        {
-            return unavailable(&error);
-        }
+    let stored = {
+        let _serial = app.play.report_lock();
+        targets.into_iter().try_for_each(|target| {
+            let id = items::id(target);
+            let previous = store.watch_state(viewer.user.id, &id)?;
+            played_state(previous, played, now).map_or(Ok(()), |state| {
+                store.set_watch_state(viewer.user.id, &id, state)
+            })
+        })
+    };
+    if let Err(error) = stored {
+        return unavailable(&error);
     }
     answer(app, viewer, key)
 }
@@ -224,7 +228,11 @@ pub async fn set<B: Backend>(
     {
         return unavailable(&error);
     }
-    let previous = store.watch_state(viewer.user.id, &item).ok().flatten();
+    let serial = app.play.report_lock();
+    let previous = match store.watch_state(viewer.user.id, &item) {
+        Ok(previous) => previous,
+        Err(error) => return unavailable(&error),
+    };
     let mut state = previous.unwrap_or_default();
     let mut changed = false;
     if let Some(played) = update.get("Played").and_then(Value::as_bool) {
@@ -249,5 +257,6 @@ pub async fn set<B: Backend>(
             return unavailable(&error);
         }
     }
+    drop(serial);
     answer(&app, &viewer, key)
 }
