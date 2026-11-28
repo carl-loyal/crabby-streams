@@ -167,6 +167,8 @@ fn describe(stream: &Stream) -> StreamInfo {
                 color_space: name(details.space.name()),
                 range: range(details.transfer, dovi),
                 dovi,
+                codec_tag: details.tag,
+                anamorphic: details.anamorphic,
             })
         }
         Type::Audio => Kind::Audio(Audio {

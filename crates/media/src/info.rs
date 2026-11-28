@@ -46,6 +46,8 @@ pub struct Video {
     pub color_space: Option<String>,
     pub range: Range,
     pub dovi: Option<Dovi>,
+    pub codec_tag: Option<String>,
+    pub anamorphic: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

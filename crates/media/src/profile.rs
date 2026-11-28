@@ -1,0 +1,290 @@
+use std::fmt;
+
+use serde::de::{Error, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer};
+
+macro_rules! names {
+    ($name:ident { $first:ident $(, $variant:ident)* $(,)? }) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub enum $name {
+            #[default]
+            $first,
+            $($variant,)*
+            Other,
+        }
+
+        impl $name {
+            pub fn parse(text: &str) -> Self {
+                [Self::$first $(, Self::$variant)*]
+                    .into_iter()
+                    .find(|value| value.name().eq_ignore_ascii_case(text))
+                    .unwrap_or(Self::Other)
+            }
+
+            pub const fn name(self) -> &'static str {
+                match self {
+                    Self::$first => stringify!($first),
+                    $(Self::$variant => stringify!($variant),)*
+                    Self::Other => "Other",
+                }
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = Option::<String>::deserialize(deserializer)?;
+                Ok(text.map_or_else(Self::default, |text| Self::parse(&text)))
+            }
+        }
+    };
+}
+
+names!(ProfileType {
+    Audio,
+    Video,
+    Photo,
+    Subtitle,
+    Lyric
+});
+names!(CodecType {
+    Video,
+    VideoAudio,
+    Audio
+});
+names!(Protocol { Http, Hls });
+names!(Context { Streaming, Static });
+names!(DeliveryMethod {
+    Encode,
+    Embed,
+    External,
+    Hls,
+    Drop
+});
+names!(ConditionType {
+    Equals,
+    NotEquals,
+    LessThanEqual,
+    GreaterThanEqual,
+    EqualsAny
+});
+names!(Property {
+    AudioChannels,
+    AudioBitrate,
+    AudioProfile,
+    Width,
+    Height,
+    Has64BitOffsets,
+    PacketLength,
+    VideoBitDepth,
+    VideoBitrate,
+    VideoFramerate,
+    VideoLevel,
+    VideoProfile,
+    VideoTimestamp,
+    IsAnamorphic,
+    RefFrames,
+    NumAudioStreams,
+    NumVideoStreams,
+    IsSecondaryAudio,
+    VideoCodecTag,
+    IsAvc,
+    IsInterlaced,
+    AudioSampleRate,
+    AudioBitDepth,
+    VideoRangeType,
+    NumStreams,
+    VideoRotation,
+});
+
+fn nullable<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+struct Lenient;
+
+impl<'de> Visitor<'de> for Lenient {
+    type Value = Option<u64>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a number or a text with a number")
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(Some(value))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(u64::try_from(value).ok())
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
+        Ok((value.is_finite() && value >= 0.0).then_some(value as u64))
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        trimmed
+            .parse()
+            .map(Some)
+            .map_err(|_| E::invalid_value(Unexpected::Str(value), &self))
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+fn amount<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    deserializer.deserialize_any(Lenient)
+}
+
+fn small<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    amount(deserializer).map(|value| {
+        value
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(0)
+    })
+}
+
+fn required<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Option::<bool>::deserialize(deserializer).map(|value| value.unwrap_or(true))
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct DeviceProfile {
+    pub name: Option<String>,
+    #[serde(deserialize_with = "amount")]
+    pub max_streaming_bitrate: Option<u64>,
+    #[serde(deserialize_with = "nullable")]
+    pub direct_play_profiles: Vec<DirectPlayProfile>,
+    #[serde(deserialize_with = "nullable")]
+    pub transcoding_profiles: Vec<TranscodingProfile>,
+    #[serde(deserialize_with = "nullable")]
+    pub container_profiles: Vec<ContainerProfile>,
+    #[serde(deserialize_with = "nullable")]
+    pub codec_profiles: Vec<CodecProfile>,
+    #[serde(deserialize_with = "nullable")]
+    pub subtitle_profiles: Vec<SubtitleProfile>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct DirectPlayProfile {
+    #[serde(deserialize_with = "nullable")]
+    pub container: String,
+    pub audio_codec: Option<String>,
+    pub video_codec: Option<String>,
+    #[serde(rename = "Type")]
+    pub kind: ProfileType,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct TranscodingProfile {
+    #[serde(deserialize_with = "nullable")]
+    pub container: String,
+    #[serde(rename = "Type")]
+    pub kind: ProfileType,
+    #[serde(deserialize_with = "nullable")]
+    pub video_codec: String,
+    #[serde(deserialize_with = "nullable")]
+    pub audio_codec: String,
+    pub protocol: Protocol,
+    pub context: Context,
+    #[serde(deserialize_with = "nullable")]
+    pub enable_subtitles_in_manifest: bool,
+    pub max_audio_channels: Option<String>,
+    #[serde(deserialize_with = "small")]
+    pub min_segments: u32,
+    #[serde(deserialize_with = "small")]
+    pub segment_length: u32,
+    pub break_on_non_key_frames: Option<bool>,
+    #[serde(deserialize_with = "nullable")]
+    pub conditions: Vec<ProfileCondition>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ContainerProfile {
+    #[serde(rename = "Type")]
+    pub kind: ProfileType,
+    #[serde(deserialize_with = "nullable")]
+    pub conditions: Vec<ProfileCondition>,
+    pub container: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct CodecProfile {
+    #[serde(rename = "Type")]
+    pub kind: CodecType,
+    #[serde(deserialize_with = "nullable")]
+    pub conditions: Vec<ProfileCondition>,
+    #[serde(deserialize_with = "nullable")]
+    pub apply_conditions: Vec<ProfileCondition>,
+    pub codec: Option<String>,
+    pub container: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ProfileCondition {
+    pub condition: ConditionType,
+    pub property: Property,
+    pub value: Option<String>,
+    #[serde(deserialize_with = "required")]
+    pub is_required: bool,
+}
+
+impl Default for ProfileCondition {
+    fn default() -> Self {
+        Self {
+            condition: ConditionType::default(),
+            property: Property::default(),
+            value: None,
+            is_required: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct SubtitleProfile {
+    pub format: Option<String>,
+    pub method: DeliveryMethod,
+    pub language: Option<String>,
+    pub container: Option<String>,
+}
+
+pub fn listed<'a>(list: Option<&str>, mut names: impl Iterator<Item = &'a str>) -> bool {
+    let list = list.unwrap_or_default().trim();
+    let (negated, list) = list
+        .strip_prefix('-')
+        .map_or((false, list), |rest| (true, rest));
+    let items = || {
+        list.split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+    };
+    if items().next().is_none() {
+        return true;
+    }
+    let found = names.any(|name| items().any(|item| item.eq_ignore_ascii_case(name)));
+    found != negated
+}

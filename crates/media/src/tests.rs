@@ -168,3 +168,64 @@ fn garbage_and_cancelled_input_fail() {
     );
     assert_eq!(cancelled.err(), Some(Error::Cancelled));
 }
+
+#[test]
+fn a_probed_file_gives_default_tracks_and_a_decision() {
+    let spec = Spec {
+        audio: vec![
+            AudioTrack {
+                language: "eng",
+                default: true,
+            },
+            AudioTrack {
+                language: "jpn",
+                default: false,
+            },
+        ],
+        subtitles: vec![
+            SubtitleTrack {
+                language: "eng",
+                title: "Signs",
+                forced: true,
+                lines: vec![(0, 900, "Sign")],
+            },
+            SubtitleTrack {
+                language: "eng",
+                title: "Dialogue",
+                forced: false,
+                lines: vec![(0, 900, "Hello"), (1000, 1800, "World")],
+            },
+        ],
+        ..Spec::h264()
+    };
+    let (_, info) = probe(build(&spec));
+    let tracks = default_tracks(
+        &info,
+        &Preference {
+            language: crabby_config::Language::En,
+            anime: true,
+            anime_audio: crabby_config::AnimeAudio::Sub,
+            original_language: Some("ja"),
+        },
+    );
+    assert_eq!((tracks.audio, tracks.subtitle), (Some(2), Some(4)));
+    let profile = crate::choice_tests::browser();
+    let request = Request {
+        audio: tracks.audio,
+        subtitle: tracks.subtitle,
+        ..Request::new(&profile)
+    };
+    let decision = decide(&info, &request).expect("playable");
+    assert_eq!(decision.method, Method::DirectStream, "{decision:?}");
+    assert!(decision.reasons.contains(&Reason::ContainerNotSupported));
+    assert!(
+        decision
+            .reasons
+            .contains(&Reason::SecondaryAudioNotSupported)
+    );
+    let delivery = decision.subtitle.expect("a delivery");
+    assert_eq!(
+        (delivery.index, delivery.method, delivery.format.as_str()),
+        (4, DeliveryMethod::External, "vtt")
+    );
+}

@@ -308,6 +308,8 @@ version = "0.1.0"
 dependencies = [
  "crabby-config",
  "ffmpeg-next",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

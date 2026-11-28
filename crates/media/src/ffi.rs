@@ -43,6 +43,21 @@ pub struct Details {
     pub sample_rate: u32,
     pub dovi: Option<Dovi>,
     pub extradata_size: usize,
+    pub tag: Option<String>,
+    pub anamorphic: Option<bool>,
+}
+
+fn tag(code: u32) -> Option<String> {
+    let bytes = code.to_le_bytes();
+    bytes
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
+        .then(|| String::from_utf8_lossy(&bytes).trim_end().to_owned())
+        .filter(|tag| !tag.is_empty())
+}
+
+fn anamorphic(ratio: sys::AVRational) -> Option<bool> {
+    (ratio.num > 0 && ratio.den > 0).then_some(ratio.num != ratio.den)
 }
 
 fn text(pointer: *const c_char) -> Option<String> {
@@ -105,6 +120,8 @@ pub fn details(stream: &Stream) -> Details {
         sample_rate: u32::try_from(parameters.sample_rate).unwrap_or(0),
         dovi: dovi(parameters),
         extradata_size: usize::try_from(parameters.extradata_size).unwrap_or(0),
+        tag: tag(parameters.codec_tag),
+        anamorphic: anamorphic(parameters.sample_aspect_ratio),
     }
 }
 
