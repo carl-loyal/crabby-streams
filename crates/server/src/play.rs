@@ -215,19 +215,19 @@ impl<C: Connect> Upstream for Media<C> {
 pub struct Live<H: Http, C: Connect> {
     http: Arc<H>,
     resolver: Arc<Resolver<H, C>>,
-    client: crabby_egress::Anonymous,
+    lanes: Arc<[crabby_egress::Anonymous]>,
 }
 
 impl<H: Http, C: Connect> Live<H, C> {
     pub fn new(
         http: Arc<H>,
         resolver: Arc<Resolver<H, C>>,
-        client: crabby_egress::Anonymous,
+        lanes: Arc<[crabby_egress::Anonymous]>,
     ) -> Self {
         Self {
             http,
             resolver,
-            client,
+            lanes,
         }
     }
 }
@@ -302,7 +302,7 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
                     now,
                 );
                 Ok(Opening {
-                    media: Media::Cdn(Cdn::new(self.client.clone(), link.url, link.size)),
+                    media: Media::Cdn(Cdn::new(Arc::clone(&self.lanes), &link.url, link.size)),
                     expires: Some(link.expires),
                     lease: Some(lease),
                 })

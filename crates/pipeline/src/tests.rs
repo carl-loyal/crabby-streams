@@ -271,6 +271,7 @@ struct Articles {
     span: u64,
     size: u64,
     parallel: usize,
+    pieces: usize,
     active: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
 }
@@ -283,6 +284,7 @@ impl Upstream for Articles {
     async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
         let span = self.span;
         let size = self.size;
+        let pieces = self.pieces;
         ordered(
             sink,
             end,
@@ -297,9 +299,14 @@ impl Upstream for Articles {
                     let later_first = (size - at) / span;
                     tokio::time::sleep(Duration::from_millis(later_first * 3)).await;
                     active.fetch_sub(1, Ordering::SeqCst);
-                    Ok(pattern(usize::try_from(size).expect("a size"))
+                    let part = pattern(usize::try_from(size).expect("a size"))
                         .slice(usize::try_from(at).expect("an offset")..)
-                        .slice(..length))
+                        .slice(..length);
+                    let piece = length.div_ceil(pieces);
+                    Ok((0..length)
+                        .step_by(piece)
+                        .map(|start| part.slice(start..(start + piece).min(length)))
+                        .collect::<Vec<Bytes>>())
                 }
             },
         )
@@ -307,12 +314,13 @@ impl Upstream for Articles {
     }
 }
 
-fn articles(parallel: usize) -> (Arc<Articles>, Arc<AtomicUsize>) {
+fn articles(parallel: usize, pieces: usize) -> (Arc<Articles>, Arc<AtomicUsize>) {
     let most = Arc::new(AtomicUsize::new(0));
     let upstream = Arc::new(Articles {
         span: 100,
         size: 2_000,
         parallel,
+        pieces,
         active: Arc::new(AtomicUsize::new(0)),
         most: Arc::clone(&most),
     });
@@ -321,7 +329,7 @@ fn articles(parallel: usize) -> (Arc<Articles>, Arc<AtomicUsize>) {
 
 #[tokio::test]
 async fn parallel_articles_come_back_in_sequence() {
-    let (upstream, most) = articles(4);
+    let (upstream, most) = articles(4, 1);
     let feed = Feed::start(upstream, None, 150, 2_000, LARGE_WINDOW);
     let chunks = collect(feed).await.expect("the chunks");
     assert_eq!(chunks.concat(), pattern(2_000)[150..]);
@@ -330,8 +338,19 @@ async fn parallel_articles_come_back_in_sequence() {
 }
 
 #[tokio::test]
+async fn parts_in_pieces_come_back_whole_and_in_the_window() {
+    let pieces = 3;
+    let (upstream, most) = articles(8, pieces);
+    let feed = Feed::start(upstream, None, 0, 2_000, 250);
+    let chunks = collect(feed).await.expect("the chunks");
+    assert_eq!(chunks.concat(), pattern(2_000));
+    assert!(chunks.len() > pieces * 10, "{}", chunks.len());
+    assert_eq!(most.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn parallel_articles_stay_in_the_window() {
-    let (upstream, most) = articles(8);
+    let (upstream, most) = articles(8, 1);
     let feed = Feed::start(upstream, None, 0, 2_000, 250);
     let chunks = collect(feed).await.expect("the chunks");
     assert_eq!(chunks.concat(), pattern(2_000));

@@ -215,6 +215,7 @@ pub struct Media {
     pub probe_duration_ms: u64,
     pub read_ahead_bytes: u64,
     pub upstream_range_bytes: u64,
+    pub cdn_connections: u32,
     pub segment_seconds: u32,
     pub segments_ahead: u32,
     pub transcodes: u32,

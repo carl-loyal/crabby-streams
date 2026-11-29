@@ -19,6 +19,7 @@ const ANIME_SCORE_SET_PART: &str = "anime";
 const GERMAN_SCORE_SET_PREFIX: &str = "german";
 const MAX_ATTEMPTS_PER_MINUTE: u64 = 1000;
 const MAX_NNTP_CONNECTIONS: u64 = 100;
+const MAX_CDN_CONNECTIONS: u64 = 16;
 const MAX_TORBOX_REQUESTS_PER_MINUTE: u64 = 300;
 const MAX_TORBOX_CREATES_PER_HOUR: u64 = 60;
 const MAX_TMDB_REQUESTS_PER_SECOND: u64 = 50;
@@ -821,6 +822,19 @@ fn check_media(problems: &mut Problems, settings: &Settings) {
         media.upstream_range_bytes <= media.read_ahead_bytes,
         "media.upstream-range-bytes",
         "must not be greater than media.read-ahead-bytes",
+    );
+    problems.bounded(
+        "media.cdn-connections",
+        media.cdn_connections,
+        MAX_CDN_CONNECTIONS,
+    );
+    problems.require(
+        media
+            .upstream_range_bytes
+            .saturating_mul(u64::from(media.cdn_connections))
+            <= media.read_ahead_bytes,
+        "media.cdn-connections",
+        "times media.upstream-range-bytes must not be greater than media.read-ahead-bytes",
     );
     problems.bounded(
         "media.segment-seconds",

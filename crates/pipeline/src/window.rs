@@ -34,6 +34,13 @@ impl Chunk {
 #[derive(Debug)]
 pub struct Reservation(OwnedSemaphorePermit);
 
+impl Reservation {
+    pub(crate) fn split(&mut self, length: u64) -> Option<Self> {
+        let permits = usize::try_from(length).ok()?;
+        self.0.split(permits).map(Self)
+    }
+}
+
 type Item = Result<Chunk, Error>;
 
 #[derive(Debug)]
@@ -48,6 +55,10 @@ pub struct Sink {
 impl Sink {
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    pub(crate) fn window(&self) -> u64 {
+        self.window
     }
 
     fn permits(&self, length: u64) -> u32 {

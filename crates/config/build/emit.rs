@@ -333,6 +333,7 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.milliseconds("PROBE_DURATION", media.probe_duration_ms);
         code.number("READ_AHEAD_BYTES", "u64", media.read_ahead_bytes);
         code.number("UPSTREAM_RANGE_BYTES", "u64", media.upstream_range_bytes);
+        code.number("CDN_CONNECTIONS", "usize", media.cdn_connections);
         code.number("SEGMENT_SECONDS", "u32", media.segment_seconds);
         code.number("SEGMENTS_AHEAD", "usize", media.segments_ahead);
         code.number("TRANSCODES", "usize", media.transcodes);
