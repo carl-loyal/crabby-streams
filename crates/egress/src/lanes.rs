@@ -18,6 +18,7 @@ pub(crate) const LONGEST_DRAINED_REST: u64 = 8 * 1024 * 1024;
 pub(crate) const LONGEST_DRAIN_TIME: Duration = Duration::from_secs(4);
 const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
 pub(crate) const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const SHORTEST_RATE_SAMPLE: Duration = Duration::from_millis(500);
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -218,6 +219,8 @@ impl Lanes {
             return Ok(());
         }
         let mut body = lane.range(url, start, end, size).await?;
+        let started = Instant::now();
+        let mut received = 0_u64;
         let mut drain_until = None;
         loop {
             if drain_until.is_some() && body.remaining() > LONGEST_DRAINED_REST {
@@ -233,6 +236,9 @@ impl Lanes {
                     biased;
                     chunk = body.next() => chunk,
                     () = sender.closed() => {
+                        if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
+                            return Ok(());
+                        }
                         drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
                         continue;
                     }
@@ -242,11 +248,24 @@ impl Lanes {
                 return Ok(());
             };
             let chunk = chunk?;
-            if drain_until.is_none() && sender.send(Ok(chunk)).is_err() {
+            if drain_until.is_some() {
+                continue;
+            }
+            received += chunk.len() as u64;
+            if sender.send(Ok(chunk)).is_err() {
+                if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
+                    return Ok(());
+                }
                 drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
             }
         }
     }
+}
+
+fn too_slow_to_drain(received: u64, elapsed: Duration, remaining: u64) -> bool {
+    elapsed >= SHORTEST_RATE_SAMPLE
+        && elapsed.as_nanos() * u128::from(remaining)
+            > LONGEST_DRAIN_TIME.as_nanos() * u128::from(received)
 }
 
 impl Lane<'_> {

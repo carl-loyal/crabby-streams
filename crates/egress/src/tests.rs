@@ -50,6 +50,10 @@ const LEFT_AT_ONCE: usize = 20;
 const TEST_WORKERS: usize = 2;
 const WAITING_LANES: usize = 3;
 const DRAIN_SLACK: Duration = Duration::from_secs(2);
+const SLOW_PIECES: usize = 30;
+const SLOW_PIECE_BYTES: u64 = 4096;
+const SLOW_PIECES_READ: u64 = 4;
+const WRITES_TO_SEE_A_CLOSE: u32 = 3;
 const SHORTEST_REFUSAL_PAUSE: Duration = Duration::from_secs(1);
 const LONG_ANSWER_BYTES: u64 = 4 * crate::lanes::LONGEST_DRAINED_REST;
 const LONG_FILE_BYTES: u64 = 2 * LONG_ANSWER_BYTES;
@@ -1294,6 +1298,7 @@ struct Sockets {
     chunked_refusal: AtomicBool,
     closes_in_body: AtomicUsize,
     stalls_in_body: AtomicUsize,
+    slow_pieces: AtomicUsize,
 }
 
 impl Sockets {
@@ -1371,14 +1376,21 @@ fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
                         "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{last}/{file}\r\ncontent-length: {length}\r\n\r\n"
                     );
                     let body = vec![0_u8; usize::try_from(length).expect("a range in memory")];
-                    let (first, rest) = body.split_at(body.len() / 2);
+                    let slow_pieces = sockets.slow_pieces.load(Ordering::SeqCst);
+                    let split = if slow_pieces > 0 { 0 } else { body.len() / 2 };
+                    let pieces = if slow_pieces > 0 {
+                        slow_pieces
+                    } else {
+                        PIECES_AFTER_A_PAUSE
+                    };
+                    let (first, rest) = body.split_at(split);
                     if stream.write_all(answer.as_bytes()).await.is_err()
                         || stream.write_all(first).await.is_err()
                     {
                         break;
                     }
                     let mut failed = false;
-                    for piece in rest.chunks(rest.len().div_ceil(PIECES_AFTER_A_PAUSE)) {
+                    for piece in rest.chunks(rest.len().div_ceil(pieces)) {
                         if sockets.pause_in_body.load(Ordering::SeqCst) {
                             tokio::time::sleep(BODY_PAUSE).await;
                         }
@@ -1805,6 +1817,24 @@ async fn a_long_pause_that_starts_during_the_wait_for_a_start_fails_the_wait() {
         matches!(answer, Some(Err(Error::RateLimited(_)))),
         "{answer:?}"
     );
+}
+
+#[tokio::test]
+async fn a_rest_too_slow_to_read_in_the_drain_time_closes_the_socket_at_once() {
+    let length = SLOW_PIECE_BYTES * SLOW_PIECES as u64;
+    let (sockets, url) = pausing_server(length, FILE_BYTES).await;
+    sockets.slow_pieces.store(SLOW_PIECES, Ordering::SeqCst);
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let mut received = lanes.stream(&url, (0, length), FILE_BYTES, Priority::Playback);
+    let mut read = 0;
+    while read < SLOW_PIECE_BYTES * SLOW_PIECES_READ {
+        let chunk = received.recv().await.expect("a chunk").expect("the bytes");
+        read += chunk.len() as u64;
+    }
+    drop(received);
+    tokio::time::sleep(BODY_PAUSE * WRITES_TO_SEE_A_CLOSE + CLOSE_SETTLE).await;
+    let open = sockets.open.load(Ordering::SeqCst);
+    assert_eq!(open, 0, "the socket stayed open to read a slow rest");
 }
 
 #[tokio::test]
