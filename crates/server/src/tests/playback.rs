@@ -1133,6 +1133,28 @@ async fn a_playback_takes_a_fast_release_and_adds_the_better_one_in_the_backgrou
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_preload_keeps_the_quality_order_and_adds_nothing() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    assert!(eventually(|| releases.searched().len() == 1).await);
+    tokio::time::sleep(POLL_PAUSE).await;
+    assert_eq!(releases.opens.load(Ordering::SeqCst), 0);
+    assert!(
+        releases
+            .touched
+            .lock()
+            .expect("the touched releases")
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_playback_does_not_prefer_a_fast_release_with_a_negative_score() {
     let client = Client::new().await;
     let releases = &client.harness.releases;

@@ -1,6 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crabby_config::{cache, torbox};
@@ -24,6 +24,10 @@ const LINK_LIFETIME_SECONDS: i64 = 50 * 60;
 const LINK_RESERVE_SECONDS: i64 = 30 * 60;
 const MAX_NZB_BYTES: u64 = 64 * 1024 * 1024;
 const HTTP_OK: u16 = 200;
+const SECONDS_PER_HOUR: i64 = 60 * 60;
+pub(crate) const TOUCH_RETRY_SECONDS: i64 = 6 * SECONDS_PER_HOUR;
+pub(crate) const UNFINISHED_HOLD_SECONDS: i64 = 24 * SECONDS_PER_HOUR;
+const MAX_TOUCHED: usize = 4096;
 
 pub enum Resolved<C: Connect> {
     Link(Link),
@@ -59,6 +63,7 @@ pub struct Resolver<H, C: Connect = NewsServer> {
     store: Arc<Store>,
     links: Links,
     nzb_keys: NzbKeys,
+    touched: Mutex<HashMap<Identity, i64>>,
     poll: Duration,
     direct: Option<Arc<Pool<C>>>,
 }
@@ -71,6 +76,7 @@ impl<H: Http> Resolver<H> {
             store,
             links: Links::new(cache::LINK_ENTRIES),
             nzb_keys: NzbKeys::default(),
+            touched: Mutex::new(HashMap::new()),
             poll: POLL_INTERVAL,
             direct: None,
         }
@@ -89,6 +95,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             store: self.store,
             links: self.links,
             nzb_keys: self.nzb_keys,
+            touched: self.touched,
             poll: self.poll,
             direct: Some(pool),
         }
@@ -302,7 +309,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
     }
 
     pub async fn touch(&self, found: &Found, now: i64) -> Result<(), Error> {
-        if found.cached {
+        if found.cached || !self.claim_touch(&found.identity, now) {
             return Ok(());
         }
         match &found.identity {
@@ -323,7 +330,23 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         }
     }
 
-    async fn added_usenet(&self, identity: &str) -> Result<Option<i64>, Error> {
+    fn claim_touch(&self, identity: &Identity, now: i64) -> bool {
+        let recent = |at: &i64| now.saturating_sub(*at) < TOUCH_RETRY_SECONDS;
+        let mut touched = self.touched.lock().unwrap_or_else(PoisonError::into_inner);
+        if touched.get(identity).is_some_and(recent) {
+            return false;
+        }
+        if touched.len() >= MAX_TOUCHED {
+            touched.retain(|_, at| recent(at));
+            if touched.len() >= MAX_TOUCHED {
+                touched.clear();
+            }
+        }
+        touched.insert(identity.clone(), now);
+        true
+    }
+
+    async fn added_usenet(&self, identity: &str) -> Result<Option<(i64, bool)>, Error> {
         let Some(added) = self
             .store
             .download_by_hash(DownloadKind::Usenet, identity)?
@@ -335,7 +358,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             .download(DownloadKind::Usenet, added.remote_id)
             .await
         {
-            Ok(Some(_)) => return Ok(Some(added.remote_id)),
+            Ok(Some(download)) => return Ok(Some((added.remote_id, download.ready))),
             Ok(None) | Err(Error::Api(_)) => {}
             Err(error) => return Err(error),
         }
@@ -382,7 +405,10 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         identity: &str,
         now: i64,
     ) -> Result<Usenet<C>, Error> {
-        if let Some(id) = self.added_usenet(identity).await? {
+        let stored = self.added_usenet(identity).await?;
+        if let Some((id, ready)) = stored
+            && (ready || self.direct.is_none())
+        {
             return Ok(Usenet::Download { id, cached: false });
         }
         let (nzb, cached) = self.grab(found, identity).await?;
@@ -393,6 +419,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                 Err(error @ Error::Incomplete(_)) => return Err(error),
                 Err(_) => {}
             }
+        }
+        if let Some((id, _)) = stored {
+            return Ok(Usenet::Download { id, cached: false });
         }
         let id = self
             .create_usenet(found, identity, nzb, cached, now)
@@ -432,6 +461,13 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         }
     }
 
+    async fn finishing(&self, kind: DownloadKind, id: i64, used_at: i64, now: i64) -> bool {
+        now.saturating_sub(used_at) < UNFINISHED_HOLD_SECONDS
+            && self.torbox.download(kind, id).await.is_ok_and(|download| {
+                download.is_some_and(|download| !download.ready && !download.failed)
+            })
+    }
+
     async fn delete_checked(&self, kind: DownloadKind, id: i64) -> Result<(), Error> {
         let Err(error) = self.torbox.delete(kind, id).await else {
             return Ok(());
@@ -449,10 +485,13 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         let mut last_error = None;
         for download in self.store.idle_downloads(cutoff)? {
             let (kind, remote_id) = (download.kind, download.remote_id);
-            let current = self.store.added_download(kind, remote_id)?;
-            if current.is_none_or(|row| row.used_at >= cutoff) {
+            let Some(current) = self
+                .store
+                .added_download(kind, remote_id)?
+                .filter(|row| row.used_at < cutoff)
+            else {
                 continue;
-            }
+            };
             let target = if remote_id < 0 {
                 match self.owned(&download.hash).await {
                     Ok(found) => found,
@@ -465,6 +504,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                 Some(remote_id)
             };
             if let Some(id) = target {
+                if self.finishing(kind, id, current.used_at, now).await {
+                    continue;
+                }
                 if let Err(error) = self.delete_checked(kind, id).await {
                     last_error = Some(error);
                     continue;

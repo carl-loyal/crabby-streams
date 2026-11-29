@@ -1069,6 +1069,7 @@ async fn open_release<R: Releases>(
         original_language,
         preload,
     } = lineup;
+    let searched = matches!(pick, Pick::Search(..));
     let ranked = match pick {
         Pick::Search(query, title) => {
             let ranked = releases.find(query, title, taste, now).await;
@@ -1080,7 +1081,7 @@ async fn open_release<R: Releases>(
     let (mut ranked, avoided): (VecDeque<Found>, VecDeque<Found>) = ranked
         .into_iter()
         .partition(|release| !marks.marked(key, release, now));
-    if !preload {
+    if searched && !preload {
         let (reordered, better) = prefer_fast(ranked);
         ranked = reordered;
         if let Some(better) = better {

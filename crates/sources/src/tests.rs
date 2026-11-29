@@ -1714,6 +1714,83 @@ async fn touching_an_uncached_nzb_adds_it_once_without_waiting() {
 }
 
 #[tokio::test]
+async fn a_refused_touch_is_not_tried_again_soon() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, movie_nzb())
+        } else if url.ends_with("usenet/checkcached") {
+            data(json!([]))
+        } else if url.ends_with("usenet/createusenetdownload") {
+            data(json!({"queued_id": 3}))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store());
+    let release = movie_release();
+    let grabs = || {
+        mock.calls()
+            .iter()
+            .filter(|call| call.url.starts_with("https://indexer.example.org/"))
+            .count()
+    };
+    assert_eq!(resolver.touch(&release, NOW).await, Err(Error::Queued(3)));
+    assert_eq!(resolver.touch(&release, NOW + 60).await, Ok(()));
+    assert_eq!(grabs(), 1);
+    let later = NOW + crate::resolve::TOUCH_RETRY_SECONDS;
+    assert_eq!(resolver.touch(&release, later).await, Err(Error::Queued(3)));
+    assert_eq!(grabs(), 2);
+}
+
+#[tokio::test]
+async fn idle_removal_keeps_an_unfinished_download_for_a_day() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(account(usize::MAX));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store());
+    let uncached = sized("Show.S01", HASH, 1, false);
+    resolver.touch(&uncached, NOW).await.expect("touched");
+    let idle = NOW + i64::try_from(torbox::IDLE_REMOVAL.as_secs()).expect("seconds") + 1;
+    assert_eq!(resolver.remove_idle(idle).await, Ok(0));
+    assert_eq!(mock.count("controltorrent"), 0);
+    let late = NOW + crate::resolve::UNFINISHED_HOLD_SECONDS;
+    assert_eq!(resolver.remove_idle(late).await, Ok(1));
+    assert_eq!(mock.count("controltorrent"), 1);
+}
+
+#[tokio::test]
+async fn an_unready_stored_nzb_download_is_streamed_directly() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, movie_nzb())
+        } else if url.ends_with("usenet/checkcached") {
+            data(json!([]))
+        } else if url.ends_with("usenet/mylist") {
+            data(json!({"id": 9, "hash": "h", "download_present": false, "files": []}))
+        } else {
+            reply(404, "")
+        }
+    });
+    let release = movie_release();
+    store
+        .add_download(DownloadKind::Usenet, 9, &release.identity.text(), NOW)
+        .await
+        .expect("added");
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), store).with_direct(pool);
+    let resolved = resolver
+        .resolve(&release, Wanted::Movie, NOW)
+        .await
+        .expect("a source");
+    assert!(matches!(resolved, Resolved::Direct(_)));
+    assert_eq!(mock.count("usenet/createusenetdownload"), 0);
+}
+
+#[tokio::test]
 async fn a_grabbed_nzb_gets_its_cache_status_from_its_message_ids() {
     let directory = TestDirectory::new();
     let cached_now = Arc::new(AtomicBool::new(false));
