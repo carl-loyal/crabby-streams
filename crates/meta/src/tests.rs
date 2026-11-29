@@ -1006,6 +1006,7 @@ fn played(season: u16, episode: u16, last_played: i64) -> (ItemKey, WatchState) 
             played: true,
             play_count: 1,
             last_played: Some(last_played),
+            runtime_ticks: None,
         },
     )
 }

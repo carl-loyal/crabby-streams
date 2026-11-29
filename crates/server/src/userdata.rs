@@ -104,12 +104,14 @@ fn played_state(previous: Option<WatchState>, played: bool, now: i64) -> Option<
                 .map_or(0, |state| state.play_count)
                 .saturating_add(1),
             last_played: Some(now),
+            runtime_ticks: previous.and_then(|state| state.runtime_ticks),
         }),
         (Some(previous), false) => Some(WatchState {
             position_ticks: 0,
             played: false,
             play_count: 0,
             last_played: previous.last_played,
+            runtime_ticks: previous.runtime_ticks,
         }),
         (None, false) => None,
     }

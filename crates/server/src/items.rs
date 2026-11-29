@@ -158,7 +158,9 @@ pub fn user_data(
     runtime: Option<i64>,
 ) -> Value {
     let state = state.unwrap_or_default();
-    let percentage = runtime
+    let percentage = state
+        .runtime_ticks
+        .or(runtime)
         .filter(|runtime| *runtime > 0 && state.position_ticks > 0)
         .map(|runtime| state.position_ticks as f64 * PERCENT / runtime as f64);
     json!({

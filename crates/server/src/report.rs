@@ -107,13 +107,9 @@ fn next_state(
     moment: Moment,
     now: i64,
 ) -> WatchState {
-    let previous = previous.unwrap_or(WatchState {
-        position_ticks: 0,
-        played: false,
-        play_count: 0,
-        last_played: None,
-    });
+    let previous = previous.unwrap_or_default();
     let runtime = runtime.filter(|runtime| *runtime > 0);
+    let runtime_ticks = runtime.or(previous.runtime_ticks);
     let finished = match position {
         Some(position) => runtime.is_some_and(|runtime| share(position, runtime, PLAYED_PERCENT)),
         None => true,
@@ -126,6 +122,7 @@ fn next_state(
             played: true,
             play_count: previous.play_count.saturating_add(1),
             last_played: Some(now),
+            runtime_ticks,
         };
     }
     WatchState {
@@ -133,6 +130,7 @@ fn next_state(
         played: previous.played,
         play_count: previous.play_count,
         last_played: Some(now),
+        runtime_ticks,
     }
 }
 

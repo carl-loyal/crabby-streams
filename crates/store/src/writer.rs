@@ -670,11 +670,12 @@ fn apply_deferred(
         (PendingKey::Watch(user, item), Deferred::Watch(state)) => {
             transaction
                 .prepare_cached(
-                    "INSERT INTO watch_state (user_id, item, position_ticks, played, play_count, last_played)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    "INSERT INTO watch_state
+                         (user_id, item, position_ticks, played, play_count, last_played, runtime_ticks)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT (user_id, item) DO UPDATE SET position_ticks = excluded.position_ticks,
                          played = excluded.played, play_count = excluded.play_count,
-                         last_played = excluded.last_played",
+                         last_played = excluded.last_played, runtime_ticks = excluded.runtime_ticks",
                 )?
                 .execute(params![
                     user.0,
@@ -682,7 +683,8 @@ fn apply_deferred(
                     state.position_ticks,
                     state.played,
                     state.play_count,
-                    state.last_played
+                    state.last_played,
+                    state.runtime_ticks
                 ])?;
         }
         (PendingKey::Probe(key), Deferred::Probe(data, now)) => {

@@ -1267,6 +1267,36 @@ async fn progress_near_the_end_preloads_the_next_episode() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_episode_list_shows_the_progress_against_the_played_file() {
+    let client = Client::new().await;
+    let first = ItemKey::Episode {
+        show: COASTLINE,
+        season: 1,
+        episode: 1,
+    };
+    let (session, _) = client.session(first, &json!({})).await;
+    let middle = CLIP_SECONDS / 2 * TICKS_PER_SECOND;
+    let report = json!({"ItemId": id(first), "PlaySessionId": session, "PositionTicks": middle});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &report).await,
+        StatusCode::NO_CONTENT
+    );
+    let show = id(ItemKey::Show(COASTLINE));
+    let response = client
+        .fetch("GET", &format!("/Shows/{show}/Episodes?Season=1"), None)
+        .await;
+    let episodes: Value = serde_json::from_slice(&data(response).await).expect("the episodes");
+    let user_data = &episodes["Items"][0]["UserData"];
+    assert_eq!(user_data["PlaybackPositionTicks"], json!(middle));
+    let percentage = user_data["PlayedPercentage"]
+        .as_f64()
+        .expect("a percentage");
+    let half = 50.0;
+    let tolerance = 5.0;
+    assert!((percentage - half).abs() < tolerance, "{percentage}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_direct_play_report_without_a_session_preloads_the_next_episode() {
     let client = Client::new().await;
     let first = ItemKey::Episode {
@@ -1550,6 +1580,7 @@ async fn the_stop_of_a_rewatch_is_recorded() {
                 played: true,
                 play_count: 1,
                 last_played: Some(earlier),
+                runtime_ticks: None,
             },
         )
         .expect("a stored state");

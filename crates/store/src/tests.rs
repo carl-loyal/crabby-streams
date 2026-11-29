@@ -283,6 +283,7 @@ async fn watch_state_is_visible_before_and_after_the_batch() {
                     played: false,
                     play_count: 0,
                     last_played: Some(NOW),
+                    runtime_ticks: None,
                 },
             )
             .expect("deferred");
@@ -322,6 +323,7 @@ async fn closing_the_store_writes_pending_state() {
         played: true,
         play_count: 1,
         last_played: Some(NOW),
+        runtime_ticks: Some(600),
     };
     store
         .set_watch_state(alice.id, "episode-1", state)

@@ -64,6 +64,7 @@ pub struct WatchState {
     pub played: bool,
     pub play_count: u32,
     pub last_played: Option<i64>,
+    pub runtime_ticks: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,6 +234,7 @@ fn read_watch_state(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<W
         played: row.get(first + 1)?,
         play_count: row.get(first + 2)?,
         last_played: row.get(first + 3)?,
+        runtime_ticks: row.get(first + 4)?,
     })
 }
 
@@ -498,8 +500,8 @@ impl Store {
         Ok(self
             .reader()
             .prepare_cached(
-                "SELECT position_ticks, played, play_count, last_played FROM watch_state
-                 WHERE user_id = ?1 AND item = ?2",
+                "SELECT position_ticks, played, play_count, last_played, runtime_ticks
+                 FROM watch_state WHERE user_id = ?1 AND item = ?2",
             )?
             .query_row(params![user.0, item], |row| read_watch_state(row, 0))
             .optional()?)
@@ -510,8 +512,8 @@ impl Store {
         let mut states: HashMap<String, WatchState> = {
             let reader = self.reader();
             let mut statement = reader.prepare_cached(
-                "SELECT item, position_ticks, played, play_count, last_played FROM watch_state
-                 WHERE user_id = ?1",
+                "SELECT item, position_ticks, played, play_count, last_played, runtime_ticks
+                 FROM watch_state WHERE user_id = ?1",
             )?;
             statement
                 .query_map(params![user.0], |row| {

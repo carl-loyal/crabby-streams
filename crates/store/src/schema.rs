@@ -88,6 +88,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         writes INTEGER NOT NULL
     ) STRICT;
 ",
+    "
+    ALTER TABLE watch_state ADD COLUMN runtime_ticks INTEGER;
+",
 ];
 
 pub(crate) fn version(connection: &Connection) -> Result<usize, Error> {
