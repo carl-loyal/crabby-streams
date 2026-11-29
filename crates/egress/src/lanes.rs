@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use crabby_config::media;
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
@@ -13,7 +14,7 @@ const MIN_BACKGROUND_LANES: usize = 1;
 const CDN_REQUESTS_PER_WINDOW: NonZeroU32 = NonZeroU32::new(4).unwrap();
 const CDN_REQUEST_WINDOW: Duration = Duration::from_secs(1);
 const BACKGROUND_REQUEST_SHARE_DIVISOR: u32 = 2;
-const LONGEST_DRAINED_REST: u64 = 2 * 1024 * 1024;
+const LONGEST_DRAINED_REST: u64 = media::UPSTREAM_RANGE_BYTES;
 const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
@@ -195,18 +196,37 @@ impl Lanes {
         sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
     ) -> Result<(), Error> {
         let lane = tokio::select! {
-            lane = self.take(url, priority) => lane?,
+            biased;
             () = sender.closed() => return Ok(()),
+            lane = self.take(url, priority) => lane?,
         };
+        if sender.is_closed() {
+            return Ok(());
+        }
         let mut body = lane.range(url, start, end, size).await?;
         let mut wanted = true;
-        while let Some(chunk) = body.next().await {
-            wanted = wanted && sender.send(Ok(chunk?)).is_ok();
+        loop {
             if !wanted && body.remaining() > LONGEST_DRAINED_REST {
                 return Ok(());
             }
+            let chunk = if wanted {
+                tokio::select! {
+                    biased;
+                    chunk = body.next() => chunk,
+                    () = sender.closed() => {
+                        wanted = false;
+                        continue;
+                    }
+                }
+            } else {
+                body.next().await
+            };
+            let Some(chunk) = chunk else {
+                return Ok(());
+            };
+            let chunk = chunk?;
+            wanted = wanted && sender.send(Ok(chunk)).is_ok();
         }
-        Ok(())
     }
 }
 

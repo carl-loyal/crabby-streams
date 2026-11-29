@@ -46,9 +46,10 @@ const REFUSAL_BODY: &str = "{\"error\":\"RATE_LIMIT_EXCEEDED\"}";
 const BODY_PAUSE: Duration = Duration::from_millis(200);
 const PIECES_AFTER_A_PAUSE: usize = 2;
 const PLAYBACK_START_WAIT: Duration = Duration::from_secs(5);
+const LEFT_AT_ONCE: usize = 20;
 const SHORTEST_REFUSAL_PAUSE: Duration = Duration::from_secs(1);
-const LONG_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
-const LONG_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const LONG_ANSWER_BYTES: u64 = 4 * crabby_config::media::UPSTREAM_RANGE_BYTES;
+const LONG_FILE_BYTES: u64 = 2 * LONG_ANSWER_BYTES;
 
 fn chrome_version(profile: Profile) -> Option<u32> {
     format!("{profile:?}").strip_prefix("Chrome")?.parse().ok()
@@ -1288,6 +1289,7 @@ struct Sockets {
     file_bytes: AtomicU64,
     pause_in_body: AtomicBool,
     chunked_refusal: AtomicBool,
+    closes_in_body: AtomicUsize,
 }
 
 impl Sockets {
@@ -1375,6 +1377,16 @@ fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
                     for piece in rest.chunks(rest.len().div_ceil(PIECES_AFTER_A_PAUSE)) {
                         if sockets.pause_in_body.load(Ordering::SeqCst) {
                             tokio::time::sleep(BODY_PAUSE).await;
+                        }
+                        let closing = sockets
+                            .closes_in_body
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                                left.checked_sub(1)
+                            })
+                            .is_ok();
+                        if closing {
+                            failed = true;
+                            break;
                         }
                         if stream.write_all(piece).await.is_err() {
                             failed = true;
@@ -1723,6 +1735,24 @@ async fn a_short_rest_after_the_reader_left_is_read_so_the_lane_keeps_its_socket
     assert_eq!(opened, 1, "{opened} sockets were opened for one lane");
 }
 
+#[test]
+fn a_rest_that_breaks_after_the_reader_left_gives_back_the_lane() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let came_back = runtime.block_on(async {
+        let (sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+        sockets.closes_in_body.store(1, Ordering::SeqCst);
+        let lanes = Arc::new(test_lanes(SINGLE_LANE));
+        first_chunk_then_leave(&lanes, &url, (RANGE_BYTES, FILE_BYTES)).await;
+        let next = lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback);
+        tokio::time::timeout(PLAYBACK_START_WAIT, read_all(next)).await
+    });
+    runtime.shutdown_background();
+    came_back.expect("the lane came back after the broken rest");
+}
+
 #[tokio::test]
 async fn a_long_rest_after_the_reader_left_closes_the_socket_at_once() {
     let (sockets, url) = pausing_server(LONG_ANSWER_BYTES, LONG_FILE_BYTES).await;
@@ -1731,6 +1761,18 @@ async fn a_long_rest_after_the_reader_left_closes_the_socket_at_once() {
     tokio::time::sleep(BODY_PAUSE + CLOSE_SETTLE).await;
     let open = sockets.open.load(Ordering::SeqCst);
     assert_eq!(open, 0, "the socket stayed open to read a long rest");
+}
+
+#[tokio::test]
+async fn ranges_left_at_once_send_no_request() {
+    let (sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+    let lanes = Arc::new(test_lanes(LANE_COUNT));
+    for _ in 0..LEFT_AT_ONCE {
+        drop(lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback));
+    }
+    tokio::time::sleep(CLOSE_SETTLE).await;
+    let requests = sockets.requests.load(Ordering::SeqCst);
+    assert_eq!(requests, 0, "{requests} requests reached the server");
 }
 
 #[tokio::test]
