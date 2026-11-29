@@ -54,6 +54,8 @@ const SLOW_PIECES: usize = 30;
 const SLOW_PIECE_BYTES: u64 = 4096;
 const SLOW_PIECES_READ: u64 = 4;
 const WRITES_TO_SEE_A_CLOSE: u32 = 3;
+const QUICK_PIECES: usize = 10;
+const EARLY_PIECES_READ: u64 = 1;
 const SHORTEST_REFUSAL_PAUSE: Duration = Duration::from_secs(1);
 const LONG_ANSWER_BYTES: u64 = 4 * crate::lanes::LONGEST_DRAINED_REST;
 const LONG_FILE_BYTES: u64 = 2 * LONG_ANSWER_BYTES;
@@ -1819,22 +1821,54 @@ async fn a_long_pause_that_starts_during_the_wait_for_a_start_fails_the_wait() {
     );
 }
 
-#[tokio::test]
-async fn a_rest_too_slow_to_read_in_the_drain_time_closes_the_socket_at_once() {
-    let length = SLOW_PIECE_BYTES * SLOW_PIECES as u64;
-    let (sockets, url) = pausing_server(length, FILE_BYTES).await;
-    sockets.slow_pieces.store(SLOW_PIECES, Ordering::SeqCst);
-    let lanes = Arc::new(test_lanes(SINGLE_LANE));
-    let mut received = lanes.stream(&url, (0, length), FILE_BYTES, Priority::Playback);
+async fn leave_a_paced_range(lanes: &Arc<Lanes>, url: &str, pieces: usize, read_pieces: u64) {
+    let length = SLOW_PIECE_BYTES * pieces as u64;
+    let mut received = lanes.stream(url, (0, length), FILE_BYTES, Priority::Playback);
     let mut read = 0;
-    while read < SLOW_PIECE_BYTES * SLOW_PIECES_READ {
+    while read < SLOW_PIECE_BYTES * read_pieces {
         let chunk = received.recv().await.expect("a chunk").expect("the bytes");
         read += chunk.len() as u64;
     }
-    drop(received);
+}
+
+async fn paced_server(pieces: usize) -> (Arc<Sockets>, String) {
+    let length = SLOW_PIECE_BYTES * pieces as u64;
+    let (sockets, url) = pausing_server(length, FILE_BYTES).await;
+    sockets.slow_pieces.store(pieces, Ordering::SeqCst);
+    (sockets, url)
+}
+
+#[tokio::test]
+async fn a_rest_too_slow_to_read_in_the_drain_time_closes_the_socket_at_once() {
+    let (sockets, url) = paced_server(SLOW_PIECES).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    leave_a_paced_range(&lanes, &url, SLOW_PIECES, SLOW_PIECES_READ).await;
     tokio::time::sleep(BODY_PAUSE * WRITES_TO_SEE_A_CLOSE + CLOSE_SETTLE).await;
     let open = sockets.open.load(Ordering::SeqCst);
     assert_eq!(open, 0, "the socket stayed open to read a slow rest");
+}
+
+#[tokio::test]
+async fn a_slow_rest_left_early_closes_the_socket_once_its_rate_is_known() {
+    let (sockets, url) = paced_server(SLOW_PIECES).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    leave_a_paced_range(&lanes, &url, SLOW_PIECES, EARLY_PIECES_READ).await;
+    let known = BODY_PAUSE * u32::try_from(SLOW_PIECES_READ).expect("a few pieces");
+    tokio::time::sleep(known + BODY_PAUSE * WRITES_TO_SEE_A_CLOSE + CLOSE_SETTLE).await;
+    let open = sockets.open.load(Ordering::SeqCst);
+    assert_eq!(open, 0, "the socket stayed open to read a slow rest");
+}
+
+#[tokio::test]
+async fn a_rest_that_fits_in_the_drain_time_is_read_so_the_lane_keeps_its_socket() {
+    let (sockets, url) = paced_server(QUICK_PIECES).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    leave_a_paced_range(&lanes, &url, QUICK_PIECES, SLOW_PIECES_READ).await;
+    sockets.slow_pieces.store(0, Ordering::SeqCst);
+    let length = SLOW_PIECE_BYTES * QUICK_PIECES as u64;
+    read_all(lanes.stream(&url, (0, length), FILE_BYTES, Priority::Playback)).await;
+    let opened = sockets.opened.load(Ordering::SeqCst);
+    assert_eq!(opened, 1, "{opened} sockets were opened for one lane");
 }
 
 #[tokio::test]

@@ -248,10 +248,13 @@ impl Lanes {
                 return Ok(());
             };
             let chunk = chunk?;
+            received += chunk.len() as u64;
             if drain_until.is_some() {
+                if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
+                    return Ok(());
+                }
                 continue;
             }
-            received += chunk.len() as u64;
             if sender.send(Ok(chunk)).is_err() {
                 if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
                     return Ok(());
