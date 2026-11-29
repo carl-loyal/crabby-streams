@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,14 +16,15 @@ use crabby_media::{
 use crabby_meta::{Details, ItemKey, Meta, SeasonSummary, Source};
 use crabby_parse::Date;
 use crabby_pipeline::{
-    Cause, Cdn, Fault, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans, Stop, Timeline,
-    Transcode, Transcoders, Upstream,
+    Cause, Cdn, Fault, Feed, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans, Stop,
+    Timeline, Transcode, Transcoders, Upstream,
 };
 use crabby_sources::{Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted};
 use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 
 const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
@@ -51,6 +53,7 @@ const SLOW_OPEN: &str = "the open took too long";
 const SPECIALS_SEASON: u16 = 0;
 const MAX_SCRIPTS: usize = 8;
 const SCRIPT_LIMIT: Duration = Duration::from_secs(300);
+const PARALLEL_RANGES: usize = 8;
 const ATTACHMENT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_RESTARTS: usize = 2;
 const FONT_DIRECTORY_PREFIX: &str = "crabby-fonts-";
@@ -716,6 +719,63 @@ where
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("the media work stopped".to_owned()),
         Err(_) => Err("the media work took too long".to_owned()),
+    }
+}
+
+fn joined(parts: Vec<Bytes>) -> Bytes {
+    if parts.len() == 1 {
+        return parts.into_iter().next().unwrap_or_default();
+    }
+    Bytes::from(parts.concat())
+}
+
+async fn ranges<U: Upstream>(
+    upstream: Arc<U>,
+    wanted: Vec<Range<u64>>,
+) -> Result<Vec<Bytes>, crabby_media::Error> {
+    let permits = Arc::new(Semaphore::new(PARALLEL_RANGES));
+    let mut tasks = JoinSet::new();
+    let count = wanted.len();
+    for (position, range) in wanted.into_iter().enumerate() {
+        let upstream = Arc::clone(&upstream);
+        let permits = Arc::clone(&permits);
+        tasks.spawn(async move {
+            let _permit = permits
+                .acquire_owned()
+                .await
+                .map_err(|_| crabby_pipeline::Error::Stopped)?;
+            let length = range.end.saturating_sub(range.start);
+            let mut feed = Feed::start(upstream, None, range.start, range.end, length);
+            let mut parts = Vec::new();
+            while let Some(chunk) = feed.recv().await {
+                parts.push(chunk?.data);
+            }
+            Ok::<_, crabby_pipeline::Error>((position, joined(parts)))
+        });
+    }
+    let mut found = vec![Bytes::new(); count];
+    while let Some(done) = tasks.join_next().await {
+        let (position, data) = done
+            .map_err(|error| crabby_media::Error::Io(error.to_string()))?
+            .map_err(|error| crabby_media::Error::Io(error.to_string()))?;
+        found[position] = data;
+    }
+    Ok(found)
+}
+
+fn read_script<U: Upstream>(
+    demuxer: &mut Demuxer,
+    index: usize,
+    upstream: &Arc<U>,
+    runtime: &Handle,
+    cancel: &AtomicBool,
+) -> Result<Script, crabby_media::Error> {
+    let size = upstream.size();
+    let mut fetch =
+        |wanted: &[Range<u64>]| runtime.block_on(ranges(Arc::clone(upstream), wanted.to_vec()));
+    match crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel)? {
+        Some(script) => Ok(script),
+        None => crabby_media::read_text(demuxer, index, cancel),
     }
 }
 
@@ -1847,9 +1907,11 @@ impl<R: Releases> Playback<R> {
             return Ok(script);
         }
         let shared = Arc::clone(opened);
+        let upstream = Arc::clone(&opened.upstream);
+        let runtime = Handle::current();
         let mut flight = opened.scripts.start(index, async move {
             blocking(shared, SCRIPT_LIMIT, move |demuxer, cancel| {
-                crabby_media::read_text(demuxer, index, cancel)
+                read_script(demuxer, index, &upstream, &runtime, cancel)
                     .map(Arc::new)
                     .map_err(|error| error.to_string())
             })

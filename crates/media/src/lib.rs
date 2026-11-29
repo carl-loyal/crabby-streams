@@ -2,6 +2,7 @@ mod decide;
 mod error;
 mod ffi;
 mod hls;
+mod indexed;
 mod info;
 mod marks;
 mod overlay;
@@ -29,6 +30,7 @@ pub use decide::{
 };
 pub use error::Error;
 pub use hls::{Variant, boundaries, copy_boundaries, master_playlist, media_playlist, variant};
+pub use indexed::{Fetch, read_text_indexed};
 pub use info::{
     Attachment, Audio, Chapter, Dovi, Kind, MediaInfo, Range, StreamInfo, Subtitle, Video,
 };

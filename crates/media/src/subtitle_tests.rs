@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -24,6 +25,7 @@ const BOX: [i32; 4] = [100, 80, 120, 80];
 const INNER: [usize; 4] = [120, 100, 80, 40];
 const SAMPLED_FRAME: usize = 20;
 const LONG_CLIP_FRAMES: i64 = 150;
+const INDEXED_READ_LIMIT: u64 = 16 * 1024;
 const WHITE_LUMA: f64 = 235.0;
 const LUMA_TOLERANCE: f64 = 5.0;
 static NO_STOP: AtomicBool = AtomicBool::new(false);
@@ -502,4 +504,55 @@ fn later_image_subtitles_appear_and_clear_on_time() {
     let unchanged = |position: usize| (burned[position] - plain[position]).abs() < LUMA_TOLERANCE;
     assert!(white(burned[0]) && white(burned[2]), "{burned:?} {plain:?}");
     assert!(unchanged(1) && unchanged(3), "{burned:?} {plain:?}");
+}
+
+fn served(
+    file: &bytes::Bytes,
+    requested: &mut Vec<Range<u64>>,
+    ranges: &[Range<u64>],
+) -> Vec<bytes::Bytes> {
+    requested.extend(ranges.iter().cloned());
+    ranges
+        .iter()
+        .map(|range| {
+            let end = usize::try_from(range.end).expect("a small file");
+            let start = usize::try_from(range.start).expect("a small file");
+            file.slice(start..end)
+        })
+        .collect()
+}
+
+#[test]
+fn an_indexed_read_gives_the_same_script_as_a_full_read() {
+    let spec = long(Spec {
+        subtitles: dialogue().subtitles,
+        scripts: vec![ScriptTrack {
+            header: HEADER,
+            events: vec![(0, 1000, SIGN), (4000, 5000, SIGN)],
+        }],
+        ..Spec::h264()
+    });
+    let file = bytes::Bytes::from(build(&spec));
+    let size = u64::try_from(file.len()).expect("a size");
+    for index in [2, 3] {
+        let full = read_text(&mut demuxer(file.to_vec()), index, &NO_STOP).expect("a full read");
+        let mut requested = Vec::new();
+        let mut fetch = |ranges: &[Range<u64>]| Ok(served(&file, &mut requested, ranges));
+        let indexed = read_text_indexed(
+            &mut demuxer(file.to_vec()),
+            index,
+            size,
+            &mut fetch,
+            &NO_STOP,
+        )
+        .expect("an indexed read")
+        .expect("a usable index");
+        assert_eq!(indexed.header, full.header, "{index}");
+        assert_eq!(indexed.cues, full.cues, "{index}");
+        assert!(!indexed.cues.is_empty(), "{index}");
+        let (head, rest) = requested.split_first().expect("a head request");
+        assert_eq!(head.start, 0);
+        let later: u64 = rest.iter().map(|range| range.end - range.start).sum();
+        assert!(later < INDEXED_READ_LIMIT, "{index} {requested:?}");
+    }
 }
