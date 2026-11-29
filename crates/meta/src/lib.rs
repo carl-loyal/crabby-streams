@@ -27,7 +27,7 @@ pub use image::{ImageKind, content_type};
 pub use key::{Guid, ItemKey, Kind, LibraryKind};
 pub use library::{Libraries, Library, Localized, Page, Query, Sort, library_for, sort_name};
 pub use model::{
-    Credit, Details, Episode, ExternalIds, Genre, Images, Person, Role, SearchHit, Season,
+    Credit, Details, Episode, ExternalIds, Genre, Images, Person, Release, Role, SearchHit, Season,
     SeasonSummary, Summary,
 };
 pub use skips::{
@@ -50,6 +50,8 @@ const SKIP_ERROR_LIFETIME_SECONDS: i64 = 10 * 60;
 const LOOKUP_SLACK: usize = 8;
 const MAX_EXTRA_TITLES: usize = 200;
 const MAX_RELEASE_CHECKS: usize = 200;
+const RELEASE_WARM_BATCH: usize = 8;
+const RELEASE_LIBRARIES: [LibraryKind; 2] = [LibraryKind::Movies, LibraryKind::Anime];
 const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
 const MAX_IDLE_PAGES: usize = 3;
@@ -116,6 +118,7 @@ pub struct Meta<S> {
     people: Cache<(u32, Language), Arc<Person>>,
     genres: Cache<(Kind, Language), Arc<[Genre]>>,
     anime_flags: Cache<ItemKey, bool>,
+    releases: Cache<ItemKey, Release>,
     anime_errors: Cache<ItemKey, ()>,
     detail_errors: Cache<(ItemKey, Language), ()>,
     genre_errors: Cache<(Kind, Language), ()>,
@@ -213,6 +216,17 @@ fn write<T>(lock: &RwLock<Arc<T>>, value: T) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(value);
 }
 
+fn release_candidates(query: &Query, now: i64) -> Query {
+    Query {
+        sort: Sort::Date,
+        descending: true,
+        start: 0,
+        limit: Some(MAX_RELEASE_CHECKS),
+        dated_until: Some(date(now)),
+        ..query.clone()
+    }
+}
+
 fn title_parts(key: ItemKey) -> Result<(Kind, u32), Error> {
     match key {
         ItemKey::Movie(id) => Ok((Kind::Movie, id)),
@@ -234,6 +248,7 @@ impl<S: Source> Meta<S> {
             people: Cache::new(METADATA_ENTRIES, lifetime),
             genres: Cache::new(GENRES_CAPACITY, lifetime),
             anime_flags: Cache::new(METADATA_ENTRIES, lifetime),
+            releases: Cache::new(METADATA_ENTRIES, lifetime),
             anime_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             detail_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             genre_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
@@ -576,6 +591,9 @@ impl<S: Source> Meta<S> {
             Kind::Show => mapping.show(id).cloned(),
         };
         self.anime_flags.insert(key, details.summary.anime, now);
+        if kind == Kind::Movie {
+            self.releases.insert(key, details.release.clone(), now);
+        }
         let details = Arc::new(details);
         self.details
             .insert((key, language), Arc::clone(&details), now);
@@ -918,16 +936,8 @@ impl<S: Source> Meta<S> {
         if wanted == 0 {
             return Vec::new();
         }
-        let dated = Query {
-            sort: Sort::Date,
-            descending: true,
-            start: 0,
-            limit: Some(MAX_RELEASE_CHECKS),
-            dated_until: Some(date(now)),
-            ..query.clone()
-        };
         let candidates = self
-            .user_libraries(kinds, language, &[], &dated, now)
+            .user_libraries(kinds, language, &[], &release_candidates(query, now), now)
             .await
             .items;
         let mut found = Vec::with_capacity(wanted);
@@ -954,9 +964,46 @@ impl<S: Source> Meta<S> {
         found
     }
 
+    pub async fn warm_releases(&self, now: i64) -> usize {
+        let movies = Query {
+            kind: Some(Kind::Movie),
+            ..Query::default()
+        };
+        let candidates = self
+            .user_libraries(
+                &RELEASE_LIBRARIES,
+                Language::En,
+                &[],
+                &release_candidates(&movies, now),
+                now,
+            )
+            .await
+            .items;
+        let missing: Vec<ItemKey> = candidates
+            .iter()
+            .map(|summary| summary.key)
+            .filter(|key| self.releases.get(key, now).is_none())
+            .collect();
+        let mut loaded = 0;
+        for batch in missing.chunks(RELEASE_WARM_BATCH) {
+            let found = join::all(
+                batch
+                    .iter()
+                    .map(|key| self.details(*key, Language::En, now))
+                    .collect(),
+            )
+            .await;
+            loaded += found.iter().filter(|details| details.is_ok()).count();
+        }
+        loaded
+    }
+
     async fn released(&self, summary: &Summary, language: Language, now: i64) -> bool {
         if summary.kind() == Kind::Show {
             return true;
+        }
+        if let Some(release) = self.releases.get(&summary.key, now) {
+            return release.movie_released(summary.date.as_ref(), now);
         }
         match self.details(summary.key, language, now).await {
             Ok(details) => details.released(now),

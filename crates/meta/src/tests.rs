@@ -1277,8 +1277,8 @@ fn a_movie_is_released_at_its_first_home_release_or_ninety_days_after_cinemas() 
         .expect("the details")
     };
     let digital = details(-20, &[release(THEATRICAL, -20), release(DIGITAL, -5)]);
-    assert_eq!(digital.home_release, Some(days_from_now(-5)));
-    assert_eq!(digital.cinema_release, Some(days_from_now(-20)));
+    assert_eq!(digital.release.home, Some(days_from_now(-5)));
+    assert_eq!(digital.release.cinema, Some(days_from_now(-20)));
     assert!(digital.released(NOW));
     assert!(!details(-200, &[release(THEATRICAL, -200), release(DIGITAL, 1)]).released(NOW));
     assert!(details(-30, &[release(DIGITAL, 10), release(PHYSICAL, 0)]).released(NOW));
@@ -1334,6 +1334,40 @@ async fn the_latest_titles_are_only_released_titles() {
     );
     assert_eq!(mock.count("movie/1 "), 0);
     assert!(latest(0).await.is_empty());
+}
+
+fn movie_lookups(mock: &Mock) -> usize {
+    mock.requests()
+        .iter()
+        .filter(|request| request.starts_with("movie/") && !request.starts_with("movie/popular"))
+        .count()
+}
+
+#[tokio::test]
+async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
+    let mock = Mock::new(releases);
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    let before = movie_lookups(&mock);
+    assert_eq!(meta.warm_releases(NOW).await, 5);
+    assert_eq!(movie_lookups(&mock) - before, 5);
+    assert_eq!(mock.count("movie/1 "), 0);
+    let query = Query {
+        limit: Some(10),
+        ..Query::default()
+    };
+    let latest: Vec<ItemKey> = meta
+        .latest(&[LibraryKind::Movies], Language::De, &query, NOW)
+        .await
+        .into_iter()
+        .map(|summary| summary.key)
+        .collect();
+    assert_eq!(
+        latest,
+        [ItemKey::Movie(3), ItemKey::Movie(5), ItemKey::Movie(4)]
+    );
+    assert_eq!(meta.warm_releases(NOW).await, 0);
+    assert_eq!(movie_lookups(&mock) - before, 5);
 }
 
 #[tokio::test]

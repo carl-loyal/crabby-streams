@@ -16,8 +16,8 @@ use crate::Error;
 use crate::anime::{Verdict, verdict};
 use crate::key::{ItemKey, Kind};
 use crate::model::{
-    Credit, Details, Episode, ExternalIds, Genre, Images, Person, Role, Season, SeasonSummary,
-    Summary,
+    Credit, Details, Episode, ExternalIds, Genre, Images, Person, Release, Role, Season,
+    SeasonSummary, Summary,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -569,8 +569,10 @@ pub fn details(
             })
             .collect(),
         anime_ids: None,
-        home_release: earliest_release(value, &HOME_RELEASE_TYPES),
-        cinema_release: earliest_release(value, &CINEMA_RELEASE_TYPES),
+        release: Release {
+            home: earliest_release(value, &HOME_RELEASE_TYPES),
+            cinema: earliest_release(value, &CINEMA_RELEASE_TYPES),
+        },
         summary: main,
     })
 }

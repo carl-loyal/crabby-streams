@@ -305,6 +305,8 @@ async fn refresh_libraries<S: Source>(meta: &Meta<S>, store: &Store) -> bool {
     if let Err(error) = store.prune_failures(now).await {
         eprintln!("{NAME}: the failure marks cannot be pruned: {error}");
     }
+    let warmed = meta.warm_releases(web::now()).await;
+    eprintln!("{NAME}: loaded the release dates of {warmed} movies");
     complete
 }
 

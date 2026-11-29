@@ -108,8 +108,13 @@ pub struct Details {
     pub similar: Vec<Summary>,
     pub seasons: Vec<SeasonSummary>,
     pub anime_ids: Option<AnimeIds>,
-    pub home_release: Option<String>,
-    pub cinema_release: Option<String>,
+    pub release: Release,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Release {
+    pub home: Option<String>,
+    pub cinema: Option<String>,
 }
 
 fn on_or_before(date: Option<&String>, limit: &str) -> bool {
@@ -123,15 +128,20 @@ pub fn long_after_cinema(cinema: Option<&String>, now: i64) -> bool {
     )
 }
 
+impl Release {
+    pub fn movie_released(&self, primary: Option<&String>, now: i64) -> bool {
+        match &self.home {
+            Some(home) => on_or_before(Some(home), &crate::time::date(now)),
+            None => long_after_cinema(self.cinema.as_ref().or(primary), now),
+        }
+    }
+}
+
 impl Details {
     pub fn released(&self, now: i64) -> bool {
-        match (self.summary.kind(), &self.home_release) {
-            (Kind::Show, _) => on_or_before(self.summary.date.as_ref(), &crate::time::date(now)),
-            (Kind::Movie, Some(home)) => on_or_before(Some(home), &crate::time::date(now)),
-            (Kind::Movie, None) => long_after_cinema(
-                self.cinema_release.as_ref().or(self.summary.date.as_ref()),
-                now,
-            ),
+        match self.summary.kind() {
+            Kind::Show => on_or_before(self.summary.date.as_ref(), &crate::time::date(now)),
+            Kind::Movie => self.release.movie_released(self.summary.date.as_ref(), now),
         }
     }
 }
