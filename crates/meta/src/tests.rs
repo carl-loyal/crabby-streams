@@ -1066,12 +1066,15 @@ fn the_metadata_caches_hold_the_configured_number_of_entries() {
             NOW,
         );
         meta.anime_flags.insert(ItemKey::Movie(id), false, NOW);
+        meta.releases
+            .insert(ItemKey::Movie(id), Release::default(), NOW);
         meta.seasons
             .insert((id, 1, Language::En), Arc::clone(&season), NOW);
         meta.people
             .insert((id, Language::En), Arc::clone(&person), NOW);
     }
     assert_eq!(meta.seasons.len(), crabby_config::cache::METADATA_ENTRIES);
+    assert_eq!(meta.releases.len(), crabby_config::cache::METADATA_ENTRIES);
     assert_eq!(meta.people.len(), crabby_config::cache::METADATA_ENTRIES);
     assert_eq!(meta.details.len(), crabby_config::cache::METADATA_ENTRIES);
     assert_eq!(
@@ -1284,9 +1287,18 @@ async fn a_saved_cache_answers_after_a_restart_without_requests() {
     assert!(restarted.anime_flags.get(&MATRIX, NOW + 1).is_some());
     assert!(mock.requests().is_empty(), "{:?}", mock.requests());
     let later = Meta::new(Mock::new(|_, _| None));
+    let only_the_release = 1;
     assert_eq!(
         later
             .load(&path, NOW + lifetime())
+            .expect("the loaded cache"),
+        only_the_release
+    );
+    assert!(later.releases.get(&MATRIX, NOW + lifetime()).is_some());
+    let expired = Meta::new(Mock::new(|_, _| None));
+    assert_eq!(
+        expired
+            .load(&path, NOW + 2 * lifetime())
             .expect("the loaded cache"),
         0
     );
@@ -1480,8 +1492,28 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
         latest,
         [ItemKey::Movie(3), ItemKey::Movie(5), ItemKey::Movie(4)]
     );
-    assert_eq!(meta.warm_releases(NOW).await, 0);
+    assert_eq!(meta.warm_releases(NOW + 1).await, 5);
     assert_eq!(movie_lookups(&mock) - before, 5);
+    let next_refresh = NOW + lifetime() + 60;
+    assert_eq!(meta.warm_releases(next_refresh).await, 5);
+    assert_eq!(movie_lookups(&mock) - before, 10);
+    let after_first_expiry = NOW + 2 * lifetime() + 30;
+    let latest: Vec<ItemKey> = meta
+        .latest(
+            &[LibraryKind::Movies],
+            Language::De,
+            &query,
+            after_first_expiry,
+        )
+        .await
+        .into_iter()
+        .map(|summary| summary.key)
+        .collect();
+    assert_eq!(
+        latest,
+        [ItemKey::Movie(3), ItemKey::Movie(5), ItemKey::Movie(4)]
+    );
+    assert_eq!(movie_lookups(&mock) - before, 10);
 }
 
 #[tokio::test]

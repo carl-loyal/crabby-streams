@@ -53,6 +53,7 @@ const LOOKUP_SLACK: usize = 8;
 const MAX_EXTRA_TITLES: usize = 200;
 const MAX_RELEASE_CHECKS: usize = 200;
 const RELEASE_WARM_BATCH: usize = 8;
+const RELEASE_LIFETIME_REFRESHES: i64 = 2;
 const RELEASE_LIBRARIES: [LibraryKind; 2] = [LibraryKind::Movies, LibraryKind::Anime];
 const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
@@ -250,7 +251,10 @@ impl<S: Source> Meta<S> {
             people: Cache::new(METADATA_ENTRIES, lifetime),
             genres: Cache::new(GENRES_CAPACITY, lifetime),
             anime_flags: Cache::new(METADATA_ENTRIES, lifetime),
-            releases: Cache::new(METADATA_ENTRIES, lifetime),
+            releases: Cache::new(
+                METADATA_ENTRIES,
+                lifetime.saturating_mul(RELEASE_LIFETIME_REFRESHES),
+            ),
             anime_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             detail_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             genre_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
@@ -984,21 +988,20 @@ impl<S: Source> Meta<S> {
             )
             .await
             .items;
-        let missing: Vec<ItemKey> = candidates
-            .iter()
-            .map(|summary| summary.key)
-            .filter(|key| self.releases.get(key, now).is_none())
-            .collect();
         let mut loaded = 0;
-        for batch in missing.chunks(RELEASE_WARM_BATCH) {
+        for batch in candidates.chunks(RELEASE_WARM_BATCH) {
             let found = join::all(
                 batch
                     .iter()
-                    .map(|key| self.details(*key, Language::En, now))
+                    .map(|summary| self.details(summary.key, Language::En, now))
                     .collect(),
             )
             .await;
-            loaded += found.iter().filter(|details| details.is_ok()).count();
+            for details in found.into_iter().flatten() {
+                self.releases
+                    .insert(details.summary.key, details.release.clone(), now);
+                loaded += 1;
+            }
         }
         loaded
     }
