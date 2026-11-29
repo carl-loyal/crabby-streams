@@ -32,6 +32,9 @@ const BLURAY_TRANSPORT_PACKET: usize = 192;
 const BLURAY_TIMESTAMP: usize = 4;
 const OLD_RAR_FIRST: u32 = 1;
 const OLD_RAR_SECOND_LETTER: u32 = 101;
+const RECOVERY_SUFFIX: &str = ".par2";
+const RECOVERY_VOLUME: &str = ".vol";
+const RECOVERY_COUNT: char = '+';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -47,6 +50,22 @@ pub struct Set {
     pub name: String,
     pub files: Vec<usize>,
     pub encoded_size: u64,
+}
+
+pub fn recovery_blocks(files: &[NzbFile]) -> u64 {
+    files
+        .iter()
+        .filter_map(|file| volume_blocks(file.name()))
+        .map(u64::from)
+        .sum()
+}
+
+fn volume_blocks(name: &str) -> Option<u32> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(RECOVERY_SUFFIX)?;
+    let (_, volume) = stem.rsplit_once(RECOVERY_VOLUME)?;
+    let (_, count) = volume.split_once(RECOVERY_COUNT)?;
+    digits(count)
 }
 
 fn extension_of(name: &str) -> Option<(&str, &str)> {

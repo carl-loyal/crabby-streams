@@ -1093,3 +1093,20 @@ async fn articles_decode_across_every_read_boundary() {
         assert_eq!(article.data.as_ref(), second.as_slice(), "step {step}");
     }
 }
+
+#[test]
+fn recovery_blocks_are_counted_from_the_par2_volume_names() {
+    let file = |subject: &str| NzbFile {
+        subject: subject.to_owned(),
+        segments: Vec::new(),
+    };
+    let files = vec![
+        file("[4/9] - \"4LZjy6ozjnc45ZZ3Y.par2\" yEnc  6876 (1/1)"),
+        file("[5/9] - \"4LZjy6ozjnc45ZZ3Y.vol00+01.par2\" yEnc (1/8)"),
+        file("[8/9] - \"4LZjy6ozjnc45ZZ3Y.vol07+08.PAR2\" yEnc (1/59)"),
+        file("[9/9] - \"Show.vol01.par2\" yEnc (1/2)"),
+        file("[1/9] - \"4LZjy6ozjnc45ZZ3Y.7z.001\" yEnc (1/732)"),
+    ];
+    assert_eq!(recovery_blocks(&files), 9);
+    assert_eq!(recovery_blocks(&files[..1]), 0);
+}

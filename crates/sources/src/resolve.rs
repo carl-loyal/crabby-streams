@@ -10,7 +10,7 @@ use crabby_usenet::{Connect, NewsServer, Pool};
 use tokio::time::{Instant, sleep};
 
 use crate::Error;
-use crate::direct::{Direct, direct};
+use crate::direct::{Direct, direct, repairable};
 use crate::http::{Call, Http};
 use crate::links::{Link, Links};
 use crate::model::{Found, Identity, InfoHash, Wanted};
@@ -424,7 +424,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             let hint = found.filename.as_deref();
             match direct(pool, &nzb, wanted, hint).await {
                 Ok(direct) => return Ok(Usenet::Direct(direct)),
-                Err(error @ Error::Incomplete(_)) if stored.is_none() => return Err(error),
+                Err(error @ Error::Incomplete(_)) if stored.is_none() && !repairable(&nzb) => {
+                    return Err(error);
+                }
                 Err(_) => {}
             }
         }

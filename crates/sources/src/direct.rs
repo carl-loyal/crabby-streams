@@ -3,7 +3,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crabby_egress::Bytes;
-use crabby_usenet::{Connect, Error as UsenetError, Kind, Media, Pool, missing, open, sets};
+use crabby_usenet::{
+    Connect, Error as UsenetError, Kind, Media, Pool, missing, open, recovery_blocks, sets,
+};
 
 use crate::Error;
 use crate::model::Wanted;
@@ -48,6 +50,10 @@ impl<C: Connect> Direct<C> {
             .await
             .map_err(Error::Usenet)
     }
+}
+
+pub fn repairable(nzb: &[u8]) -> bool {
+    parse_nzb(&String::from_utf8_lossy(nzb)).is_ok_and(|files| recovery_blocks(&files) > 0)
 }
 
 pub async fn direct<C: Connect>(
