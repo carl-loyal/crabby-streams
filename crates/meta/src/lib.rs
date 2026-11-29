@@ -26,7 +26,9 @@ use serde_json::Value;
 pub use anime::{AnimeEpisode, AnimeIds, Mapping, Numbering, Verdict, verdict};
 pub use image::{ImageKind, content_type};
 pub use key::{Guid, ItemKey, Kind, LibraryKind};
-pub use library::{Libraries, Library, Localized, Page, Query, Sort, library_for, sort_name};
+pub use library::{
+    Libraries, Library, Localized, Page, Query, Sort, library_for, name_key, sort_name,
+};
 pub use model::{
     Credit, Details, Episode, ExternalIds, Genre, Images, Person, Release, Role, SearchHit, Season,
     SeasonSummary, Summary,

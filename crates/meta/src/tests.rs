@@ -818,6 +818,14 @@ fn name_filters_use_the_sort_name() {
         item(3, "9 Lives", "2010-01-01", &[18], 7.0),
         item(4, "banana", "2001-06-01", &[35], 6.0),
         item(5, "Tomato", "2002-06-01", &[35], 6.0),
+        item(6, "\u{c4}rger im \u{dc}berfluss", "2003-06-01", &[35], 6.0),
+        item(
+            7,
+            "\u{423}\u{43b}\u{438}\u{446}\u{430}",
+            "2004-06-01",
+            &[35],
+            6.0,
+        ),
     ];
     let ids = |query: Query| -> Vec<u32> {
         library::run(
@@ -839,13 +847,16 @@ fn name_filters_use_the_sort_name() {
     assert_eq!(ids(prefix("z")), vec![1]);
     assert_eq!(ids(prefix("t")), vec![5]);
     assert_eq!(ids(prefix("b")), vec![4]);
+    assert_eq!(ids(prefix("a")), vec![2, 6]);
     assert_eq!(
         ids(Query {
             name_before: Some("a".into()),
             ..Query::default()
         }),
-        vec![3]
+        vec![7, 3]
     );
+    assert_eq!(ids(Query::default()), vec![7, 3, 2, 6, 4, 5, 1]);
+    assert_eq!(name_key(" \u{c9}t\u{e9} \u{17d}"), "ete z");
     assert_eq!(
         ids(Query {
             name_from: Some("t".into()),

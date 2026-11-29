@@ -8,6 +8,12 @@ use crate::key::{ItemKey, Kind, LibraryKind};
 use crate::model::Summary;
 
 const ARTICLES: [&str; 6] = ["the ", "a ", "an ", "der ", "die ", "das "];
+const LATIN_1_START: u32 = 0xC0;
+const LATIN_1_LETTERS: &[u8; 64] =
+    b"aaaaaaaceeeeiiiidnooooo*ouuuuytsaaaaaaaceeeeiiiidnooooo*ouuuuyty";
+const LATIN_EXTENDED_START: u32 = 0x100;
+const LATIN_EXTENDED_LETTERS: &[u8; 128] = b"aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
+const NOT_A_LETTER: u8 = b'*';
 const SHUFFLE_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
 const SHUFFLE_INCREMENT: u64 = 1_442_695_040_888_963_407;
 const SHUFFLE_SHIFT: u32 = 33;
@@ -126,8 +132,35 @@ pub struct Page {
     pub total: usize,
 }
 
+fn fold_letter(letter: char) -> char {
+    let point = u32::from(letter);
+    let folded = [
+        (LATIN_1_START, LATIN_1_LETTERS.as_slice()),
+        (LATIN_EXTENDED_START, LATIN_EXTENDED_LETTERS.as_slice()),
+    ]
+    .iter()
+    .find_map(|(start, letters)| {
+        let offset = usize::try_from(point.checked_sub(*start)?).ok()?;
+        letters.get(offset).copied()
+    })
+    .filter(|folded| *folded != NOT_A_LETTER);
+    folded.map_or(letter, char::from)
+}
+
+pub fn name_key(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .map(fold_letter)
+        .collect()
+}
+
+fn name_rank(name: &str) -> (bool, &str) {
+    (name.starts_with(|first: char| first.is_ascii()), name)
+}
+
 pub fn sort_name(title: &str) -> String {
-    let lower = title.trim().to_lowercase();
+    let lower = name_key(title);
     ARTICLES
         .iter()
         .find_map(|article| lower.strip_prefix(article))
@@ -161,11 +194,11 @@ fn matches(summary: &Summary, query: &Query, search: Option<&str>) -> bool {
         || query
             .name_from
             .as_ref()
-            .is_some_and(|from| summary.sort_name.as_str() < from.as_str())
+            .is_some_and(|from| name_rank(&summary.sort_name) < name_rank(from))
         || query
             .name_before
             .as_ref()
-            .is_some_and(|before| summary.sort_name.as_str() >= before.as_str())
+            .is_some_and(|before| name_rank(&summary.sort_name) >= name_rank(before))
     {
         return false;
     }
@@ -204,7 +237,7 @@ pub fn run(items: Vec<&Summary>, query: &Query) -> Page {
     let compare = |left: &(usize, &Summary), right: &(usize, &Summary)| -> Ordering {
         let ordering = match query.sort {
             Sort::Listed => left.0.cmp(&right.0),
-            Sort::Name => left.1.sort_name.cmp(&right.1.sort_name),
+            Sort::Name => name_rank(&left.1.sort_name).cmp(&name_rank(&right.1.sort_name)),
             Sort::Date => left.1.date.cmp(&right.1.date),
             Sort::Rating => left
                 .1

@@ -58,7 +58,7 @@ impl Params {
     }
 
     fn name(&self, name: &str) -> Option<String> {
-        self.text(name).map(str::to_lowercase)
+        self.text(name).map(crabby_meta::name_key)
     }
 
     fn number<T: FromStr>(&self, name: &str) -> Option<T> {
