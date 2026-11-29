@@ -7,6 +7,7 @@ mod links;
 mod model;
 mod multipart;
 mod nzb;
+mod nzb_keys;
 mod pick;
 mod resolve;
 mod search;

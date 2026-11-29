@@ -3,9 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use btls::hash::{MessageDigest, hash};
 use crabby_config::{cache, torbox};
-use crabby_egress::Bytes;
 use crabby_store::{DownloadKind, Store};
 use crabby_usenet::{Connect, NewsServer, Pool};
 use tokio::time::{Instant, sleep};
@@ -14,7 +12,8 @@ use crate::Error;
 use crate::direct::{Direct, direct};
 use crate::http::{Call, Http};
 use crate::links::{Link, Links};
-use crate::model::{Found, Identity, InfoHash, Wanted, hex};
+use crate::model::{Found, Identity, InfoHash, Wanted};
+use crate::nzb_keys::{NzbKeys, cache_keys};
 use crate::pick::pick;
 use crate::torbox::{Download, TorBox};
 
@@ -58,6 +57,7 @@ pub struct Resolver<H, C: Connect = NewsServer> {
     http: Arc<H>,
     store: Arc<Store>,
     links: Links,
+    nzb_keys: NzbKeys,
     poll: Duration,
     direct: Option<Arc<Pool<C>>>,
 }
@@ -69,6 +69,7 @@ impl<H: Http> Resolver<H> {
             http,
             store,
             links: Links::new(cache::LINK_ENTRIES),
+            nzb_keys: NzbKeys::default(),
             poll: POLL_INTERVAL,
             direct: None,
         }
@@ -86,6 +87,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             http: self.http,
             store: self.store,
             links: self.links,
+            nzb_keys: self.nzb_keys,
             poll: self.poll,
             direct: Some(pool),
         }
@@ -96,6 +98,64 @@ impl<H: Http, C: Connect> Resolver<H, C> {
     }
 
     pub async fn mark_cached(&self, found: &mut [Found]) -> Result<(), Error> {
+        let torrents = self.mark_torrents(found).await;
+        let usenet = self.mark_usenet(found).await;
+        torrents.and(usenet)
+    }
+
+    async fn mark_usenet(&self, found: &mut [Found]) -> Result<(), Error> {
+        let mut owned = Vec::new();
+        let mut remembered = Vec::new();
+        for (index, item) in found.iter().enumerate() {
+            let Identity::Nzb(identity) = &item.identity else {
+                continue;
+            };
+            if let Some(added) = self
+                .store
+                .download_by_hash(DownloadKind::Usenet, identity)?
+            {
+                owned.push((index, added.remote_id));
+            }
+            if let Some(keys) = self.nzb_keys.get(identity) {
+                remembered.push((index, keys));
+            }
+        }
+        let mut result = Ok(());
+        if !owned.is_empty() {
+            match self.torbox.downloads(DownloadKind::Usenet).await {
+                Ok(downloads) => {
+                    let ready: HashSet<i64> = downloads
+                        .into_iter()
+                        .filter(|download| download.ready)
+                        .map(|download| download.id)
+                        .collect();
+                    for (index, id) in owned {
+                        found[index].cached |= ready.contains(&id);
+                    }
+                }
+                Err(error) => result = Err(error),
+            }
+        }
+        let mut keys: Vec<String> = remembered
+            .iter()
+            .flat_map(|(_, keys)| keys.iter().cloned())
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        if !keys.is_empty() {
+            match self.torbox.usenet_cached(&keys).await {
+                Ok(cached) => {
+                    for (index, keys) in remembered {
+                        found[index].cached |= keys.iter().any(|key| cached.contains(key));
+                    }
+                }
+                Err(error) => result = result.and(Err(error)),
+            }
+        }
+        result
+    }
+
+    async fn mark_torrents(&self, found: &mut [Found]) -> Result<(), Error> {
         let mut hashes: Vec<InfoHash> = found
             .iter()
             .filter_map(|item| match item.identity {
@@ -277,7 +337,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         if reply.status != HTTP_OK {
             return Err(Error::Status(reply.status));
         }
-        let cached = self.usenet_cached(&reply.body).await;
+        let keys = cache_keys(&reply.body);
+        let cached = self.usenet_cached(&keys).await;
+        self.nzb_keys.insert(identity, keys);
         if !cached && let Some(pool) = &self.direct {
             let hint = found.filename.as_deref();
             match direct(pool, &reply.body, wanted, hint).await {
@@ -296,15 +358,13 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         Ok(Usenet::Download { id, cached })
     }
 
-    async fn usenet_cached(&self, nzb: &Bytes) -> bool {
-        let Ok(digest) = hash(MessageDigest::md5(), nzb) else {
-            return false;
-        };
-        let key = hex(&digest);
-        self.torbox
-            .usenet_cached(std::slice::from_ref(&key))
-            .await
-            .is_ok_and(|cached| cached.contains(&key))
+    async fn usenet_cached(&self, keys: &[String]) -> bool {
+        !keys.is_empty()
+            && self
+                .torbox
+                .usenet_cached(keys)
+                .await
+                .is_ok_and(|cached| keys.iter().any(|key| cached.contains(key)))
     }
 
     async fn ready(&self, kind: DownloadKind, id: i64, wait: Duration) -> Result<Download, Error> {

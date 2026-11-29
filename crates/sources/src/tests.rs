@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use crate::limits::{Limits, for_route};
 use crate::links::Links;
 use crate::model::{Sink, take};
 use crate::multipart::Form;
+use crate::nzb_keys::cache_keys;
 use crate::pick::pick;
 use crate::torznab::{id_phases, parse, text_requests};
 use crate::*;
@@ -1643,6 +1644,110 @@ fn movie_release() -> Found {
         }),
         ..found("Movie.2020.1080p.WEB-DL", Identity::nzb(NZB_LINK))
     }
+}
+
+fn md5_text(text: &str) -> String {
+    let digest =
+        btls::hash::hash(btls::hash::MessageDigest::md5(), text.as_bytes()).expect("a digest");
+    crate::model::hex(&digest)
+}
+
+#[test]
+fn the_cache_keys_of_an_nzb_are_its_md5_and_the_md5_of_first_message_ids() {
+    let nzb = movie_nzb();
+    let keys = cache_keys(nzb.as_bytes());
+    assert!(keys.contains(&md5_text(&nzb)));
+    assert!(keys.contains(&md5_text("part1@test")));
+    assert!(!keys.contains(&md5_text("part2@test")));
+    assert!(
+        keys.iter()
+            .all(|key| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    );
+    assert_eq!(cache_keys(b"not xml"), vec![md5_text("not xml")]);
+}
+
+#[tokio::test]
+async fn a_grabbed_nzb_gets_its_cache_status_from_its_message_ids() {
+    let directory = TestDirectory::new();
+    let cached_now = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cached_now);
+    let message_key = md5_text("part1@test");
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, movie_nzb())
+        } else if url.ends_with("usenet/checkcached") {
+            if flag.load(Ordering::SeqCst) && body_text(call).contains(&message_key) {
+                data(json!([{"hash": message_key.to_ascii_uppercase(), "name": "x", "size": 1}]))
+            } else {
+                data(json!([]))
+            }
+        } else {
+            reply(404, "")
+        }
+    });
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
+    let mut releases = vec![movie_release()];
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    assert!(!releases[0].cached);
+    assert_eq!(mock.count("usenet/checkcached"), 0);
+    let resolved = resolver
+        .resolve(&releases[0], Wanted::Movie, NOW)
+        .await
+        .expect("a source");
+    assert!(matches!(resolved, Resolved::Direct(_)));
+    assert_eq!(mock.count("usenet/checkcached"), 1);
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    assert!(!releases[0].cached);
+    cached_now.store(true, Ordering::SeqCst);
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    assert!(releases[0].cached);
+    assert_eq!(mock.count("usenet/checkcached"), 3);
+    let grabs = mock
+        .calls()
+        .iter()
+        .filter(|call| call.url.starts_with("https://indexer.example.org/"))
+        .count();
+    assert_eq!(grabs, 1);
+}
+
+#[tokio::test]
+async fn a_ready_usenet_download_of_the_account_marks_its_release_cached() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        if call.url.ends_with("usenet/mylist") && parameter(call, "id").is_none() {
+            data(json!([
+                {"id": 9, "hash": "h", "download_present": true, "files": []},
+                {"id": 10, "hash": "g", "download_present": false, "files": []}
+            ]))
+        } else {
+            reply(404, "")
+        }
+    });
+    let store = directory.store();
+    let ready = movie_release();
+    let waiting = Found {
+        identity: Identity::nzb("https://indexer.example.org/waiting"),
+        ..movie_release()
+    };
+    let other = Found {
+        identity: Identity::nzb("https://indexer.example.org/other"),
+        ..movie_release()
+    };
+    for (release, id) in [(&ready, 9), (&waiting, 10)] {
+        store
+            .add_download(DownloadKind::Usenet, id, &release.identity.text(), NOW)
+            .await
+            .expect("stored");
+    }
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let mut releases = vec![ready, waiting, other];
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    let marks: Vec<bool> = releases.iter().map(|release| release.cached).collect();
+    assert_eq!(marks, [true, false, false]);
+    assert_eq!(mock.count("usenet/mylist"), 1);
+    assert_eq!(mock.count("checkcached"), 0);
 }
 
 #[test]
