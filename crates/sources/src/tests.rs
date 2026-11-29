@@ -846,6 +846,46 @@ fn account(ready_after: usize) -> impl Fn(&Call) -> Reply + Send + Sync + 'stati
 }
 
 #[tokio::test]
+async fn a_finished_download_without_files_is_still_processing() {
+    let directory = TestDirectory::new();
+    let polls = AtomicUsize::new(0);
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            data(json!([]))
+        } else if url.ends_with("torrents/createtorrent") {
+            data(json!({"torrent_id": 77, "hash": HASH, "auth_id": "x"}))
+        } else if url.ends_with("torrents/mylist") && polls.fetch_add(1, Ordering::SeqCst) == 0 {
+            data(
+                json!({"id": 77, "hash": HASH, "download_state": "processing", "download_present": false, "download_finished": true, "files": []}),
+            )
+        } else if url.ends_with("torrents/mylist") {
+            data(
+                json!({"id": 77, "hash": HASH, "download_state": "completed", "download_present": true, "download_finished": true, "files": torrent_files()}),
+            )
+        } else if url.ends_with("torrents/requestdl") {
+            data(json!("https://cdn.example.org/processed"))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver =
+        Resolver::new(Arc::clone(&mock), directory.store()).with_poll(Duration::from_millis(1));
+    let link = resolver
+        .resolve(
+            &found("Show.S01", Identity::Torrent(hash())),
+            episode(),
+            NOW,
+        )
+        .await
+        .expect("a link")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.download, 77);
+    assert_eq!(mock.count("torrents/mylist"), 3);
+}
+
+#[tokio::test]
 async fn a_torrent_is_added_waited_for_and_linked() {
     let directory = TestDirectory::new();
     let store = directory.store();
@@ -1915,7 +1955,7 @@ async fn a_ready_usenet_download_of_the_account_marks_its_release_cached() {
     let mock = Mock::new(|call| {
         if call.url.ends_with("usenet/mylist") && parameter(call, "id").is_none() {
             data(json!([
-                {"id": 9, "hash": "h", "download_present": true, "files": []},
+                {"id": 9, "hash": "h", "download_present": true, "files": [{"id": 1, "name": MOVIE_NAME, "size": 5}]},
                 {"id": 10, "hash": "g", "download_present": false, "files": []}
             ]))
         } else {

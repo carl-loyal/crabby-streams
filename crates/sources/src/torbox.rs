@@ -98,17 +98,19 @@ fn file(value: &Value) -> Option<RemoteFile> {
 fn download(value: &Value) -> Option<Download> {
     let state = text(value, "download_state").to_ascii_lowercase();
     let failed = FAILED_STATES.iter().any(|prefix| state.starts_with(prefix));
+    let files: Vec<RemoteFile> = value
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| files.iter().filter_map(file).collect())
+        .unwrap_or_default();
+    let complete = flag(value, "download_present") || flag(value, "download_finished");
     Some(Download {
         id: integer(value, "id")?,
         hash: text(value, "hash").to_ascii_lowercase(),
         name: text(value, "name"),
-        ready: !failed && (flag(value, "download_present") || flag(value, "download_finished")),
+        ready: !failed && complete && !files.is_empty(),
         failed,
-        files: value
-            .get("files")
-            .and_then(Value::as_array)
-            .map(|files| files.iter().filter_map(file).collect())
-            .unwrap_or_default(),
+        files,
     })
 }
 
