@@ -1371,3 +1371,21 @@ async fn background_requests_leave_lanes_for_playback() {
         .expect("a free background lane")
         .expect("a lane");
 }
+
+#[test]
+fn cdn_lanes_try_version_four_addresses_first() {
+    let resolved: Vec<SocketAddr> = [
+        "[2001:db8::1]:443",
+        "192.0.2.1:443",
+        "[2001:db8::2]:443",
+        "192.0.2.2:443",
+    ]
+    .iter()
+    .map(|address| address.parse().expect("an address"))
+    .collect();
+    let ordered = crate::client::version_four_first(resolved.iter().copied());
+    assert_eq!(
+        ordered,
+        [resolved[1], resolved[3], resolved[0], resolved[2]]
+    );
+}

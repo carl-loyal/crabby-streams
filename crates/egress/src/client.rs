@@ -1,4 +1,5 @@
 use std::fmt;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -25,6 +26,7 @@ include!(concat!(env!("OUT_DIR"), "/profile.rs"));
 
 const ANONYMOUS_REDIRECTS: usize = 5;
 const NO_POOLED_CONNECTIONS: usize = 0;
+const SCHEME_PORT: u16 = 0;
 const HAPPY_EYEBALLS_FALLBACK: Duration = Duration::from_millis(300);
 const PROGRAM_USER_AGENT: &str = concat!("crabby-streams/", env!("CARGO_PKG_VERSION"));
 const INDEXER_KEY_PARAMETER: &str = "apikey";
@@ -291,11 +293,31 @@ fn indexer_builder(indexer: &Indexer) -> wreq::ClientBuilder {
     connecting(Persona::indexer(indexer), AddressOrder::indexer(indexer))
 }
 
+pub(crate) fn version_four_first(addresses: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut addresses: Vec<SocketAddr> = addresses.collect();
+    addresses.sort_by_key(SocketAddr::is_ipv6);
+    addresses
+}
+
+struct VersionFourFirst;
+
+impl wreq::dns::Resolve for VersionFourFirst {
+    fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((host, SCHEME_PORT)).await?;
+            let addresses: wreq::dns::Addrs = Box::new(version_four_first(found).into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
 fn lane_builder(persona: Persona) -> wreq::ClientBuilder {
     builder(persona)
         .redirect(Policy::custom(follow_public_https))
         .pool_max_idle_per_host(NO_POOLED_CONNECTIONS)
         .tcp_happy_eyeballs_timeout(None)
+        .dns_resolver(VersionFourFirst)
 }
 
 fn builder(persona: Persona) -> wreq::ClientBuilder {
