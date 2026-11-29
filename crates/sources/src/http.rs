@@ -7,7 +7,7 @@ use crabby_egress::header::HeaderValue;
 use crabby_egress::{Anonymous, Bytes, Credentialed, Method, Persona, retry_after};
 
 use crate::Error;
-use crate::limits::Limits;
+use crate::limits::{self, Limits};
 
 const TOKEN_PARAMETER: &str = "token";
 const SEARCH_KEY_PARAMETER: &str = "apikey";
@@ -135,14 +135,6 @@ impl Live {
 
 impl Http for Live {
     async fn send(&self, call: Call) -> Result<Reply, Error> {
-        let limits = match call.route {
-            Route::Indexer(position) => self.limits.get(position),
-            _ => None,
-        };
-        let _permit = match limits {
-            Some(limits) => limits.admit(call.grab).await?,
-            None => None,
-        };
         let method = call.method;
         let url = call.url.as_str();
         let request = match call.route {
@@ -170,6 +162,10 @@ impl Http for Live {
         if let Some(timeout) = call.timeout {
             request = request.timeout(timeout);
         }
+        let _permit = match limits::for_route(&self.limits, call.route) {
+            Some(limits) => limits.admit(call.grab).await?,
+            None => None,
+        };
         let response = request.send().await.map_err(transport)?;
         let status = response.status().as_u16();
         let retry_after = retry_after(response.headers(), SystemTime::now());

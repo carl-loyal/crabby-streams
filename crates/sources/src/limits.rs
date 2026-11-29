@@ -6,8 +6,16 @@ use crabby_egress::{RateLimiter, try_acquire_all};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::Error;
+use crate::http::Route;
 
 const DAY: Duration = Duration::from_secs(86_400);
+
+pub fn for_route(limits: &[Limits], route: Route) -> Option<&Limits> {
+    match route {
+        Route::Indexer(position) => limits.get(position),
+        _ => None,
+    }
+}
 
 pub struct Limits {
     concurrent: Option<Semaphore>,

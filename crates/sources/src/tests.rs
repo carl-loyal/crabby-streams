@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 
 use crate::date::rfc2822;
-use crate::limits::Limits;
+use crate::limits::{Limits, for_route};
 use crate::links::Links;
 use crate::model::{Sink, take};
 use crate::multipart::Form;
@@ -2129,6 +2129,21 @@ async fn an_indexer_quota_counts_grabs_as_requests_and_renews_after_a_day() {
     assert_eq!(limits.admit(false).await.err(), Some(Error::Quota));
     tokio::time::advance(DAY).await;
     drop(limits.admit(true).await.expect("a grab on the next day"));
+}
+
+#[test]
+fn only_an_indexer_route_has_the_limits_of_its_indexer() {
+    let configured = [limits(Some(1), None, None)];
+    assert!(for_route(&configured, Route::Indexer(0)).is_some());
+    assert!(for_route(&configured, Route::Indexer(1)).is_none());
+    for route in [
+        Route::TorBox,
+        Route::TorBoxToken,
+        Route::TorBoxSearch,
+        Route::Public,
+    ] {
+        assert!(for_route(&configured, route).is_none());
+    }
 }
 
 #[tokio::test]
