@@ -257,8 +257,35 @@ fn dotnet(persona: Persona) -> wreq::ClientBuilder {
     }
 }
 
-pub(crate) fn fallback_delay(happy_eyeballs: bool) -> Option<Duration> {
-    happy_eyeballs.then_some(HAPPY_EYEBALLS_FALLBACK)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressOrder {
+    Race,
+    Sequential,
+}
+
+impl AddressOrder {
+    pub fn indexer(indexer: &Indexer) -> Self {
+        if indexer.happy_eyeballs {
+            Self::Race
+        } else {
+            Self::Sequential
+        }
+    }
+
+    fn fallback_delay(self) -> Option<Duration> {
+        match self {
+            Self::Race => Some(HAPPY_EYEBALLS_FALLBACK),
+            Self::Sequential => None,
+        }
+    }
+}
+
+fn connecting(persona: Persona, order: AddressOrder) -> wreq::ClientBuilder {
+    builder(persona).tcp_happy_eyeballs_timeout(order.fallback_delay())
+}
+
+fn indexer_builder(indexer: &Indexer) -> wreq::ClientBuilder {
+    connecting(Persona::indexer(indexer), AddressOrder::indexer(indexer))
 }
 
 fn builder(persona: Persona) -> wreq::ClientBuilder {
@@ -680,8 +707,7 @@ impl Anonymous {
 
     pub fn indexer(indexer: &Indexer) -> Result<Self, Error> {
         let client = build(
-            builder(Persona::indexer(indexer))
-                .tcp_happy_eyeballs_timeout(fallback_delay(indexer.happy_eyeballs))
+            indexer_builder(indexer)
                 .https_only(true)
                 .redirect(Policy::custom(follow_public_https)),
         )?;
@@ -765,6 +791,23 @@ impl Anonymous {
     }
 
     #[cfg(test)]
+    pub(crate) fn for_indexer_tests(
+        indexer: &Indexer,
+        name: &'static str,
+        addresses: &[std::net::SocketAddr],
+    ) -> Result<Self, Error> {
+        let client = build(
+            indexer_builder(indexer)
+                .resolve_to_addrs(name, addresses.iter().copied())
+                .redirect(Policy::none()),
+        )?;
+        Ok(Self {
+            client,
+            public_only: false,
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn for_named_tests(
         persona: Persona,
         name: &'static str,
@@ -785,6 +828,7 @@ impl Anonymous {
 pub struct Credentialed {
     clients: Vec<(Persona, wreq::Client)>,
     origins: Vec<(Origin, Persona)>,
+    order: AddressOrder,
     secret: Secret,
     placement: Placement,
 }
@@ -794,6 +838,7 @@ impl fmt::Debug for Credentialed {
         formatter
             .debug_struct("Credentialed")
             .field("origins", &self.origins)
+            .field("order", &self.order)
             .field("secret", &self.secret)
             .field("placement", &self.placement)
             .finish_non_exhaustive()
@@ -805,7 +850,7 @@ impl Credentialed {
         origins: Vec<(Origin, Persona)>,
         secret: Secret,
         placement: Placement,
-        happy_eyeballs: bool,
+        order: AddressOrder,
     ) -> Result<Self, Error> {
         if origins.iter().any(|(origin, _)| origin.scheme != HTTPS) {
             return Err(Error::InsecureScheme);
@@ -814,8 +859,7 @@ impl Credentialed {
         for &(_, persona) in &origins {
             if clients.iter().all(|(known, _)| *known != persona) {
                 let client = build(
-                    builder(persona)
-                        .tcp_happy_eyeballs_timeout(fallback_delay(happy_eyeballs))
+                    connecting(persona, order)
                         .redirect(Policy::none())
                         .https_only(true)
                         .timeout(timeouts::REQUEST),
@@ -826,6 +870,7 @@ impl Credentialed {
         Ok(Self {
             clients,
             origins,
+            order,
             secret,
             placement,
         })
@@ -844,7 +889,7 @@ impl Credentialed {
                 (Origin::of_host(host), persona)
             })
             .collect();
-        Self::new(origins, api_key, Placement::Bearer, true)
+        Self::new(origins, api_key, Placement::Bearer, AddressOrder::Race)
     }
 
     pub fn tmdb(read_token: Secret) -> Result<Self, Error> {
@@ -852,7 +897,7 @@ impl Credentialed {
             vec![(Origin::of_base(tmdb::API_URL)?, Persona::MetadataLibrary)],
             read_token,
             Placement::Bearer,
-            true,
+            AddressOrder::Race,
         )
     }
 
@@ -864,7 +909,7 @@ impl Credentialed {
             )],
             key.key,
             Placement::Query(INDEXER_KEY_PARAMETER),
-            key.indexer.happy_eyeballs,
+            AddressOrder::indexer(&key.indexer),
         )
     }
 
@@ -875,7 +920,7 @@ impl Credentialed {
             vec![(origin, Persona::MediaServer)],
             client_secret,
             Placement::Basic(oidc::CLIENT_ID),
-            true,
+            AddressOrder::Race,
         )
     }
 
@@ -912,6 +957,11 @@ impl Credentialed {
     #[cfg(test)]
     pub(crate) fn persona(&self, url: &str) -> Option<Persona> {
         self.persona_for(&parse(url).ok()?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn address_order(&self) -> AddressOrder {
+        self.order
     }
 
     pub fn request(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
@@ -978,6 +1028,7 @@ impl Credentialed {
         Ok(Self {
             clients: vec![(Persona::Browser, client)],
             origins,
+            order: AddressOrder::Race,
             secret,
             placement,
         })

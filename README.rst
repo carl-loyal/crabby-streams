@@ -45,8 +45,10 @@ Each indexer can also have these values:
 
 - ``spoof``: if true, the server sends the requests as Prowlarr does. If
   false (the default), the user agent is ``crabby-streams/`` and the version.
-- ``happy-eyeballs``: if true (the default), the server also tries IPv4 when
-  IPv6 is slow. Set it to false if the indexer limits the number of addresses:
+- ``happy-eyeballs``: if true (the default), the server tries the next
+  address of the indexer after 300 ms, also with the other IP version. If
+  false, it tries the next address only after an error. Set it to false if
+  the indexer limits the number of addresses:
 
 .. code-block:: nix
 

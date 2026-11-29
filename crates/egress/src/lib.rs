@@ -4,7 +4,8 @@ mod news;
 
 pub use bytes::Bytes;
 pub use client::{
-    Anonymous, Body, Credentialed, Error, PROFILE, Persona, Placement, Request, Response,
+    AddressOrder, Anonymous, Body, Credentialed, Error, PROFILE, Persona, Placement, Request,
+    Response,
 };
 pub use limiter::{RateLimiter, acquire_all, retry_after, send_limited, try_acquire_all};
 pub use news::{NewsStream, check_roots, interleave, news_server};

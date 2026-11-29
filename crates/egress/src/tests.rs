@@ -11,9 +11,9 @@ use wreq::Method;
 use wreq::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::client::fallback_delay;
 use crate::{
-    Anonymous, Credentialed, Error, PROFILE, Persona, Placement, RateLimiter, send_limited,
+    AddressOrder, Anonymous, Credentialed, Error, PROFILE, Persona, Placement, RateLimiter,
+    send_limited,
 };
 
 const SECRET: &str = "secret-value-for-the-test";
@@ -73,15 +73,18 @@ fn plain_http_client(address: SocketAddr, placement: Placement) -> Credentialed 
     .expect("make the client")
 }
 
-fn indexer_client(url: &'static str, spoof: bool) -> Credentialed {
-    let indexer = Indexer {
+fn example_indexer(url: &'static str) -> Indexer {
+    Indexer {
         name: "example",
         url,
         api_key: true,
-        spoof,
+        spoof: true,
         happy_eyeballs: true,
         limits: IndexerLimits::default(),
-    };
+    }
+}
+
+fn indexer_client(indexer: Indexer) -> Credentialed {
     Credentialed::indexer(IndexerKey {
         indexer,
         key: Secret::from(SECRET.to_owned()),
@@ -137,7 +140,7 @@ fn torbox_credentials_refuse_other_hosts() {
 
 #[test]
 fn an_indexer_key_goes_only_to_its_indexer() {
-    let client = indexer_client("https://indexer.example.org/1/api", true);
+    let client = indexer_client(example_indexer("https://indexer.example.org/1/api"));
     for url in [
         "https://indexer.example.org/1/api?t=search",
         "https://indexer.example.org/1/download?id=7",
@@ -639,16 +642,116 @@ fn the_program_persona_names_this_program_and_its_version() {
     );
 }
 
-#[test]
-fn only_an_indexer_with_happy_eyeballs_races_the_address_families() {
-    assert_eq!(fallback_delay(true), Some(Duration::from_millis(300)));
-    assert_eq!(fallback_delay(false), None);
+const INDEXER_NAME: &str = "indexer.test";
+const FILL_WAIT: Duration = Duration::from_millis(200);
+const RACE_WAIT: Duration = Duration::from_secs(2);
+
+async fn silent_address(port: u16) -> (tokio::net::TcpListener, Vec<tokio::net::TcpStream>) {
+    let address: SocketAddr = format!("127.0.0.2:{port}").parse().expect("an address");
+    let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+    socket.bind(address).expect("bind the silent address");
+    let listener = socket.listen(0).expect("listen");
+    let mut queued = Vec::new();
+    while let Ok(stream) =
+        tokio::time::timeout(FILL_WAIT, tokio::net::TcpStream::connect(address)).await
+    {
+        queued.push(stream.expect("fill the queue"));
+    }
+    (listener, queued)
+}
+
+async fn indexer_reaches_second_address(happy_eyeballs: bool) -> bool {
+    let (answering, address) = listen(ALLOWED_ADDRESS).await;
+    let (_silent, _queued) = silent_address(address.port()).await;
+    let silent: SocketAddr = format!("127.0.0.2:{}", address.port())
+        .parse()
+        .expect("an address");
+    let request = answer_once(answering, ok_response());
+    let indexer = Indexer {
+        spoof: false,
+        happy_eyeballs,
+        ..example_indexer("https://indexer.example.org/api")
+    };
+    let client = Anonymous::for_indexer_tests(&indexer, INDEXER_NAME, &[silent, address])
+        .expect("make the client");
+    let url = format!("http://{INDEXER_NAME}:{}/", address.port());
+    let sending = client.get(&url).expect("valid").send();
+    let reached = tokio::time::timeout(RACE_WAIT, sending).await.is_ok();
+    request.abort();
+    reached
 }
 
 #[tokio::test]
-async fn the_program_persona_does_not_copy_the_tls_hello_of_dotnet() {
+async fn an_indexer_with_happy_eyeballs_tries_the_next_address_while_the_first_is_silent() {
+    assert!(indexer_reaches_second_address(true).await);
+}
+
+#[tokio::test]
+async fn an_indexer_without_happy_eyeballs_waits_for_the_first_address() {
+    assert!(!indexer_reaches_second_address(false).await);
+}
+
+#[tokio::test]
+async fn a_keyless_indexer_sends_the_user_agent_of_its_spoof_setting() {
+    for (spoof, persona) in [(false, Persona::Program), (true, Persona::IndexerManager)] {
+        let (listener, address) = listen(ALLOWED_ADDRESS).await;
+        let request = answer_once(listener, ok_response());
+        let indexer = Indexer {
+            spoof,
+            ..example_indexer("https://indexer.example.org/api")
+        };
+        let client = Anonymous::for_indexer_tests(&indexer, INDEXER_NAME, &[address])
+            .expect("make the client");
+        let url = format!("http://{INDEXER_NAME}:{}/", address.port());
+        let response = client
+            .get(&url)
+            .expect("valid")
+            .send()
+            .await
+            .expect("a response");
+        assert_eq!(response.status(), 200);
+        let head = request.await.expect("read the request");
+        let agent = persona.user_agent().expect("a user agent").to_lowercase();
+        assert!(head.contains(&format!("user-agent: {agent}\r\n")), "{head}");
+    }
+}
+
+#[tokio::test]
+async fn the_program_persona_sends_no_imitated_headers() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once(listener, ok_response());
+    let client = Anonymous::for_plain_http_tests(Persona::Program).expect("make the client");
+    client
+        .get(&format!("http://{address}/"))
+        .expect("valid")
+        .send()
+        .await
+        .expect("get the response");
+    let head = request.await.expect("read the request");
+    assert!(
+        head.contains("accept-encoding: zstd,gzip,deflate,br\r\n"),
+        "{head}"
+    );
+    assert!(!head.contains("prowlarr"), "{head}");
+}
+
+#[tokio::test]
+async fn the_program_persona_copies_neither_the_hello_of_dotnet_nor_of_chrome() {
     let hello = client_hello(Persona::Program).await;
+    let kinds = kinds(&hello);
     assert_ne!(hello.ciphers, DOTNET_CIPHER_IDS);
+    assert!(!kinds.iter().any(|kind| grease(*kind)), "{kinds:?}");
+    assert!(!hello.ciphers.iter().any(|cipher| grease(*cipher)));
+    for browser_only in [
+        COMPRESS_CERTIFICATE_EXTENSION,
+        OLD_ALPS_EXTENSION,
+        NEW_ALPS_EXTENSION,
+        ECH_EXTENSION,
+    ] {
+        assert!(!kinds.contains(&browser_only), "{kinds:?}");
+    }
+    assert_ne!(kinds, openssl_extension_order(true));
+    assert_ne!(kinds, openssl_extension_order(false));
 }
 
 const DOTNET_PERSONAS: [Persona; 3] = [
@@ -1123,16 +1226,22 @@ fn each_service_uses_the_persona_of_its_usual_client() {
         tmdb.persona(&format!("{}movie/1", crabby_config::tmdb::API_URL)),
         Some(Persona::MetadataLibrary)
     );
-    let indexer = indexer_client("https://indexer.example.org/api", true);
+    let indexer = indexer_client(example_indexer("https://indexer.example.org/api"));
     assert_eq!(
         indexer.persona("https://indexer.example.org/api?t=search"),
         Some(Persona::IndexerManager)
     );
-    let honest = indexer_client("https://indexer.example.org/api", false);
+    assert_eq!(indexer.address_order(), AddressOrder::Race);
+    let honest = indexer_client(Indexer {
+        spoof: false,
+        happy_eyeballs: false,
+        ..example_indexer("https://indexer.example.org/api")
+    });
     assert_eq!(
         honest.persona("https://indexer.example.org/api?t=search"),
         Some(Persona::Program)
     );
+    assert_eq!(honest.address_order(), AddressOrder::Sequential);
     let oidc = Credentialed::oidc(Secret::from(SECRET.to_owned())).expect("make the client");
     assert_eq!(
         oidc.persona(crabby_config::oidc::ISSUER),
