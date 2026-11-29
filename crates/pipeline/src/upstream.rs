@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use tokio::sync::mpsc;
+
 use bytes::Bytes;
 use crabby_config::media;
 use crabby_egress::Anonymous;
@@ -35,26 +37,25 @@ impl Cdn {
         }
     }
 
-    async fn range(&self, parts: &mut Vec<Bytes>, at: &mut u64, end: u64) -> Result<(), Error> {
+    async fn range(&self, pieces: &Pieces, at: &mut u64, end: u64) -> Result<(), Error> {
         let lane = self.turn.fetch_add(1, Ordering::Relaxed) % self.lanes.len().max(1);
         let client = self.lanes.get(lane).ok_or(Error::Layout)?;
         let mut body = client.range(&self.url, *at, end, self.size).await?;
         while let Some(data) = body.next().await {
             let data = data?;
             *at += data.len() as u64;
-            parts.push(data);
+            pieces.send(data).map_err(|_| Error::Stopped)?;
         }
         Ok(())
     }
 
-    async fn part(self, start: u64, length: usize) -> Result<Vec<Bytes>, Error> {
+    async fn part(self, start: u64, length: usize, pieces: Pieces) -> Result<(), Error> {
         let end = start.saturating_add(length as u64);
-        let mut parts = Vec::new();
         let mut at = start;
         let mut failures = 0;
         while at < end {
             let before = at;
-            let error = match self.range(&mut parts, &mut at, end).await {
+            let error = match self.range(&pieces, &mut at, end).await {
                 Ok(()) if at > before => continue,
                 Ok(()) => Error::Truncated,
                 Err(Error::Stopped) => return Err(Error::Stopped),
@@ -75,7 +76,7 @@ impl Cdn {
             }
             tokio::time::sleep(wait).await;
         }
-        Ok(parts)
+        Ok(())
     }
 }
 
@@ -99,7 +100,7 @@ impl Upstream for Cdn {
                 };
                 Ok(at.saturating_add(length.min(window)))
             },
-            |at, length| self.clone().part(at, length),
+            |at, length, pieces| self.clone().part(at, length, pieces),
         )
         .await
     }
@@ -131,17 +132,22 @@ impl<C: Connect> Upstream for Nntp<C> {
             end,
             self.pool.size(),
             |at| Ok(media.span_end(at)?),
-            |at, length| {
+            |at, length, pieces| {
                 let pool = Arc::clone(&self.pool);
                 let media = Arc::clone(&self.media);
-                async move { Ok(std::iter::once(media.read(&pool, at, length).await?)) }
+                async move {
+                    let data = media.read(&pool, at, length).await?;
+                    pieces.send(data).map_err(|_| Error::Stopped)
+                }
             },
         )
         .await
     }
 }
 
-pub(crate) async fn ordered<B, R, F, P>(
+pub(crate) type Pieces = mpsc::UnboundedSender<Bytes>;
+
+pub(crate) async fn ordered<B, R, F>(
     sink: &mut Sink,
     end: u64,
     parallel: usize,
@@ -150,10 +156,8 @@ pub(crate) async fn ordered<B, R, F, P>(
 ) -> Result<(), Error>
 where
     B: Fn(u64) -> Result<u64, Error>,
-    R: Fn(u64, usize) -> F,
-    F: Future<Output = Result<P, Error>> + Send + 'static,
-    P: IntoIterator<Item = Bytes> + Send + 'static,
-    P::IntoIter: Clone,
+    R: Fn(u64, usize, Pieces) -> F,
+    F: Future<Output = Result<(), Error>> + Send + 'static,
 {
     let parallel = parallel.max(1);
     let mut pending = VecDeque::with_capacity(parallel);
@@ -173,31 +177,42 @@ where
                 break;
             };
             let size = usize::try_from(length).map_err(|_| Error::OutOfRange)?;
-            pending.push_back((reservation, length, Task::spawn(read(next, size))));
+            let (sender, receiver) = mpsc::unbounded_channel();
+            pending.push_back((
+                reservation,
+                length,
+                Task::spawn(read(next, size, sender)),
+                receiver,
+            ));
             next = stop;
         }
-        let Some((mut reservation, length, task)) = pending.pop_front() else {
+        let Some((reservation, length, task, mut pieces)) = pending.pop_front() else {
             return Ok(());
         };
-        let pieces = task
-            .join()
-            .await
-            .ok_or_else(|| Error::Upstream("a read task failed".to_owned()))??
-            .into_iter()
-            .filter(|piece| !piece.is_empty());
-        let received: u64 = pieces.clone().map(|piece| piece.len() as u64).sum();
-        if received != length {
-            return Err(Error::Truncated);
-        }
-        let mut pieces = pieces.peekable();
-        while let Some(piece) = pieces.next() {
-            if pieces.peek().is_none() {
-                sink.send(reservation, piece).await?;
-                break;
+        let mut reservation = Some(reservation);
+        let mut received = 0u64;
+        while received < length {
+            let Some(piece) = pieces.recv().await else {
+                task.join()
+                    .await
+                    .ok_or_else(|| Error::Upstream("a read task failed".to_owned()))??;
+                return Err(Error::Truncated);
+            };
+            if piece.is_empty() {
+                continue;
             }
-            let share = reservation
-                .split(piece.len() as u64)
-                .ok_or(Error::OutOfRange)?;
+            received += piece.len() as u64;
+            if received > length {
+                return Err(Error::Truncated);
+            }
+            let share = if received == length {
+                reservation.take()
+            } else {
+                reservation
+                    .as_mut()
+                    .and_then(|whole| whole.split(piece.len() as u64))
+            }
+            .ok_or(Error::OutOfRange)?;
             sink.send(share, piece).await?;
         }
     }

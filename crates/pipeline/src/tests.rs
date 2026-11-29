@@ -290,7 +290,7 @@ impl Upstream for Articles {
             end,
             self.parallel,
             |at| Ok((at / span + 1) * span),
-            |at, length| {
+            |at, length, sender| {
                 let active = Arc::clone(&self.active);
                 let most = Arc::clone(&self.most);
                 async move {
@@ -303,10 +303,12 @@ impl Upstream for Articles {
                         .slice(usize::try_from(at).expect("an offset")..)
                         .slice(..length);
                     let piece = length.div_ceil(pieces);
-                    Ok((0..length)
-                        .step_by(piece)
-                        .map(|start| part.slice(start..(start + piece).min(length)))
-                        .collect::<Vec<Bytes>>())
+                    for start in (0..length).step_by(piece) {
+                        sender
+                            .send(part.slice(start..(start + piece).min(length)))
+                            .map_err(|_| Error::Stopped)?;
+                    }
+                    Ok(())
                 }
             },
         )
@@ -335,6 +337,48 @@ async fn parallel_articles_come_back_in_sequence() {
     assert_eq!(chunks.concat(), pattern(2_000)[150..]);
     assert_eq!(chunks[0].len(), 50);
     assert_eq!(most.load(Ordering::SeqCst), 4);
+}
+
+struct Trickle;
+
+impl Upstream for Trickle {
+    fn size(&self) -> u64 {
+        FILE_BYTES as u64
+    }
+
+    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
+        ordered(
+            sink,
+            end,
+            1,
+            |_| Ok(end),
+            |at, length, sender| async move {
+                let data = pattern(FILE_BYTES).slice(usize::try_from(at).expect("an offset")..);
+                sender
+                    .send(data.slice(..CHUNK_BYTES))
+                    .map_err(|_| Error::Stopped)?;
+                tokio::time::sleep(SETTLE * 10).await;
+                sender
+                    .send(data.slice(CHUNK_BYTES..length))
+                    .map_err(|_| Error::Stopped)
+            },
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn the_first_piece_of_a_part_comes_before_the_part_ends() {
+    let mut feed = Feed::start(Arc::new(Trickle), None, 0, FILE_BYTES as u64, LARGE_WINDOW);
+    let first = tokio::time::timeout(SETTLE * 5, feed.recv())
+        .await
+        .expect("the first piece in time")
+        .expect("a chunk")
+        .expect("no error");
+    assert_eq!(first.data, pattern(FILE_BYTES).slice(..CHUNK_BYTES));
+    let rest = feed.recv().await.expect("a chunk").expect("no error");
+    assert_eq!(rest.offset, CHUNK_BYTES as u64);
+    assert_eq!(rest.end(), FILE_BYTES as u64);
 }
 
 #[tokio::test]
