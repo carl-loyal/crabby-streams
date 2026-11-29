@@ -114,6 +114,7 @@ pub struct Query {
     pub only: Option<HashSet<ItemKey>>,
     pub except: HashSet<ItemKey>,
     pub kind: Option<Kind>,
+    pub dated_until: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -144,6 +145,12 @@ fn matches(summary: &Summary, query: &Query, search: Option<&str>) -> bool {
             .only
             .as_ref()
             .is_some_and(|only| !only.contains(&summary.key))
+        || query.dated_until.as_ref().is_some_and(|until| {
+            summary
+                .date
+                .as_ref()
+                .is_none_or(|date| date.as_str() > until.as_str())
+        })
     {
         return false;
     }

@@ -12,6 +12,7 @@ pub const COASTLINE: u32 = 201;
 pub const ANIME_SHOW: u32 = 301;
 pub const PERSON: u32 = 9;
 pub const ARRIVAL_MINUTES: i64 = 116;
+const BRAVE_HOME_RELEASE: &str = "2999-01-01T00:00:00.000Z";
 pub const JPEG_SIGNATURE: &[u8] = &[0xFF, 0xD8, 0xFF];
 pub const PNG_SIGNATURE: &[u8] = b"\x89PNG";
 pub const SVG_START: &[u8] = b"<sv";
@@ -136,10 +137,20 @@ fn catalog(path: &str) -> Option<Value> {
                 json!({ "results": [{"site": "YouTube", "type": "Trailer", "key": "trailer-1"}] });
             details
         }
-        "movie/102" => with_genres(
-            brave(),
-            json!([{"id": 16, "name": "Animation"}, {"id": 12, "name": "Adventure"}]),
-        ),
+        "movie/102" => {
+            let mut details = with_genres(
+                brave(),
+                json!([{"id": 16, "name": "Animation"}, {"id": 12, "name": "Adventure"}]),
+            );
+            details["release_dates"] = json!({ "results": [{
+                "iso_3166_1": "US",
+                "release_dates": [
+                    {"type": 3, "release_date": "2012-06-22T00:00:00.000Z"},
+                    {"type": 4, "release_date": BRAVE_HOME_RELEASE},
+                ],
+            }]});
+            details
+        }
         "tv/201" => {
             let mut details = with_genres(coastline(), json!([{"id": 18, "name": "Drama"}]));
             details["status"] = json!("Ended");

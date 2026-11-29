@@ -51,6 +51,7 @@ const ERROR_LIFETIME_SECONDS: i64 = 300;
 const SKIP_ERROR_LIFETIME_SECONDS: i64 = 10 * 60;
 const LOOKUP_SLACK: usize = 8;
 const MAX_EXTRA_TITLES: usize = 200;
+const MAX_RELEASE_CHECKS: usize = 200;
 const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
 const MAX_IDLE_PAGES: usize = 3;
@@ -851,6 +852,66 @@ impl<S: Source> Meta<S> {
         }
         items.extend(&added);
         library::run(items, query)
+    }
+
+    pub async fn latest(
+        &self,
+        kinds: &[LibraryKind],
+        language: Language,
+        query: &Query,
+        now: i64,
+    ) -> Vec<Summary> {
+        let wanted = query
+            .limit
+            .unwrap_or(MAX_RELEASE_CHECKS)
+            .min(MAX_RELEASE_CHECKS);
+        if wanted == 0 {
+            return Vec::new();
+        }
+        let dated = Query {
+            sort: Sort::Date,
+            descending: true,
+            start: 0,
+            limit: Some(MAX_RELEASE_CHECKS),
+            dated_until: Some(date(now)),
+            ..query.clone()
+        };
+        let candidates = self
+            .user_libraries(kinds, language, &[], &dated, now)
+            .await
+            .items;
+        let mut found = Vec::with_capacity(wanted);
+        for batch in candidates.chunks(wanted) {
+            let released = join::all(
+                batch
+                    .iter()
+                    .map(|summary| self.released(summary.key, language, now))
+                    .collect(),
+            )
+            .await;
+            found.extend(
+                batch
+                    .iter()
+                    .zip(released)
+                    .filter(|(_, released)| *released)
+                    .map(|(summary, _)| summary.clone())
+                    .take(wanted - found.len()),
+            );
+            if found.len() == wanted {
+                break;
+            }
+        }
+        found
+    }
+
+    async fn released(&self, key: ItemKey, language: Language, now: i64) -> bool {
+        match key {
+            ItemKey::Show(_) => true,
+            _ => self
+                .details(key, language, now)
+                .await
+                .is_ok_and(|details| details.released(now)),
+        }
     }
 
     pub async fn refresh_mapping(&self) -> Result<usize, Error> {

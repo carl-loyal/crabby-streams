@@ -36,6 +36,9 @@ const PLACEHOLDER_PREFIXES: [&str; 2] = ["Episode ", "Folge "];
 const YOUTUBE: &str = "YouTube";
 const TRAILER: &str = "Trailer";
 const ENDED_STATES: [&str; 2] = ["Ended", "Canceled"];
+const CINEMA_RELEASE_TYPES: [u64; 2] = [2, 3];
+const HOME_RELEASE_TYPES: [u64; 2] = [4, 5];
+const DATE_LENGTH: usize = "YYYY-MM-DD".len();
 
 pub trait Source: Send + Sync {
     fn tmdb(
@@ -405,6 +408,18 @@ fn certification(value: &Value, kind: Kind, wanted: &str) -> Option<String> {
     find(wanted).or_else(|| find(FALLBACK_COUNTRY))
 }
 
+fn earliest_release(value: &Value, types: &[u64]) -> Option<String> {
+    nested(value, "release_dates", "results")
+        .flat_map(|entry| items(entry, "release_dates"))
+        .filter(|date| {
+            date.get("type")
+                .and_then(Value::as_u64)
+                .is_some_and(|kind| types.contains(&kind))
+        })
+        .filter_map(|date| Some(text(date, "release_date").get(..DATE_LENGTH)?.to_owned()))
+        .min()
+}
+
 fn crew_role(job: &str) -> Option<Role> {
     match job {
         "Director" => Some(Role::Director),
@@ -551,6 +566,8 @@ pub fn details(
             })
             .collect(),
         anime_ids: None,
+        home_release: earliest_release(value, &HOME_RELEASE_TYPES),
+        cinema_release: earliest_release(value, &CINEMA_RELEASE_TYPES),
         summary: main,
     })
 }

@@ -23,6 +23,7 @@ const SEARCH_LIMIT: usize = 20;
 const RECOMMENDATION_ROWS: usize = 5;
 const RECOMMENDATION_ITEMS: usize = 8;
 const DESCENDING: &str = "descending";
+const VIDEO: &str = "video";
 const MAX_FANOUT: usize = 100;
 const MAX_RECOMMENDATION_ROWS: usize = 10;
 const MAX_RESUME_KEYS: usize = 200;
@@ -84,6 +85,11 @@ impl Params {
             .take(self.limit().unwrap_or(usize::MAX))
             .collect();
         (shown, total)
+    }
+
+    fn wants_video(&self) -> bool {
+        let media = self.list("mediatypes");
+        media.is_empty() || media.iter().any(|kind| kind.eq_ignore_ascii_case(VIDEO))
     }
 
     fn types(&self) -> Types {
@@ -741,12 +747,11 @@ pub async fn latest<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: 
     };
     let found = app
         .meta
-        .user_libraries(&libraries, viewer.language, &[], &query, context.now)
+        .latest(&libraries, viewer.language, &query, context.now)
         .await;
     let dto = context.dto();
     Json(
         found
-            .items
             .iter()
             .map(|summary| dto.title(summary))
             .collect::<Vec<_>>(),
@@ -756,6 +761,9 @@ pub async fn latest<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: 
 
 pub async fn resume<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: Uri) -> Response {
     let params = Params::new(&uri);
+    if !params.wants_video() {
+        return page(Vec::new(), 0, params.start());
+    }
     let context = Context::load(&app, &viewer).await;
     let types = params.types();
     let parent = params.key("parentid");

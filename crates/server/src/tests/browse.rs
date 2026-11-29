@@ -194,7 +194,7 @@ async fn a_library_lists_its_titles_with_sort_filters_and_pages() {
     assert_eq!(client.names(&both).await, ["Brave Test", "Coastline"]);
     assert_eq!(
         client
-            .names(&format!("/Items/Latest?ParentId={movies}&Limit=1"))
+            .names(&format!("/Items/Latest?ParentId={movies}"))
             .await,
         ["Arrival Test"]
     );
@@ -390,6 +390,12 @@ async fn played_and_favourite_marks_change_the_lists() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(data["PlaybackPositionTicks"], json!(TEN_MINUTES));
+    for other in ["Audio", "Book"] {
+        let resume = client
+            .get(&format!("/UserItems/Resume?MediaTypes={other}"))
+            .await;
+        assert_eq!(resume["TotalRecordCount"], json!(0), "{other}");
+    }
     let resume = client.get("/UserItems/Resume?MediaTypes=Video").await;
     assert_eq!(resume["TotalRecordCount"], json!(1));
     assert_eq!(resume["Items"][0]["Id"], json!(arrival));

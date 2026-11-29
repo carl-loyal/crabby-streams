@@ -1,6 +1,8 @@
 use crate::anime::AnimeIds;
 use crate::key::{ItemKey, Kind};
 
+const DAYS_FROM_CINEMA_TO_HOME: i64 = 90;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Images {
     pub poster: Option<String>,
@@ -106,6 +108,24 @@ pub struct Details {
     pub similar: Vec<Summary>,
     pub seasons: Vec<SeasonSummary>,
     pub anime_ids: Option<AnimeIds>,
+    pub home_release: Option<String>,
+    pub cinema_release: Option<String>,
+}
+
+impl Details {
+    pub fn released(&self, now: i64) -> bool {
+        let today = crate::time::date(now);
+        let on_or_before =
+            |date: Option<&String>, limit: &str| date.is_some_and(|date| date.as_str() <= limit);
+        match (self.summary.kind(), &self.home_release) {
+            (Kind::Show, _) => on_or_before(self.summary.date.as_ref(), &today),
+            (Kind::Movie, Some(home)) => home.as_str() <= today.as_str(),
+            (Kind::Movie, None) => on_or_before(
+                self.cinema_release.as_ref().or(self.summary.date.as_ref()),
+                &crate::time::days_before(now, DAYS_FROM_CINEMA_TO_HOME),
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

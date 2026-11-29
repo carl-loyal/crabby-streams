@@ -46,6 +46,10 @@ pub fn date(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+pub fn days_before(seconds: i64, days: i64) -> String {
+    date(seconds.saturating_sub(days.saturating_mul(SECONDS_PER_DAY)))
+}
+
 pub fn iso8601(seconds: i64) -> String {
     let (year, month, day) = civil(seconds.div_euclid(SECONDS_PER_DAY));
     let time = seconds.rem_euclid(SECONDS_PER_DAY);

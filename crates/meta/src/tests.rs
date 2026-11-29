@@ -1021,6 +1021,120 @@ fn dates_are_civil_dates() {
     assert_eq!(date(951_782_400), "2000-02-29");
 }
 
+fn days_from_now(days: i64) -> String {
+    time::days_before(NOW, -days)
+}
+
+fn release(kind: u64, days: i64) -> Value {
+    json!({"type": kind, "release_date": format!("{}T00:00:00.000Z", days_from_now(days))})
+}
+
+fn released_movie(id: u32, days: i64, releases: &[Value]) -> Value {
+    json!({
+        "id": id,
+        "title": format!("Title {id}"),
+        "release_date": days_from_now(days),
+        "genre_ids": [28],
+        "original_language": "en",
+        "release_dates": {"results": [
+            {"iso_3166_1": "US", "release_dates": releases},
+        ]},
+    })
+}
+
+const THEATRICAL: u64 = 3;
+const DIGITAL: u64 = 4;
+const PHYSICAL: u64 = 5;
+
+fn releases(path: &str, _: &HashMap<String, String>) -> Option<Value> {
+    let movies = [
+        released_movie(1, 30, &[release(THEATRICAL, 30)]),
+        released_movie(2, -10, &[release(THEATRICAL, -10)]),
+        released_movie(3, -20, &[release(THEATRICAL, -20), release(DIGITAL, -5)]),
+        released_movie(4, -100, &[]),
+        released_movie(5, -30, &[release(DIGITAL, 10), release(PHYSICAL, -1)]),
+        released_movie(6, -40, &[release(THEATRICAL, -200), release(DIGITAL, 5)]),
+    ];
+    let shows = [
+        json!({"id": 7, "name": "Show 7", "first_air_date": days_from_now(3), "genre_ids": [18]}),
+        json!({"id": 8, "name": "Show 8", "first_air_date": days_from_now(-1), "genre_ids": [18]}),
+    ];
+    let list = |results: &[Value]| json!({"page": 1, "results": results, "total_pages": 1});
+    match path {
+        "movie/popular" => Some(list(&movies)),
+        "tv/popular" => Some(list(&shows)),
+        _ => movies
+            .iter()
+            .find(|movie| path == format!("movie/{}", movie["id"]))
+            .cloned(),
+    }
+}
+
+#[test]
+fn a_movie_is_released_at_its_first_home_release_or_ninety_days_after_cinemas() {
+    let details = |days: i64, releases: &[Value]| {
+        tmdb::details(
+            &released_movie(1, days, releases),
+            Kind::Movie,
+            None,
+            Language::En,
+        )
+        .expect("the details")
+    };
+    let digital = details(-20, &[release(THEATRICAL, -20), release(DIGITAL, -5)]);
+    assert_eq!(digital.home_release, Some(days_from_now(-5)));
+    assert_eq!(digital.cinema_release, Some(days_from_now(-20)));
+    assert!(digital.released(NOW));
+    assert!(!details(-200, &[release(THEATRICAL, -200), release(DIGITAL, 1)]).released(NOW));
+    assert!(details(-30, &[release(DIGITAL, 10), release(PHYSICAL, 0)]).released(NOW));
+    assert!(details(-91, &[release(THEATRICAL, -91)]).released(NOW));
+    assert!(!details(-89, &[release(THEATRICAL, -89)]).released(NOW));
+    assert!(details(-91, &[]).released(NOW));
+    assert!(details(-20, &[release(THEATRICAL, -200)]).released(NOW));
+    assert!(!details(-200, &[release(THEATRICAL, -20)]).released(NOW));
+}
+
+#[tokio::test]
+async fn the_latest_titles_are_only_released_titles() {
+    let mock = Mock::new(releases);
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    let latest = |limit: usize| {
+        let meta = &meta;
+        async move {
+            let query = Query {
+                limit: Some(limit),
+                ..Query::default()
+            };
+            meta.latest(
+                &[LibraryKind::Movies, LibraryKind::Shows],
+                Language::En,
+                &query,
+                NOW,
+            )
+            .await
+            .into_iter()
+            .map(|summary| summary.key)
+            .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(latest(2).await, [ItemKey::Show(8), ItemKey::Movie(3)]);
+    for unchecked in ["movie/1 ", "movie/6 ", "movie/4 "] {
+        assert_eq!(mock.count(unchecked), 0, "{unchecked}");
+    }
+    assert_eq!(
+        latest(10).await,
+        [
+            ItemKey::Show(8),
+            ItemKey::Movie(3),
+            ItemKey::Movie(5),
+            ItemKey::Movie(4)
+        ]
+    );
+    assert_eq!(mock.count("movie/1 "), 0);
+    assert!(latest(0).await.is_empty());
+}
+
 #[test]
 fn image_sizes_follow_the_requested_width() {
     assert_eq!(ImageKind::Poster.size(None, true), "w500");
