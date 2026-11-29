@@ -60,6 +60,7 @@ pub struct VideoTrack {
     pub dovi: Option<Dovi>,
     pub aspect: (i32, i32),
     pub b_frames: usize,
+    pub open_gop: bool,
 }
 
 #[derive(Clone)]
@@ -114,6 +115,7 @@ impl Spec {
                 dovi: None,
                 aspect: (1, 1),
                 b_frames: 0,
+                open_gop: false,
             },
             audio: vec![AudioTrack {
                 language: "jpn",
@@ -138,6 +140,7 @@ impl Spec {
                 dovi,
                 aspect: (1, 1),
                 b_frames: 0,
+                open_gop: false,
             },
             audio: Vec::new(),
             ..Self::h264()
@@ -249,6 +252,12 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     }
     let mut options = Dictionary::new();
     options.set("preset", "ultrafast");
+    if spec.video.open_gop {
+        options.set(
+            "x264-params",
+            "open-gop=1:keyint=25:min-keyint=25:scenecut=0",
+        );
+    }
     if spec.video.encoder == "libx265" {
         options.set("x265-params", "log-level=error");
     }

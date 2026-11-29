@@ -125,6 +125,7 @@ struct Lane {
     work: Work,
     queue: VecDeque<Packet>,
     done: bool,
+    last_dts: Option<i64>,
 }
 
 impl Lane {
@@ -812,6 +813,7 @@ impl Session {
             work,
             queue: VecDeque::new(),
             done: false,
+            last_dts: None,
         });
         if let Some((audio_index, plan)) = output.audio {
             let audio_stream = input.stream(audio_index).ok_or(Error::NoStreams)?;
@@ -866,6 +868,7 @@ impl Session {
                 work,
                 queue: VecDeque::new(),
                 done: false,
+                last_dts: None,
             });
         }
         let mut options = Dictionary::new();
@@ -1104,6 +1107,12 @@ impl Session {
                 packet.set_dts(packet.dts().map(|dts| dts.saturating_add(delay)));
             }
             packet.rescale_ts(lane.base, lane.output_base);
+            if let Some(dts) = packet.dts() {
+                let (pts, dts) = monotonic(packet.pts(), dts, lane.last_dts);
+                packet.set_pts(pts);
+                packet.set_dts(Some(dts));
+                lane.last_dts = Some(dts);
+            }
             packet.set_stream(lane.output);
             packet.set_position(-1);
             packet.write(&mut self.muxer)?;
@@ -1112,6 +1121,17 @@ impl Session {
             }
         }
     }
+}
+
+pub(crate) fn monotonic(pts: Option<i64>, dts: i64, last: Option<i64>) -> (Option<i64>, i64) {
+    let Some(lowest) = last.map(|last| last.saturating_add(1)) else {
+        return (pts, dts);
+    };
+    if dts >= lowest {
+        return (pts, dts);
+    }
+    let pts = pts.map(|pts| if pts >= dts { pts.max(lowest) } else { pts });
+    (pts, lowest)
 }
 
 fn prepare(

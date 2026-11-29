@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crabby_config::Encoder;
 
+use crate::session::monotonic;
 use crate::synthetic::{Spec, build};
 use crate::*;
 
@@ -446,6 +447,48 @@ fn a_matroska_copy_with_b_frames_keeps_audio_in_sync() {
         (later_video - later_audio).abs() < SYNC_TOLERANCE * 2.0,
         "{later_video} {later_audio}"
     );
+}
+
+#[test]
+fn written_decoding_times_always_increase() {
+    assert_eq!(monotonic(Some(10), 5, None), (Some(10), 5));
+    assert_eq!(monotonic(Some(10), 5, Some(4)), (Some(10), 5));
+    assert_eq!(
+        monotonic(Some(75_619_350), 75_619_350, Some(75_619_530)),
+        (Some(75_619_531), 75_619_531)
+    );
+    assert_eq!(monotonic(Some(900), 100, Some(100)), (Some(900), 101));
+    assert_eq!(monotonic(None, 100, Some(100)), (None, 101));
+}
+
+#[test]
+fn a_matroska_copy_with_open_gops_starts_at_every_segment() {
+    let spec = Spec {
+        video: crate::synthetic::VideoTrack {
+            b_frames: 3,
+            open_gop: true,
+            ..clip(125, "matroska").video
+        },
+        ..clip(125, "matroska")
+    };
+    let source = build(&spec);
+    let probed = demuxer(&source);
+    let duration = probed.info().duration.expect("a duration");
+    let starts = copy_boundaries(duration, SECOND, &probed.keyframes()).expect("a keyframe index");
+    let output = Output {
+        video: VideoPlan::Copy,
+        audio: Some((1, AudioPlan::Copy)),
+        ..encode_plan(Segments::Fmp4, false, 64, 64)
+    };
+    for first in 0..starts.len() {
+        let (init, segments) = run(&source, &output, &starts, first);
+        assert!(!segments.is_empty(), "{first}");
+        let (video, audio) = first_times(&joined(init, &segments));
+        assert!(
+            (video - audio).abs() < SYNC_TOLERANCE * 2.0,
+            "{first} {video} {audio}"
+        );
+    }
 }
 
 #[test]
