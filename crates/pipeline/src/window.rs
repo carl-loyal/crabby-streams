@@ -79,6 +79,12 @@ impl Sink {
             .map_err(|_| Error::Stopped)
     }
 
+    pub(crate) async fn unread_at_most(&self, left: u64) -> Result<(), Error> {
+        self.reserve(self.window.saturating_sub(left))
+            .await
+            .map(drop)
+    }
+
     pub fn try_reserve(&self, length: u64) -> Option<Reservation> {
         Arc::clone(&self.budget)
             .try_acquire_many_owned(self.permits(length))

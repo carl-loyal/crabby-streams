@@ -17,6 +17,7 @@ const MAX_FAILED_ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(250);
 const LONGEST_RATE_LIMIT_WAIT: Duration = Duration::from_secs(10);
 const FIRST_PART_BYTES: u64 = 1024 * 1024;
+const RAMP_UNREAD_DIVISOR: u64 = 2;
 
 #[derive(Clone, Debug)]
 pub struct Cdn {
@@ -95,21 +96,17 @@ impl Upstream for Cdn {
     }
 
     async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
-        let first = sink.offset();
         let window = sink.window();
         let priority = sink.priority();
-        ordered(
+        let first_end = sink
+            .offset()
+            .saturating_add(FIRST_PART_BYTES.min(window))
+            .min(end);
+        ramped(
             sink,
-            end,
+            (first_end, end),
             self.lanes.len().max(1),
-            |at| {
-                let length = if at == first {
-                    FIRST_PART_BYTES
-                } else {
-                    media::UPSTREAM_RANGE_BYTES
-                };
-                Ok(at.saturating_add(length.min(window)))
-            },
+            |at| Ok(at.saturating_add(media::UPSTREAM_RANGE_BYTES.min(window))),
             |at, length, pieces| self.clone().part(at, length, pieces, priority),
         )
         .await
@@ -156,6 +153,28 @@ impl<C: Connect> Upstream for Nntp<C> {
 }
 
 pub(crate) type Pieces = mpsc::UnboundedSender<Bytes>;
+
+pub(crate) async fn ramped<B, R, F>(
+    sink: &mut Sink,
+    (first_end, end): (u64, u64),
+    parallel: usize,
+    boundary: B,
+    read: R,
+) -> Result<(), Error>
+where
+    B: Fn(u64) -> Result<u64, Error>,
+    R: Fn(u64, usize, Pieces) -> F,
+    F: Future<Output = Result<(), Error>> + Send + 'static,
+{
+    let start = sink.offset();
+    ordered(sink, first_end, 1, |_| Ok(first_end), &read).await?;
+    if sink.offset() >= end {
+        return Ok(());
+    }
+    let unread_before_parallel = first_end.saturating_sub(start) / RAMP_UNREAD_DIVISOR;
+    sink.unread_at_most(unread_before_parallel).await?;
+    ordered(sink, end, parallel, boundary, read).await
+}
 
 pub(crate) async fn ordered<B, R, F>(
     sink: &mut Sink,

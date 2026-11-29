@@ -7,7 +7,7 @@ use bytes::Bytes;
 use crabby_media::Segment;
 use tokio::runtime::Handle;
 
-use crate::upstream::ordered;
+use crate::upstream::{ordered, ramped};
 use crate::{
     Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
     Transcoders, Upstream, near_end,
@@ -19,6 +19,9 @@ const SMALL_WINDOW: u64 = 1_000;
 const LARGE_WINDOW: u64 = 1 << 20;
 const SETTLE: Duration = Duration::from_millis(100);
 const SPAN_BUDGET: u64 = 4_096;
+const RAMP_FIRST_BYTES: u64 = 1_000;
+const RAMP_PART_BYTES: u64 = 1_000;
+const RAMP_PARALLEL: usize = 4;
 
 fn pattern(length: usize) -> Bytes {
     (0..length)
@@ -337,6 +340,85 @@ async fn parallel_articles_come_back_in_sequence() {
     assert_eq!(chunks.concat(), pattern(2_000)[150..]);
     assert_eq!(chunks[0].len(), 50);
     assert_eq!(most.load(Ordering::SeqCst), 4);
+}
+
+struct Ramp {
+    started: Arc<AtomicUsize>,
+    active: Arc<AtomicUsize>,
+    most: Arc<AtomicUsize>,
+}
+
+impl Upstream for Ramp {
+    fn size(&self) -> u64 {
+        FILE_BYTES as u64
+    }
+
+    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
+        let first_end = (sink.offset() + RAMP_FIRST_BYTES).min(end);
+        ramped(
+            sink,
+            (first_end, end),
+            RAMP_PARALLEL,
+            |at| Ok(at + RAMP_PART_BYTES),
+            |at, length, sender| {
+                self.started.fetch_add(1, Ordering::SeqCst);
+                let active = Arc::clone(&self.active);
+                let most = Arc::clone(&self.most);
+                async move {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(SETTLE / 2).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    let at = usize::try_from(at).expect("an offset");
+                    sender
+                        .send(pattern(FILE_BYTES).slice(at..at + length))
+                        .map_err(|_| Error::Stopped)
+                }
+            },
+        )
+        .await
+    }
+}
+
+fn ramp() -> Arc<Ramp> {
+    Arc::new(Ramp {
+        started: Arc::new(AtomicUsize::new(0)),
+        active: Arc::new(AtomicUsize::new(0)),
+        most: Arc::new(AtomicUsize::new(0)),
+    })
+}
+
+#[tokio::test]
+async fn only_the_first_part_is_read_until_the_reader_takes_it() {
+    let upstream = ramp();
+    let _feed = Feed::start(
+        Arc::clone(&upstream),
+        None,
+        0,
+        FILE_BYTES as u64,
+        LARGE_WINDOW,
+    );
+    tokio::time::sleep(SETTLE * 3).await;
+    let started = upstream.started.load(Ordering::SeqCst);
+    assert_eq!(
+        started, 1,
+        "{started} reads started before the reader took a byte"
+    );
+}
+
+#[tokio::test]
+async fn parallel_parts_start_after_the_reader_took_the_first_part() {
+    let upstream = ramp();
+    let feed = Feed::start(
+        Arc::clone(&upstream),
+        None,
+        0,
+        FILE_BYTES as u64,
+        LARGE_WINDOW,
+    );
+    let chunks = collect(feed).await.expect("the chunks");
+    assert_eq!(chunks.concat(), pattern(FILE_BYTES));
+    assert_eq!(upstream.most.load(Ordering::SeqCst), RAMP_PARALLEL);
 }
 
 struct Trickle;
