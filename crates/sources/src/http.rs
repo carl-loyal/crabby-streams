@@ -7,6 +7,7 @@ use crabby_egress::header::HeaderValue;
 use crabby_egress::{Anonymous, Bytes, Credentialed, Method, Persona, retry_after};
 
 use crate::Error;
+use crate::limits::Limits;
 
 const TOKEN_PARAMETER: &str = "token";
 const SEARCH_KEY_PARAMETER: &str = "apikey";
@@ -35,6 +36,7 @@ pub struct Call {
     pub body: Option<Body>,
     pub limit: u64,
     pub timeout: Option<Duration>,
+    pub grab: bool,
 }
 
 impl Call {
@@ -47,6 +49,7 @@ impl Call {
             body: None,
             limit,
             timeout: None,
+            grab: false,
         }
     }
 
@@ -59,6 +62,7 @@ impl Call {
             body: Some(body),
             limit,
             timeout: None,
+            grab: false,
         }
     }
 
@@ -69,6 +73,11 @@ impl Call {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    pub fn grab(mut self) -> Self {
+        self.grab = true;
         self
     }
 }
@@ -95,6 +104,7 @@ fn transport(error: crabby_egress::Error) -> Error {
 pub struct Live {
     torbox: Credentialed,
     indexers: Vec<Option<Credentialed>>,
+    limits: Vec<Limits>,
     keyless: Anonymous,
     anonymous: Anonymous,
 }
@@ -102,7 +112,9 @@ pub struct Live {
 impl Live {
     pub fn new(torbox_key: Secret, mut indexer_keys: Vec<IndexerKey>) -> Result<Self, Error> {
         let mut indexers = Vec::new();
+        let mut limits = Vec::new();
         for indexer in sources::TORZNAB.iter().chain(sources::NEWZNAB) {
+            limits.push(Limits::new(indexer.limits));
             let client = match indexer_keys.iter().position(|key| key.indexer == *indexer) {
                 Some(position) => Some(
                     Credentialed::indexer(indexer_keys.swap_remove(position)).map_err(transport)?,
@@ -114,6 +126,7 @@ impl Live {
         Ok(Self {
             torbox: Credentialed::torbox(torbox_key).map_err(transport)?,
             indexers,
+            limits,
             keyless: Anonymous::new(Persona::IndexerManager).map_err(transport)?,
             anonymous: Anonymous::new(Persona::Browser).map_err(transport)?,
         })
@@ -122,6 +135,14 @@ impl Live {
 
 impl Http for Live {
     async fn send(&self, call: Call) -> Result<Reply, Error> {
+        let limits = match call.route {
+            Route::Indexer(position) => self.limits.get(position),
+            _ => None,
+        };
+        let _permit = match limits {
+            Some(limits) => limits.admit(call.grab).await?,
+            None => None,
+        };
         let method = call.method;
         let url = call.url.as_str();
         let request = match call.route {

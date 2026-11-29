@@ -86,7 +86,7 @@ impl RateLimiter {
     }
 }
 
-fn try_acquire_all(limiters: &[&RateLimiter], now: Instant) -> Option<Instant> {
+fn grant_all(limiters: &[&RateLimiter], now: Instant) -> Option<Instant> {
     let mut ordered = limiters.to_vec();
     ordered.sort_by_key(|limiter| std::ptr::from_ref(*limiter));
     ordered.dedup_by(|left, right| std::ptr::eq(*left, *right));
@@ -106,9 +106,13 @@ fn try_acquire_all(limiters: &[&RateLimiter], now: Instant) -> Option<Instant> {
 }
 
 pub async fn acquire_all(limiters: &[&RateLimiter]) {
-    while let Some(ready) = try_acquire_all(limiters, Instant::now()) {
+    while let Some(ready) = grant_all(limiters, Instant::now()) {
         sleep_until(ready).await;
     }
+}
+
+pub fn try_acquire_all(limiters: &[&RateLimiter]) -> bool {
+    grant_all(limiters, Instant::now()).is_none()
 }
 
 pub fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
@@ -209,6 +213,18 @@ mod tests {
         assert_eq!(first, Duration::ZERO);
         assert_eq!(second, Duration::ZERO);
         assert_eq!(create_granted, MINUTE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_try_grants_none_of_the_limiters() {
+        let wide = RateLimiter::per_minute(capacity(2));
+        let narrow = RateLimiter::per_minute(capacity(1));
+        assert!(try_acquire_all(&[&wide, &narrow]));
+        assert!(!try_acquire_all(&[&wide, &narrow]));
+        assert!(try_acquire_all(&[&wide]));
+        assert!(!try_acquire_all(&[&wide]));
+        tokio::time::advance(MINUTE).await;
+        assert!(try_acquire_all(&[&wide, &narrow]));
     }
 
     #[tokio::test(start_paused = true)]

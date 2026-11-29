@@ -23,6 +23,8 @@ const MAX_TORBOX_REQUESTS_PER_MINUTE: u64 = 300;
 const MAX_TORBOX_CREATES_PER_HOUR: u64 = 60;
 const MAX_TMDB_REQUESTS_PER_SECOND: u64 = 50;
 const MAX_ADDON_PATH_SEGMENT: usize = 24;
+const MAX_INDEXER_CONCURRENT_REQUESTS: u64 = 64;
+const MAX_INDEXER_REQUESTS_PER_DAY: u64 = 100_000;
 const MAX_CACHE_ENTRIES: u64 = 1_000_000;
 const MAX_LIBRARY_ITEMS: u64 = 100_000;
 const MAX_REFRESH_HOURS: u64 = 24 * 30;
@@ -622,6 +624,27 @@ fn check_indexer(
     credential_hosts: &[String],
 ) {
     problems.name(key, &indexer.name);
+    for (name, value, maximum) in [
+        (
+            "concurrent-requests",
+            indexer.concurrent_requests,
+            MAX_INDEXER_CONCURRENT_REQUESTS,
+        ),
+        (
+            "requests-per-day",
+            indexer.requests_per_day,
+            MAX_INDEXER_REQUESTS_PER_DAY,
+        ),
+        (
+            "grabs-per-day",
+            indexer.grabs_per_day,
+            MAX_INDEXER_REQUESTS_PER_DAY,
+        ),
+    ] {
+        if let Some(value) = value {
+            problems.bounded(&format!("{key}.{name}"), value, maximum);
+        }
+    }
     if let Some(url) = problems.outbound_url(key, &indexer.url) {
         let host = url.host_str().unwrap_or_default();
         problems.require(

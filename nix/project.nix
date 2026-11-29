@@ -381,6 +381,16 @@ in
     settings-override = packageWithSettings {
       listen = "[::1]:8097";
       media.encoder = "software";
+      sources.newznab = [
+        {
+          name = "limited";
+          url = "https://indexer.example.org/api";
+          api-key = true;
+          concurrent-requests = 1;
+          requests-per-day = 100;
+          grabs-per-day = 25;
+        }
+      ];
       tls.extra-roots = [
         "${testAuthority}/authority.pem"
         "${testAuthority}/bundle.pem"
@@ -403,6 +413,17 @@ in
         }
       ];
     };
+
+    settings-refuse-zero-indexer-requests = refusedSettingsWith "zero-indexer-requests" {
+      sources.newznab = [
+        {
+          name = "limited";
+          url = "https://indexer.example.org/api";
+          api-key = true;
+          concurrent-requests = 0;
+        }
+      ];
+    } "sources.newznab.concurrent-requests: must be from 1 to 64";
 
     settings-refuse-torbox-addon = refusedSettings "torbox-addon" {
       sources.stremio = [

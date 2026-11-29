@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 
 use crate::date::rfc2822;
+use crate::limits::Limits;
 use crate::links::Links;
 use crate::model::{Sink, take};
 use crate::multipart::Form;
@@ -1065,6 +1066,8 @@ async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
     assert_eq!(link.url, "https://cdn.example.org/usenet");
     let calls = mock.calls();
     assert_eq!(calls[0].route, Route::Indexer(0));
+    assert!(calls[0].grab);
+    assert!(calls[1..].iter().all(|call| !call.grab));
     let upload = calls
         .iter()
         .find(|call| call.url.ends_with("createusenetdownload"))
@@ -2084,4 +2087,72 @@ async fn an_addon_gets_one_plain_public_request() {
     );
     assert!(call.query.is_empty());
     assert!(call.body.is_none());
+}
+
+const DAY: Duration = Duration::from_secs(86_400);
+const SHORT_WAIT: Duration = Duration::from_millis(10);
+const MANY_REQUESTS: usize = 1000;
+
+fn limits(concurrent: Option<u32>, requests: Option<u32>, grabs: Option<u32>) -> Limits {
+    Limits::new(crabby_config::IndexerLimits {
+        concurrent_requests: concurrent,
+        requests_per_day: requests,
+        grabs_per_day: grabs,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_indexer_limit_holds_requests_at_the_concurrency() {
+    let limits = limits(Some(1), Some(2), None);
+    let first = limits.admit(false).await.expect("a first request");
+    assert!(
+        tokio::time::timeout(SHORT_WAIT, limits.admit(false))
+            .await
+            .is_err()
+    );
+    drop(first);
+    drop(limits.admit(false).await.expect("a second request"));
+    assert_eq!(limits.admit(false).await.err(), Some(Error::Quota));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_indexer_quota_counts_grabs_as_requests_and_renews_after_a_day() {
+    let limits = limits(None, Some(2), Some(1));
+    drop(limits.admit(true).await.expect("a grab"));
+    assert_eq!(limits.admit(true).await.err(), Some(Error::Quota));
+    drop(limits.admit(false).await.expect("a search"));
+    assert_eq!(limits.admit(false).await.err(), Some(Error::Quota));
+    tokio::time::advance(DAY).await;
+    drop(limits.admit(true).await.expect("a grab on the next day"));
+}
+
+#[tokio::test]
+async fn an_indexer_without_limits_admits_every_request() {
+    let limits = limits(None, None, None);
+    for _ in 0..MANY_REQUESTS {
+        assert_eq!(
+            limits.admit(true).await.map(|permit| permit.is_none()),
+            Ok(true)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_used_indexer_quota_ends_the_search() {
+    let refused = Arc::new(Refusing(AtomicUsize::new(0)));
+    let sink = Sink::default();
+    assert_eq!(
+        torznab::search(&refused, &indexer(), &episode_query(), NOW, &sink).await,
+        Err(Error::Quota)
+    );
+    assert_eq!(refused.0.load(Ordering::SeqCst), 2);
+}
+
+struct Refusing(AtomicUsize);
+
+impl Http for Refusing {
+    async fn send(&self, _call: Call) -> Result<Reply, Error> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(Error::Quota)
+    }
 }

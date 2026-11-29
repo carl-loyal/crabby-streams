@@ -3,11 +3,19 @@ mod values;
 
 pub use values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IndexerLimits {
+    pub concurrent_requests: Option<u32>,
+    pub requests_per_day: Option<u32>,
+    pub grabs_per_day: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Indexer {
     pub name: &'static str,
     pub url: &'static str,
     pub api_key: bool,
+    pub limits: IndexerLimits,
 }
 
 impl Indexer {

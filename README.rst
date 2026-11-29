@@ -29,6 +29,33 @@ has the default settings. To change a setting, build the package with
 
 An incorrect setting stops the build.
 
+Each indexer in ``sources.newznab`` and ``sources.torznab`` can have limits.
+The server obeys these limits for all requests to the indexer:
+
+- ``concurrent-requests``: the maximum number of requests at the same time.
+  Other requests wait.
+- ``requests-per-day``: the maximum number of requests in 24 hours. A
+  download of an NZB file is also a request.
+- ``grabs-per-day``: the maximum number of NZB file downloads in 24 hours.
+
+If an indexer has no value for a limit, the server does not use that limit.
+When the server starts, the count for 24 hours starts at zero:
+
+.. code-block:: nix
+
+   crabby-streams.packages.x86_64-linux.default.withSettings {
+     sources.newznab = [
+       {
+         name = "example";
+         url = "https://indexer.example.org/api";
+         api-key = true;
+         concurrent-requests = 1;
+         requests-per-day = 100;
+         grabs-per-day = 25;
+       }
+     ];
+   }
+
 If the identity provider or a source uses a private certificate authority,
 give the PEM files of the authority in ``tls.extra-roots``. A file can have
 more than one certificate. The build reads the files. The build reads a

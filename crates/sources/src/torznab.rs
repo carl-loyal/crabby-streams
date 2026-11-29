@@ -283,7 +283,7 @@ async fn fetch<H: Http>(
 
 fn ends_search(error: &Error) -> bool {
     match error {
-        Error::Status(TOO_MANY_REQUESTS) | Error::RateLimited => true,
+        Error::Status(TOO_MANY_REQUESTS) | Error::RateLimited | Error::Quota => true,
         Error::Api(text) => text
             .strip_prefix(INDEXER_ERROR)
             .and_then(|code| code.chars().next())

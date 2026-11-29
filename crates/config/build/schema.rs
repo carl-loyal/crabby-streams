@@ -139,6 +139,12 @@ pub struct Indexer {
     pub name: String,
     pub url: String,
     pub api_key: bool,
+    #[serde(default)]
+    pub concurrent_requests: Option<u32>,
+    #[serde(default)]
+    pub requests_per_day: Option<u32>,
+    #[serde(default)]
+    pub grabs_per_day: Option<u32>,
 }
 
 #[derive(Deserialize)]

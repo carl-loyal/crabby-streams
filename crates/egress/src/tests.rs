@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crabby_config::credentials::{IndexerKey, Secret};
-use crabby_config::{Indexer, torbox};
+use crabby_config::{Indexer, IndexerLimits, torbox};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -77,6 +77,7 @@ fn indexer_client(url: &'static str) -> Credentialed {
         name: "example",
         url,
         api_key: true,
+        limits: IndexerLimits::default(),
     };
     Credentialed::indexer(IndexerKey {
         indexer,

@@ -268,7 +268,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         let link = found.nzb.as_ref().ok_or(Error::NoLink)?;
         let reply = self
             .http
-            .send(Call::get(link.route, link.url.clone(), MAX_NZB_BYTES))
+            .send(Call::get(link.route, link.url.clone(), MAX_NZB_BYTES).grab())
             .await?;
         if reply.status != HTTP_OK {
             return Err(Error::Status(reply.status));
