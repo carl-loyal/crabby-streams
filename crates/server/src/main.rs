@@ -441,9 +441,11 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let releases = play::Live::new(
         sources,
         Arc::clone(&resolver),
-        (0..crabby_config::media::CDN_CONNECTIONS)
-            .map(|_| crabby_egress::Anonymous::new(crabby_egress::Persona::Browser))
-            .collect::<Result<Arc<[_]>, _>>()?,
+        Arc::new(crabby_pipeline::Lanes::new(
+            (0..crabby_config::media::CDN_CONNECTIONS)
+                .map(|_| crabby_egress::Anonymous::lane(crabby_egress::Persona::Browser))
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
     );
     let listener = TcpListener::bind(crabby_config::LISTEN).await?;
     let mut terminate = signal(SignalKind::terminate())?;

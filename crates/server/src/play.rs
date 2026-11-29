@@ -16,8 +16,8 @@ use crabby_media::{
 use crabby_meta::{Details, ItemKey, Meta, SeasonSummary, Source};
 use crabby_parse::Date;
 use crabby_pipeline::{
-    Cause, Cdn, Fault, Feed, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans, Stop,
-    Timeline, Transcode, Transcoders, Upstream,
+    Cause, Cdn, Fault, Feed, Flights, GONE_STATUSES, Lanes, Lookup, Nntp, Reader, Sink, Spans,
+    Stop, Timeline, Transcode, Transcoders, Upstream,
 };
 use crabby_sources::{Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted};
 use crabby_store::{Store, UserId};
@@ -216,15 +216,11 @@ impl<C: Connect> Upstream for Media<C> {
 pub struct Live<H: Http, C: Connect> {
     http: Arc<H>,
     resolver: Arc<Resolver<H, C>>,
-    lanes: Arc<[crabby_egress::Anonymous]>,
+    lanes: Arc<Lanes>,
 }
 
 impl<H: Http, C: Connect> Live<H, C> {
-    pub fn new(
-        http: Arc<H>,
-        resolver: Arc<Resolver<H, C>>,
-        lanes: Arc<[crabby_egress::Anonymous]>,
-    ) -> Self {
+    pub fn new(http: Arc<H>, resolver: Arc<Resolver<H, C>>, lanes: Arc<Lanes>) -> Self {
         Self {
             http,
             resolver,

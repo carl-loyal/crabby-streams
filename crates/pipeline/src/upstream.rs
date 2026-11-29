@@ -1,9 +1,8 @@
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 
 use bytes::Bytes;
 use crabby_config::media;
@@ -19,28 +18,88 @@ const RETRY_DELAY: Duration = Duration::from_millis(250);
 const LONGEST_RATE_LIMIT_WAIT: Duration = Duration::from_secs(10);
 const FIRST_PART_BYTES: u64 = 1024 * 1024;
 
+#[derive(Debug)]
+pub struct Lanes {
+    clients: Box<[Anonymous]>,
+    free: Mutex<Vec<usize>>,
+    permits: Semaphore,
+}
+
+pub struct Lane<'a> {
+    lanes: &'a Lanes,
+    index: usize,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Lane<'_> {
+    pub fn client(&self) -> &Anonymous {
+        &self.lanes.clients[self.index]
+    }
+}
+
+impl Drop for Lane<'_> {
+    fn drop(&mut self) {
+        self.lanes
+            .free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.index);
+    }
+}
+
+impl Lanes {
+    pub fn new(clients: Vec<Anonymous>) -> Self {
+        let count = clients.len();
+        Self {
+            clients: clients.into_boxed_slice(),
+            free: Mutex::new((0..count).rev().collect()),
+            permits: Semaphore::new(count),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.clients.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clients.is_empty()
+    }
+
+    pub async fn take(&self) -> Result<Lane<'_>, Error> {
+        let permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
+        let index = self
+            .free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .ok_or(Error::Layout)?;
+        Ok(Lane {
+            lanes: self,
+            index,
+            _permit: permit,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Cdn {
-    lanes: Arc<[Anonymous]>,
-    turn: Arc<AtomicUsize>,
+    lanes: Arc<Lanes>,
     url: Arc<str>,
     size: u64,
 }
 
 impl Cdn {
-    pub fn new(lanes: Arc<[Anonymous]>, url: &str, size: u64) -> Self {
+    pub fn new(lanes: Arc<Lanes>, url: &str, size: u64) -> Self {
         Self {
             lanes,
-            turn: Arc::new(AtomicUsize::new(0)),
             url: Arc::from(url),
             size,
         }
     }
 
     async fn range(&self, pieces: &Pieces, at: &mut u64, end: u64) -> Result<(), Error> {
-        let lane = self.turn.fetch_add(1, Ordering::Relaxed) % self.lanes.len().max(1);
-        let client = self.lanes.get(lane).ok_or(Error::Layout)?;
-        let mut body = client.range(&self.url, *at, end, self.size).await?;
+        let lane = self.lanes.take().await?;
+        let mut body = lane.client().range(&self.url, *at, end, self.size).await?;
         while let Some(data) = body.next().await {
             let data = data?;
             *at += data.len() as u64;
@@ -91,7 +150,7 @@ impl Upstream for Cdn {
         ordered(
             sink,
             end,
-            self.lanes.len(),
+            self.lanes.len().max(1),
             |at| {
                 let length = if at == first {
                     FIRST_PART_BYTES

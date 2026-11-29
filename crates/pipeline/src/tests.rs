@@ -9,8 +9,8 @@ use tokio::runtime::Handle;
 
 use crate::upstream::ordered;
 use crate::{
-    Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
-    Transcoders, Upstream, near_end,
+    Cause, Error, Fault, Feed, Flights, Lanes, Lookup, Reader, SegmentSource, Sink, Spans, Stop,
+    Timeline, Transcoders, Upstream, near_end,
 };
 
 const FILE_BYTES: usize = 10_000;
@@ -19,6 +19,7 @@ const SMALL_WINDOW: u64 = 1_000;
 const LARGE_WINDOW: u64 = 1 << 20;
 const SETTLE: Duration = Duration::from_millis(100);
 const SPAN_BUDGET: u64 = 4_096;
+const LANE_COUNT: usize = 2;
 
 fn pattern(length: usize) -> Bytes {
     (0..length)
@@ -796,4 +797,24 @@ fn errors_name_the_release_faults() {
     cause.record(&lost);
     assert_eq!(cause.take(), Some(lost));
     assert_eq!(cause.take(), None);
+}
+
+#[tokio::test]
+async fn a_lane_serves_only_one_request_at_a_time() {
+    let client = crabby_egress::Anonymous::lane(crabby_egress::Persona::Browser).expect("a client");
+    let lanes = Lanes::new(vec![client; LANE_COUNT]);
+    let first = lanes.take().await.expect("a lane");
+    let second = lanes.take().await.expect("a lane");
+    assert!(
+        tokio::time::timeout(SETTLE, lanes.take()).await.is_err(),
+        "a third request must wait for a free lane"
+    );
+    let first_client: *const crabby_egress::Anonymous = first.client();
+    drop(first);
+    let third = tokio::time::timeout(SETTLE, lanes.take())
+        .await
+        .expect("a free lane")
+        .expect("a lane");
+    assert!(std::ptr::eq(third.client(), first_client));
+    assert!(!std::ptr::eq(third.client(), second.client()));
 }

@@ -24,6 +24,7 @@ use wreq::{Method, StatusCode};
 include!(concat!(env!("OUT_DIR"), "/profile.rs"));
 
 const ANONYMOUS_REDIRECTS: usize = 5;
+const LANE_IDLE_CONNECTIONS: usize = 1;
 const HAPPY_EYEBALLS_FALLBACK: Duration = Duration::from_millis(300);
 const PROGRAM_USER_AGENT: &str = concat!("crabby-streams/", env!("CARGO_PKG_VERSION"));
 const INDEXER_KEY_PARAMETER: &str = "apikey";
@@ -698,6 +699,20 @@ impl Anonymous {
             builder(persona)
                 .https_only(true)
                 .redirect(Policy::custom(follow_public_https)),
+        )?;
+        Ok(Self {
+            client,
+            public_only: true,
+        })
+    }
+
+    pub fn lane(persona: Persona) -> Result<Self, Error> {
+        let client = build(
+            builder(persona)
+                .https_only(true)
+                .redirect(Policy::custom(follow_public_https))
+                .pool_max_idle_per_host(LANE_IDLE_CONNECTIONS)
+                .pool_max_size(LANE_IDLE_CONNECTIONS),
         )?;
         Ok(Self {
             client,

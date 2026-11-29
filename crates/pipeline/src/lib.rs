@@ -20,7 +20,7 @@ pub use spans::Spans;
 pub use stop::Stop;
 pub use timeline::Timeline;
 pub use transcode::{Lookup, SegmentSource, Transcode, Transcoders};
-pub use upstream::{Cdn, Nntp};
+pub use upstream::{Cdn, Lane, Lanes, Nntp};
 pub use window::{Chunk, Feed, Reservation, Sink, Upstream};
 
 const NEXT_EPISODE_LEAD: Duration = Duration::from_secs(180);
