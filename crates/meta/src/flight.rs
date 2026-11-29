@@ -8,7 +8,13 @@ use tokio::sync::OnceCell;
 use crate::Error;
 
 type Shared<V> = Arc<OnceCell<Result<V, Error>>>;
-type Running<K, V> = HashMap<K, Shared<V>>;
+
+struct Flight<V> {
+    shared: Shared<V>,
+    passengers: usize,
+}
+
+type Running<K, V> = HashMap<K, Flight<V>>;
 
 pub struct Flights<K, V> {
     running: Mutex<Running<K, V>>,
@@ -28,17 +34,17 @@ struct Passenger<'a, K: Eq + Hash, V> {
     shared: Shared<V>,
 }
 
-const HELD_BY_MAP_AND_PASSENGER: usize = 2;
-
 impl<K: Eq + Hash, V> Drop for Passenger<'_, K, V> {
     fn drop(&mut self) {
         let mut running = self.flights.lock();
-        let ours = running
-            .get(&self.key)
-            .is_some_and(|current| Arc::ptr_eq(current, &self.shared));
-        let finished = self.shared.initialized()
-            || Arc::strong_count(&self.shared) <= HELD_BY_MAP_AND_PASSENGER;
-        if ours && finished {
+        let Some(flight) = running.get_mut(&self.key) else {
+            return;
+        };
+        if !Arc::ptr_eq(&flight.shared, &self.shared) {
+            return;
+        }
+        flight.passengers = flight.passengers.saturating_sub(1);
+        if flight.passengers == 0 || self.shared.initialized() {
             running.remove(&self.key);
         }
     }
@@ -56,7 +62,15 @@ impl<K: Clone + Eq + Hash, V: Clone> Flights<K, V> {
         F: FnOnce() -> Fetch,
         Fetch: Future<Output = Result<V, Error>>,
     {
-        let shared = Arc::clone(self.lock().entry(key.clone()).or_default());
+        let shared = {
+            let mut running = self.lock();
+            let flight = running.entry(key.clone()).or_insert_with(|| Flight {
+                shared: Arc::default(),
+                passengers: 0,
+            });
+            flight.passengers += 1;
+            Arc::clone(&flight.shared)
+        };
         let passenger = Passenger {
             flights: self,
             key,

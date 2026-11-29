@@ -1204,7 +1204,9 @@ async fn a_waiter_takes_over_a_cancelled_lookup() {
     .await;
     assert!(both_pending);
     drop(first);
-    assert!(second.await.is_ok());
+    let third = Box::pin(meta.details(MATRIX, Language::En, NOW));
+    let after = join::all(vec![second, third]).await;
+    assert!(after.iter().all(Result::is_ok));
     assert_eq!(mock.count("movie/603 "), 2);
     assert_eq!(meta.details_flights.running(), 0);
 }

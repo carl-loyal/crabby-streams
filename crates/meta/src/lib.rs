@@ -568,6 +568,9 @@ impl<S: Source> Meta<S> {
         if let Some(details) = self.details.get(&(key, language), now) {
             return Ok(details);
         }
+        if self.detail_errors.get(&(key, language), now).is_some() {
+            return Err(Error::RecentlyFailed);
+        }
         let appends = match kind {
             Kind::Movie => MOVIE_APPENDS,
             Kind::Show => SHOW_APPENDS,
