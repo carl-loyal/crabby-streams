@@ -166,33 +166,26 @@ this directory in the ``STATE_DIRECTORY`` variable.
 Identity provider
 =================
 
-Make an OAuth2 client in Kanidm with the client ID of the build settings.
-These examples use the default settings and the group ``media``:
+The server uses an OpenID Connect identity provider. The provider must
+support discovery, the authorization code flow with PKCE (S256) and refresh
+tokens. It must sign the ID tokens with ES256.
 
-.. code-block:: console
+Make a confidential client in the identity provider:
 
-   kanidm system oauth2 create crabby-streams crabby-streams <public-url>
-   kanidm system oauth2 add-redirect-url crabby-streams \
-     <public-url>/link/callback
-   kanidm system oauth2 update-scope-map crabby-streams media \
-     openid profile email
-   kanidm system oauth2 prefer-short-username crabby-streams
-   kanidm system oauth2 show-basic-secret crabby-streams
+- Client ID: ``oidc.client-id`` of the build settings.
+- Redirect URL: ``<public-url>/link/callback``.
+- Scopes: ``oidc.scopes``. If the provider gives a refresh token only for
+  ``offline_access``, add this scope.
+- Client authentication: the client secret with HTTP Basic.
 
-Put the client secret in the ``oidc-client-secret`` file. Only the members
-of a group in the scope map can log in. If you do not set the short user
-name, the user name has the domain.
+Set ``oidc.issuer`` to the issuer URL of the provider. Put the client secret
+in the ``oidc-client-secret`` file. Give access to the client only to the
+users of the server. The user name is the ``preferred_username`` claim.
 
 The claims of the user set the language, the quality, the categories and the
-anime audio. The build settings give the names of the claims. Make a claim
-map for each claim. For example:
-
-.. code-block:: console
-
-   kanidm system oauth2 update-claim-map crabby-streams \
-     media_language media de
-   kanidm system oauth2 update-claim-map crabby-streams \
-     media_categories media anime
+anime audio. ``oidc.claims`` gives the names of the claims. A claim is a
+string or a list of strings, for example ``"media_language": "de"`` and
+``"media_categories": ["anime"]``.
 
 Libraries
 =========
@@ -214,11 +207,12 @@ Log in
 Jellyfin clients log in only with Quick Connect:
 
 1. In the client, select Quick Connect. The client shows a code.
-2. Open ``<public-url>/link`` in a browser and log in with Kanidm.
+2. Open ``<public-url>/link`` in a browser and log in with the identity
+   provider.
 3. Type the code and select Authorize.
 
-On the same page, you can see and revoke the devices that can log in. If
-Kanidm revokes a user, the server revokes all devices of the user.
+On the same page, you can see and revoke the devices that can log in. If the
+identity provider revokes a user, the server revokes all devices of the user.
 
 Start
 =====
