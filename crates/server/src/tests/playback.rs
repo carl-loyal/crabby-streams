@@ -44,6 +44,12 @@ const BUSY: &str = "Busy.Release.2016.1080p.WEB-DL-GRP";
 const BUSY_HASH: &str = "4444444444444444444444444444444444444444";
 const EXPIRING: &str = "Expiring.Release.2016.1080p.WEB-DL-GRP";
 const EXPIRING_HASH: &str = "5555555555555555555555555555555555555555";
+const LIMITED: &str = "Limited.Release.2016.1080p.WEB-DL-GRP";
+const LIMITED_HASHES: [&str; 3] = [
+    "6666666666666666666666666666666666666666",
+    "7777777777777777777777777777777777777777",
+    "8888888888888888888888888888888888888888",
+];
 const REQUIRED_STREAM_FIELDS: [&str; 10] = [
     "IsOriginal",
     "IsTextSubtitleStream",
@@ -124,6 +130,7 @@ pub struct Clips {
     flaky: AtomicBool,
     uncached: AtomicBool,
     busy: AtomicBool,
+    limited: AtomicBool,
     expiring: AtomicBool,
     expired: AtomicBool,
     probe_expiring: AtomicBool,
@@ -189,6 +196,11 @@ impl Releases for Clips {
         if self.busy.load(Ordering::SeqCst) {
             ranked.insert(0, found(BUSY, BUSY_HASH));
         }
+        if self.limited.load(Ordering::SeqCst) {
+            for hash in LIMITED_HASHES {
+                ranked.insert(0, found(LIMITED, hash));
+            }
+        }
         if self.expiring.load(Ordering::SeqCst) {
             ranked.insert(0, found(EXPIRING, EXPIRING_HASH));
         }
@@ -204,6 +216,14 @@ impl Releases for Clips {
             return Err(Refusal {
                 reason: "a dead link".to_owned(),
                 dead: true,
+                tried: true,
+            });
+        }
+        if found.title == LIMITED {
+            return Err(Refusal {
+                reason: "the indexer limit is used".to_owned(),
+                dead: false,
+                tried: false,
             });
         }
         let available = if found.title == FLAKY {
@@ -1036,6 +1056,23 @@ async fn a_probe_that_fails_for_a_passing_reason_does_not_mark_the_release() {
     assert!(eventually(|| client.marked(movie, BROKEN_HASH)).await);
     tokio::time::sleep(POLL_PAUSE).await;
     assert!(!client.marked(movie, BUSY_HASH));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn releases_refused_by_an_indexer_limit_do_not_use_the_attempts() {
+    let client = Client::new().await;
+    client
+        .harness
+        .releases
+        .limited
+        .store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    tokio::time::sleep(POLL_PAUSE).await;
+    for hash in LIMITED_HASHES {
+        assert!(!client.marked(movie, hash));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

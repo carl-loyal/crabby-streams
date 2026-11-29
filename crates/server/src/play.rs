@@ -137,6 +137,7 @@ impl Lease {
 pub struct Refusal {
     pub reason: String,
     pub dead: bool,
+    pub tried: bool,
 }
 
 fn dead_source(error: &crabby_sources::Error) -> bool {
@@ -258,6 +259,7 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
             .await
             .map_err(|error| Refusal {
                 dead: dead_source(&error),
+                tried: error != crabby_sources::Error::Quota,
                 reason: error.to_string(),
             })? {
             Resolved::Link(link) => {
@@ -1066,10 +1068,13 @@ async fn open_release<R: Releases>(
             skipped.push(release);
             continue;
         }
-        attempts += 1;
         let (upstream, link_expires, lease) = match releases.open(&release, wanted, now).await {
-            Ok(opening) => (Arc::new(opening.media), opening.expires, opening.lease),
+            Ok(opening) => {
+                attempts += 1;
+                (Arc::new(opening.media), opening.expires, opening.lease)
+            }
             Err(refusal) => {
+                attempts += usize::from(refusal.tried);
                 eprintln!(
                     "{}: a release cannot be opened: {}",
                     crate::NAME,
