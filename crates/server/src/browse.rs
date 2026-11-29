@@ -24,6 +24,7 @@ const RECOMMENDATION_ROWS: usize = 5;
 const RECOMMENDATION_ITEMS: usize = 8;
 const DESCENDING: &str = "descending";
 const VIDEO: &str = "video";
+const ADDED_SORTS: [&str; 2] = ["datecreated", "datelastcontentadded"];
 const MAX_FANOUT: usize = 100;
 const MAX_RECOMMENDATION_ROWS: usize = 10;
 const MAX_RESUME_KEYS: usize = 200;
@@ -103,6 +104,12 @@ impl Params {
             included: lower("includeitemtypes"),
             excluded: lower("excludeitemtypes"),
         }
+    }
+
+    fn sorts_by_added(&self) -> bool {
+        self.list("sortby")
+            .first()
+            .is_some_and(|name| ADDED_SORTS.contains(&name.to_ascii_lowercase().as_str()))
     }
 
     fn sort(&self, now: i64) -> (Sort, bool) {
@@ -374,6 +381,7 @@ impl<'a, B: Backend> Context<'a, B> {
             descending,
             start: params.start(),
             limit: params.limit(),
+            dated_until: params.sorts_by_added().then(|| crabby_meta::date(self.now)),
             ..Query::default()
         };
         let mut filters: Vec<String> = params

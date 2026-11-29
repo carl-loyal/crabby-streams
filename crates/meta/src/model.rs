@@ -112,17 +112,25 @@ pub struct Details {
     pub cinema_release: Option<String>,
 }
 
+fn on_or_before(date: Option<&String>, limit: &str) -> bool {
+    date.is_some_and(|date| date.as_str() <= limit)
+}
+
+pub fn long_after_cinema(cinema: Option<&String>, now: i64) -> bool {
+    on_or_before(
+        cinema,
+        &crate::time::days_before(now, DAYS_FROM_CINEMA_TO_HOME),
+    )
+}
+
 impl Details {
     pub fn released(&self, now: i64) -> bool {
-        let today = crate::time::date(now);
-        let on_or_before =
-            |date: Option<&String>, limit: &str| date.is_some_and(|date| date.as_str() <= limit);
         match (self.summary.kind(), &self.home_release) {
-            (Kind::Show, _) => on_or_before(self.summary.date.as_ref(), &today),
-            (Kind::Movie, Some(home)) => home.as_str() <= today.as_str(),
-            (Kind::Movie, None) => on_or_before(
+            (Kind::Show, _) => on_or_before(self.summary.date.as_ref(), &crate::time::date(now)),
+            (Kind::Movie, Some(home)) => on_or_before(Some(home), &crate::time::date(now)),
+            (Kind::Movie, None) => long_after_cinema(
                 self.cinema_release.as_ref().or(self.summary.date.as_ref()),
-                &crate::time::days_before(now, DAYS_FROM_CINEMA_TO_HOME),
+                now,
             ),
         }
     }

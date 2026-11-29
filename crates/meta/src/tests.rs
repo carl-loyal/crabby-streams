@@ -850,6 +850,18 @@ fn queries_filter_sort_and_page() {
         },
     );
     assert_eq!(ids(&first), ids(&second));
+    let mut undated = item(5, "Undated", "", &[18], 5.0);
+    undated.date = None;
+    let with_undated: Vec<&Summary> = items.iter().chain([&undated]).collect();
+    let dated = library::run(
+        with_undated,
+        &Query {
+            dated_until: Some("2001-01-01".into()),
+            sort: Sort::Date,
+            ..Query::default()
+        },
+    );
+    assert_eq!(ids(&dated), vec![2, 1]);
     assert_eq!(sort_name("The Zebra"), "zebra");
 }
 
@@ -1091,6 +1103,12 @@ fn a_movie_is_released_at_its_first_home_release_or_ninety_days_after_cinemas() 
     assert!(!details(-89, &[release(THEATRICAL, -89)]).released(NOW));
     assert!(details(-91, &[]).released(NOW));
     assert!(details(-20, &[release(THEATRICAL, -200)]).released(NOW));
+    let show = |days: i64| {
+        let value = json!({"id": 7, "name": "Show 7", "first_air_date": days_from_now(days)});
+        tmdb::details(&value, Kind::Show, None, Language::En).expect("the show details")
+    };
+    assert!(show(0).released(NOW));
+    assert!(!show(1).released(NOW));
     assert!(!details(-200, &[release(THEATRICAL, -20)]).released(NOW));
 }
 
@@ -1133,6 +1151,23 @@ async fn the_latest_titles_are_only_released_titles() {
     );
     assert_eq!(mock.count("movie/1 "), 0);
     assert!(latest(0).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_movie_without_details_is_released_ninety_days_after_its_list_date() {
+    let meta = Meta::new(Mock::with_broken(releases, vec!["movie/3", "movie/4"]));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    let query = Query {
+        limit: Some(10),
+        ..Query::default()
+    };
+    let latest: Vec<ItemKey> = meta
+        .latest(&[LibraryKind::Movies], Language::En, &query, NOW)
+        .await
+        .into_iter()
+        .map(|summary| summary.key)
+        .collect();
+    assert_eq!(latest, [ItemKey::Movie(5), ItemKey::Movie(4)]);
 }
 
 #[test]

@@ -885,7 +885,7 @@ impl<S: Source> Meta<S> {
             let released = join::all(
                 batch
                     .iter()
-                    .map(|summary| self.released(summary.key, language, now))
+                    .map(|summary| self.released(summary, language, now))
                     .collect(),
             )
             .await;
@@ -904,13 +904,13 @@ impl<S: Source> Meta<S> {
         found
     }
 
-    async fn released(&self, key: ItemKey, language: Language, now: i64) -> bool {
-        match key {
-            ItemKey::Show(_) => true,
-            _ => self
-                .details(key, language, now)
-                .await
-                .is_ok_and(|details| details.released(now)),
+    async fn released(&self, summary: &Summary, language: Language, now: i64) -> bool {
+        if summary.kind() == Kind::Show {
+            return true;
+        }
+        match self.details(summary.key, language, now).await {
+            Ok(details) => details.released(now),
+            Err(_) => model::long_after_cinema(summary.date.as_ref(), now),
         }
     }
 
