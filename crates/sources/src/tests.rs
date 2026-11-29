@@ -16,7 +16,7 @@ use crate::links::Links;
 use crate::model::{Sink, take};
 use crate::multipart::Form;
 use crate::pick::pick;
-use crate::torznab::{id_requests, parse, text_requests};
+use crate::torznab::{id_phases, parse, text_requests};
 use crate::*;
 
 const HASH: &str = "c9e15763f722f23e98a29decdfae341b98d53056";
@@ -325,37 +325,47 @@ fn torznab_and_newznab_feeds_give_releases() {
 
 #[test]
 fn queries_use_ids_then_text() {
-    let movie = id_requests(&movie_query());
+    let movie = id_phases(&movie_query());
     assert_eq!(movie.len(), 1);
-    assert!(movie[0].contains(&("t", "movie".to_owned())));
-    assert!(movie[0].contains(&("imdbid", "0133093".to_owned())));
-    let series = id_requests(&episode_query());
+    assert_eq!(movie[0].len(), 1);
+    assert!(movie[0][0].contains(&("t", "movie".to_owned())));
+    assert!(movie[0][0].contains(&("imdbid", "0133093".to_owned())));
+    let phases = id_phases(&episode_query());
+    assert_eq!(phases.len(), 2);
+    let series = &phases[0];
     assert_eq!(series.len(), 2);
     assert!(series[0].contains(&("ep", "2".to_owned())));
     assert!(series[1].contains(&("season", "1".to_owned())));
     assert!(!series[1].iter().any(|(name, _)| *name == "ep"));
     assert!(series[1].contains(&("tvdbid", "121361".to_owned())));
-    assert!(
-        series
-            .iter()
-            .all(|request| request.iter().all(|(name, _)| *name != "imdbid"))
-    );
-    let imdb_only = id_requests(&Query {
+    let only = |phase: &[Vec<(&'static str, String)>], id: &str, other: &str| {
+        phase.iter().all(|request| {
+            request.iter().any(|(name, _)| *name == id)
+                && request.iter().all(|(name, _)| *name != other)
+        })
+    };
+    assert!(only(series, "tvdbid", "imdbid"));
+    assert_eq!(phases[1].len(), 2);
+    assert!(only(&phases[1], "imdbid", "tvdbid"));
+    assert!(phases[1][0].contains(&("imdbid", "0944947".to_owned())));
+    let imdb_only = id_phases(&Query {
         tvdb: None,
         ..episode_query()
     });
-    assert_eq!(imdb_only.len(), 2);
-    assert!(
-        imdb_only
-            .iter()
-            .all(|request| request.contains(&("imdbid", "0944947".to_owned())))
-    );
+    assert_eq!(imdb_only.len(), 1);
+    assert!(only(&imdb_only[0], "imdbid", "tvdbid"));
+    let zero_tvdb = id_phases(&Query {
+        tvdb: Some(0),
+        ..episode_query()
+    });
+    assert_eq!(zero_tvdb.len(), 1);
+    assert!(only(&zero_tvdb[0], "imdbid", "tvdbid"));
     let without_series_ids = Query {
         tvdb: None,
         imdb: None,
         ..episode_query()
     };
-    assert!(id_requests(&without_series_ids).is_empty());
+    assert!(id_phases(&without_series_ids).is_empty());
     let text = text_requests(&episode_query());
     assert!(text[0].contains(&("q", "Game of Thrones S01E02".to_owned())));
     assert!(text[1].contains(&("q", "Game of Thrones S01".to_owned())));
@@ -363,7 +373,7 @@ fn queries_use_ids_then_text() {
         imdb: None,
         ..movie_query()
     };
-    assert!(id_requests(&without_ids).is_empty());
+    assert!(id_phases(&without_ids).is_empty());
     assert!(text_requests(&without_ids)[0].contains(&("q", "The Matrix 1999".to_owned())));
 }
 
@@ -514,7 +524,26 @@ async fn a_text_search_follows_an_empty_id_search() {
         .await
         .expect("releases");
     assert_eq!(take(&sink).len(), 4);
-    assert_eq!(mock.calls().len(), 4);
+    assert_eq!(mock.calls().len(), 6);
+}
+
+#[tokio::test]
+async fn an_imdb_search_follows_an_empty_tvdb_search() {
+    let mock = Mock::new(|call| {
+        if parameter(call, "imdbid").is_some() {
+            reply(200, TORZNAB_FEED)
+        } else {
+            reply(200, "<rss><channel></channel></rss>")
+        }
+    });
+    let sink = Sink::default();
+    torznab::search(&mock, &indexer(), &episode_query(), NOW, &sink)
+        .await
+        .expect("releases");
+    assert!(!take(&sink).is_empty());
+    let calls = mock.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|call| parameter(call, "q").is_none()));
 }
 
 #[test]

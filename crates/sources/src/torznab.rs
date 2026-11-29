@@ -49,30 +49,35 @@ fn imdb_digits(query: &Query) -> Option<String> {
         .then(|| digits.to_owned())
 }
 
-pub fn id_requests(query: &Query) -> Vec<Parameters> {
+fn episode_requests(id: (&'static str, String), season: u16, episode: u16) -> Vec<Parameters> {
+    let mut season_request = base("tvsearch", TV_CATEGORY);
+    season_request.push(id);
+    season_request.push(("season", season.to_string()));
+    let mut episode_request = season_request.clone();
+    episode_request.push(("ep", episode.to_string()));
+    vec![episode_request, season_request]
+}
+
+pub fn id_phases(query: &Query) -> Vec<Vec<Parameters>> {
     let imdb = imdb_digits(query);
     match query.wanted {
         Wanted::Movie => imdb
             .map(|imdb| {
                 let mut parameters = base("movie", MOVIE_CATEGORY);
                 parameters.push(("imdbid", imdb));
-                vec![parameters]
+                vec![vec![parameters]]
             })
             .unwrap_or_default(),
         Wanted::Episode {
             season, episode, ..
         } => {
-            let id = match (query.tvdb, imdb) {
-                (Some(tvdb), _) => ("tvdbid", tvdb.to_string()),
-                (None, Some(imdb)) => ("imdbid", imdb),
-                (None, None) => return Vec::new(),
-            };
-            let mut season_request = base("tvsearch", TV_CATEGORY);
-            season_request.push(id);
-            season_request.push(("season", season.to_string()));
-            let mut episode_request = season_request.clone();
-            episode_request.push(("ep", episode.to_string()));
-            vec![episode_request, season_request]
+            let tvdb = query.tvdb.filter(|tvdb| *tvdb > 0);
+            let ids = tvdb
+                .map(|tvdb| ("tvdbid", tvdb.to_string()))
+                .into_iter()
+                .chain(imdb.map(|imdb| ("imdbid", imdb)));
+            ids.map(|id| episode_requests(id, season, episode))
+                .collect()
         }
     }
 }
@@ -278,7 +283,7 @@ pub async fn search<H: Http>(
     sink: &Sink,
 ) -> Result<(), Error> {
     let mut last_error = None;
-    for requests in [id_requests(query), text_requests(query)] {
+    for requests in id_phases(query).into_iter().chain([text_requests(query)]) {
         let mut phase = JoinSet::new();
         for parameters in requests {
             let http = Arc::clone(http);
