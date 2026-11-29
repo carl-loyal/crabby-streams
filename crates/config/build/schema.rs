@@ -133,12 +133,20 @@ pub struct Sources {
     pub stremio: Vec<Addon>,
 }
 
+fn enabled() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Indexer {
     pub name: String,
     pub url: String,
     pub api_key: bool,
+    #[serde(default)]
+    pub spoof: bool,
+    #[serde(default = "enabled")]
+    pub happy_eyeballs: bool,
     #[serde(default)]
     pub concurrent_requests: Option<u32>,
     #[serde(default)]

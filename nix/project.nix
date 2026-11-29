@@ -487,6 +487,8 @@ in
           name = "limited";
           url = "https://indexer.example.org/api";
           api-key = true;
+          spoof = true;
+          happy-eyeballs = false;
           concurrent-requests = 1;
           requests-per-day = 100;
           grabs-per-day = 25;

@@ -15,6 +15,8 @@ pub struct Indexer {
     pub name: &'static str,
     pub url: &'static str,
     pub api_key: bool,
+    pub spoof: bool,
+    pub happy_eyeballs: bool,
     pub limits: IndexerLimits,
 }
 

@@ -118,12 +118,15 @@ fn indexers(indexers: &[Indexer]) -> String {
         .iter()
         .map(|indexer| {
             format!(
-                "crate::Indexer {{ name: {:?}, url: {:?}, api_key: {}, limits: \
+                "crate::Indexer {{ name: {:?}, url: {:?}, api_key: {}, spoof: {}, \
+                 happy_eyeballs: {}, limits: \
                  crate::IndexerLimits {{ concurrent_requests: {:?}, requests_per_day: {:?}, \
                  grabs_per_day: {:?} }} }}",
                 indexer.name,
                 indexer.url.trim_end_matches('/'),
                 indexer.api_key,
+                indexer.spoof,
+                indexer.happy_eyeballs,
                 indexer.concurrent_requests,
                 indexer.requests_per_day,
                 indexer.grabs_per_day

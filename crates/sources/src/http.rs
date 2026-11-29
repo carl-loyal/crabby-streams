@@ -101,11 +101,15 @@ fn transport(error: crabby_egress::Error) -> Error {
     }
 }
 
+enum IndexerClient {
+    Keyed(Credentialed),
+    Keyless(Anonymous),
+}
+
 pub struct Live {
     torbox: Credentialed,
-    indexers: Vec<Option<Credentialed>>,
+    indexers: Vec<IndexerClient>,
     limits: Vec<Limits>,
-    keyless: Anonymous,
     anonymous: Anonymous,
 }
 
@@ -116,10 +120,10 @@ impl Live {
         for indexer in sources::TORZNAB.iter().chain(sources::NEWZNAB) {
             limits.push(Limits::new(indexer.limits));
             let client = match indexer_keys.iter().position(|key| key.indexer == *indexer) {
-                Some(position) => Some(
+                Some(position) => IndexerClient::Keyed(
                     Credentialed::indexer(indexer_keys.swap_remove(position)).map_err(transport)?,
                 ),
-                None => None,
+                None => IndexerClient::Keyless(Anonymous::indexer(indexer).map_err(transport)?),
             };
             indexers.push(client);
         }
@@ -127,7 +131,6 @@ impl Live {
             torbox: Credentialed::torbox(torbox_key).map_err(transport)?,
             indexers,
             limits,
-            keyless: Anonymous::new(Persona::IndexerManager).map_err(transport)?,
             anonymous: Anonymous::new(Persona::Browser).map_err(transport)?,
         })
     }
@@ -144,8 +147,8 @@ impl Http for Live {
                 .torbox
                 .with_key_in_query(method, url, SEARCH_KEY_PARAMETER),
             Route::Indexer(position) => match self.indexers.get(position) {
-                Some(Some(client)) => client.request(method, url),
-                Some(None) => self.keyless.request(method, url),
+                Some(IndexerClient::Keyed(client)) => client.request(method, url),
+                Some(IndexerClient::Keyless(client)) => client.request(method, url),
                 None => return Err(Error::Malformed("the indexer is not known")),
             },
             Route::Public => self.anonymous.request(method, url),

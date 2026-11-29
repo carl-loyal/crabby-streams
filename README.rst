@@ -39,7 +39,14 @@ The server obeys these limits for all requests to the indexer:
 - ``grabs-per-day``: the maximum number of NZB file downloads in 24 hours.
 
 If an indexer has no value for a limit, the server does not use that limit.
-When the server starts, the count for 24 hours starts at zero:
+When the server starts, the count for 24 hours starts at zero.
+
+Each indexer can also have these values:
+
+- ``spoof``: if true, the server sends the requests as Prowlarr does. If
+  false (the default), the user agent is ``crabby-streams/`` and the version.
+- ``happy-eyeballs``: if true (the default), the server also tries IPv4 when
+  IPv6 is slow. Set it to false if the indexer limits the number of addresses:
 
 .. code-block:: nix
 
@@ -49,6 +56,8 @@ When the server starts, the count for 24 hours starts at zero:
          name = "example";
          url = "https://indexer.example.org/api";
          api-key = true;
+         spoof = false;
+         happy-eyeballs = false;
          concurrent-requests = 1;
          requests-per-day = 100;
          grabs-per-day = 25;

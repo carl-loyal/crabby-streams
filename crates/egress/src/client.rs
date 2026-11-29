@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use crabby_config::credentials::{IndexerKey, Secret};
-use crabby_config::{oidc, timeouts, tls, tmdb, torbox, user_agents};
+use crabby_config::{Indexer, oidc, timeouts, tls, tmdb, torbox, user_agents};
 use futures_core::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -24,6 +24,8 @@ use wreq::{Method, StatusCode};
 include!(concat!(env!("OUT_DIR"), "/profile.rs"));
 
 const ANONYMOUS_REDIRECTS: usize = 5;
+const HAPPY_EYEBALLS_FALLBACK: Duration = Duration::from_millis(300);
+const PROGRAM_USER_AGENT: &str = concat!("crabby-streams/", env!("CARGO_PKG_VERSION"));
 const INDEXER_KEY_PARAMETER: &str = "apikey";
 const HTTPS: &str = "https";
 const HTTPS_PORT: u16 = 443;
@@ -151,14 +153,24 @@ pub enum Persona {
     MediaServer,
     MetadataLibrary,
     IndexerManager,
+    Program,
 }
 
 impl Persona {
+    pub fn indexer(indexer: &Indexer) -> Self {
+        if indexer.spoof {
+            Self::IndexerManager
+        } else {
+            Self::Program
+        }
+    }
+
     pub fn user_agent(self) -> Option<&'static str> {
         match self {
             Self::Browser | Self::MetadataLibrary => None,
             Self::MediaServer => Some(user_agents::MEDIA_SERVER),
             Self::IndexerManager => Some(user_agents::INDEXER_MANAGER),
+            Self::Program => Some(PROGRAM_USER_AGENT),
         }
     }
 
@@ -245,6 +257,10 @@ fn dotnet(persona: Persona) -> wreq::ClientBuilder {
     }
 }
 
+pub(crate) fn fallback_delay(happy_eyeballs: bool) -> Option<Duration> {
+    happy_eyeballs.then_some(HAPPY_EYEBALLS_FALLBACK)
+}
+
 fn builder(persona: Persona) -> wreq::ClientBuilder {
     let builder = match persona {
         Persona::Browser => {
@@ -263,6 +279,12 @@ fn builder(persona: Persona) -> wreq::ClientBuilder {
         Persona::MediaServer | Persona::MetadataLibrary | Persona::IndexerManager => {
             dotnet(persona)
         }
+        Persona::Program => wreq::Client::builder()
+            .user_agent(PROGRAM_USER_AGENT)
+            .gzip(true)
+            .deflate(true)
+            .brotli(true)
+            .zstd(true),
     };
     builder
         .connect_timeout(timeouts::CONNECT)
@@ -656,6 +678,19 @@ impl Anonymous {
         })
     }
 
+    pub fn indexer(indexer: &Indexer) -> Result<Self, Error> {
+        let client = build(
+            builder(Persona::indexer(indexer))
+                .tcp_happy_eyeballs_timeout(fallback_delay(indexer.happy_eyeballs))
+                .https_only(true)
+                .redirect(Policy::custom(follow_public_https)),
+        )?;
+        Ok(Self {
+            client,
+            public_only: true,
+        })
+    }
+
     pub fn request(&self, method: Method, url: &str) -> Result<Request<'_>, Error> {
         let url = parse(url)?;
         if self.public_only {
@@ -770,6 +805,7 @@ impl Credentialed {
         origins: Vec<(Origin, Persona)>,
         secret: Secret,
         placement: Placement,
+        happy_eyeballs: bool,
     ) -> Result<Self, Error> {
         if origins.iter().any(|(origin, _)| origin.scheme != HTTPS) {
             return Err(Error::InsecureScheme);
@@ -779,6 +815,7 @@ impl Credentialed {
             if clients.iter().all(|(known, _)| *known != persona) {
                 let client = build(
                     builder(persona)
+                        .tcp_happy_eyeballs_timeout(fallback_delay(happy_eyeballs))
                         .redirect(Policy::none())
                         .https_only(true)
                         .timeout(timeouts::REQUEST),
@@ -807,7 +844,7 @@ impl Credentialed {
                 (Origin::of_host(host), persona)
             })
             .collect();
-        Self::new(origins, api_key, Placement::Bearer)
+        Self::new(origins, api_key, Placement::Bearer, true)
     }
 
     pub fn tmdb(read_token: Secret) -> Result<Self, Error> {
@@ -815,14 +852,19 @@ impl Credentialed {
             vec![(Origin::of_base(tmdb::API_URL)?, Persona::MetadataLibrary)],
             read_token,
             Placement::Bearer,
+            true,
         )
     }
 
     pub fn indexer(key: IndexerKey) -> Result<Self, Error> {
         Self::new(
-            vec![(Origin::of_base(key.indexer.url)?, Persona::IndexerManager)],
+            vec![(
+                Origin::of_base(key.indexer.url)?,
+                Persona::indexer(&key.indexer),
+            )],
             key.key,
             Placement::Query(INDEXER_KEY_PARAMETER),
+            key.indexer.happy_eyeballs,
         )
     }
 
@@ -833,6 +875,7 @@ impl Credentialed {
             vec![(origin, Persona::MediaServer)],
             client_secret,
             Placement::Basic(oidc::CLIENT_ID),
+            true,
         )
     }
 

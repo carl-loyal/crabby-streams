@@ -11,6 +11,7 @@ use wreq::Method;
 use wreq::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
+use crate::client::fallback_delay;
 use crate::{
     Anonymous, Credentialed, Error, PROFILE, Persona, Placement, RateLimiter, send_limited,
 };
@@ -72,11 +73,13 @@ fn plain_http_client(address: SocketAddr, placement: Placement) -> Credentialed 
     .expect("make the client")
 }
 
-fn indexer_client(url: &'static str) -> Credentialed {
+fn indexer_client(url: &'static str, spoof: bool) -> Credentialed {
     let indexer = Indexer {
         name: "example",
         url,
         api_key: true,
+        spoof,
+        happy_eyeballs: true,
         limits: IndexerLimits::default(),
     };
     Credentialed::indexer(IndexerKey {
@@ -134,7 +137,7 @@ fn torbox_credentials_refuse_other_hosts() {
 
 #[test]
 fn an_indexer_key_goes_only_to_its_indexer() {
-    let client = indexer_client("https://indexer.example.org/1/api");
+    let client = indexer_client("https://indexer.example.org/1/api", true);
     for url in [
         "https://indexer.example.org/1/api?t=search",
         "https://indexer.example.org/1/download?id=7",
@@ -587,7 +590,11 @@ async fn ranges_stop_at_the_requested_end() {
 
 #[tokio::test]
 async fn each_service_persona_sends_its_own_user_agent_without_browser_hints() {
-    for persona in [Persona::MediaServer, Persona::IndexerManager] {
+    for persona in [
+        Persona::MediaServer,
+        Persona::IndexerManager,
+        Persona::Program,
+    ] {
         let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
         let request = answer_once(allowed, ok_response());
         let client = Anonymous::for_plain_http_tests(persona).expect("make the client");
@@ -621,6 +628,27 @@ fn the_indexer_manager_persona_names_prowlarr() {
     let agent = Persona::IndexerManager.user_agent().expect("a user agent");
     assert!(agent.starts_with("Prowlarr/"), "{agent}");
     assert_ne!(Persona::MediaServer.user_agent(), Some(agent));
+}
+
+#[test]
+fn the_program_persona_names_this_program_and_its_version() {
+    let agent = Persona::Program.user_agent().expect("a user agent");
+    assert_eq!(
+        agent,
+        format!("crabby-streams/{}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn only_an_indexer_with_happy_eyeballs_races_the_address_families() {
+    assert_eq!(fallback_delay(true), Some(Duration::from_millis(300)));
+    assert_eq!(fallback_delay(false), None);
+}
+
+#[tokio::test]
+async fn the_program_persona_does_not_copy_the_tls_hello_of_dotnet() {
+    let hello = client_hello(Persona::Program).await;
+    assert_ne!(hello.ciphers, DOTNET_CIPHER_IDS);
 }
 
 const DOTNET_PERSONAS: [Persona; 3] = [
@@ -1095,10 +1123,15 @@ fn each_service_uses_the_persona_of_its_usual_client() {
         tmdb.persona(&format!("{}movie/1", crabby_config::tmdb::API_URL)),
         Some(Persona::MetadataLibrary)
     );
-    let indexer = indexer_client("https://indexer.example.org/api");
+    let indexer = indexer_client("https://indexer.example.org/api", true);
     assert_eq!(
         indexer.persona("https://indexer.example.org/api?t=search"),
         Some(Persona::IndexerManager)
+    );
+    let honest = indexer_client("https://indexer.example.org/api", false);
+    assert_eq!(
+        honest.persona("https://indexer.example.org/api?t=search"),
+        Some(Persona::Program)
     );
     let oidc = Credentialed::oidc(Secret::from(SECRET.to_owned())).expect("make the client");
     assert_eq!(
