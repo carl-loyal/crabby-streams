@@ -15,6 +15,8 @@ const PIPE: usize = 64 * 1024;
 const USER: &str = "user";
 const PASSWORD: &str = "password";
 
+const REFUSED_PREFIX: &str = "refused";
+
 #[derive(Default)]
 struct Server {
     articles: Mutex<HashMap<String, Vec<u8>>>,
@@ -98,7 +100,9 @@ impl Server {
                 .and_then(|rest| rest.strip_suffix('>'))
             {
                 let present = self.articles.lock().expect("articles").contains_key(id);
-                reply.extend_from_slice(if present {
+                reply.extend_from_slice(if id.starts_with(REFUSED_PREFIX) {
+                    b"423 refused\r\n"
+                } else if present {
                     b"223 0 x\r\n"
                 } else {
                     b"430 no\r\n"
@@ -325,6 +329,28 @@ async fn the_pool_bounds_and_reuses_connections() {
         );
     }
     assert!(server.most.load(Ordering::SeqCst) <= 3);
+}
+
+#[tokio::test]
+async fn a_refused_check_reads_every_answer_before_the_connection_is_reused() {
+    let mut articles = HashMap::new();
+    let file = post(&mut articles, "movie.mkv", &data(4 * PART, 1));
+    let server = Server::with(articles);
+    let pool = pool(&server, 1);
+    let ids = vec![
+        file.segments[0].id.clone(),
+        format!("{REFUSED_PREFIX}@test"),
+        "gone@test".to_owned(),
+        file.segments[1].id.clone(),
+    ];
+    assert!(stat_all(&pool, ids).await.is_err());
+    assert_eq!(
+        pool.body(&file.segments[2].id)
+            .await
+            .map(|article| article.data.len()),
+        Ok(PART)
+    );
+    assert_eq!(server.connections.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

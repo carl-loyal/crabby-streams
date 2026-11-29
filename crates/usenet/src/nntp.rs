@@ -282,7 +282,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 ARTICLE_EXISTS => present.push(true),
                 NO_SUCH_ARTICLE => {
                     present.push(false);
-                    break;
+                    if failure.is_none() {
+                        break;
+                    }
                 }
                 code => {
                     present.push(false);
