@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use crabby_config::media;
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
+use tokio::time::Instant;
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
 use crate::limiter::{RateLimiter, acquire_all};
@@ -14,8 +14,10 @@ const MIN_BACKGROUND_LANES: usize = 1;
 const CDN_REQUESTS_PER_WINDOW: NonZeroU32 = NonZeroU32::new(4).unwrap();
 const CDN_REQUEST_WINDOW: Duration = Duration::from_secs(1);
 const BACKGROUND_REQUEST_SHARE_DIVISOR: u32 = 2;
-const LONGEST_DRAINED_REST: u64 = media::UPSTREAM_RANGE_BYTES;
+pub(crate) const LONGEST_DRAINED_REST: u64 = 8 * 1024 * 1024;
+pub(crate) const LONGEST_DRAIN_TIME: Duration = Duration::from_secs(4);
 const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -127,10 +129,7 @@ impl Lanes {
 
     pub(crate) async fn take(&self, url: &str, priority: Priority) -> Result<Lane<'_>, Error> {
         let origin = origin(url)?;
-        let paused = self.limiter.paused_for();
-        if paused > LONGEST_SHARED_PAUSE_WAIT {
-            return Err(Error::RateLimited(paused));
-        }
+        self.refuse_a_long_pause()?;
         let background = match priority {
             Priority::Playback => None,
             Priority::Background => {
@@ -138,6 +137,7 @@ impl Lanes {
             }
         };
         let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
+        self.refuse_a_long_pause()?;
         let slot = {
             let mut free = lock(&self.free);
             let position = free
@@ -160,12 +160,26 @@ impl Lanes {
             slot.client = (self.make)(self.persona)?;
             slot.origin = Some(origin);
         }
-        if lane.background.is_some() {
-            acquire_all(&[&self.background_limiter, &self.limiter]).await;
+        let limiters: &[&RateLimiter] = if lane.background.is_some() {
+            &[&self.background_limiter, &self.limiter]
         } else {
-            self.limiter.acquire().await;
+            &[&self.limiter]
+        };
+        while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_all(limiters))
+            .await
+            .is_err()
+        {
+            self.refuse_a_long_pause()?;
         }
         Ok(lane)
+    }
+
+    fn refuse_a_long_pause(&self) -> Result<(), Error> {
+        let paused = self.limiter.paused_for();
+        if paused > LONGEST_SHARED_PAUSE_WAIT {
+            return Err(Error::RateLimited(paused));
+        }
+        Ok(())
     }
 
     pub fn stream(
@@ -204,28 +218,33 @@ impl Lanes {
             return Ok(());
         }
         let mut body = lane.range(url, start, end, size).await?;
-        let mut wanted = true;
+        let mut drain_until = None;
         loop {
-            if !wanted && body.remaining() > LONGEST_DRAINED_REST {
+            if drain_until.is_some() && body.remaining() > LONGEST_DRAINED_REST {
                 return Ok(());
             }
-            let chunk = if wanted {
+            let chunk = if let Some(until) = drain_until {
+                match tokio::time::timeout_at(until, body.next()).await {
+                    Ok(chunk) => chunk,
+                    Err(_) => return Ok(()),
+                }
+            } else {
                 tokio::select! {
                     biased;
                     chunk = body.next() => chunk,
                     () = sender.closed() => {
-                        wanted = false;
+                        drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
                         continue;
                     }
                 }
-            } else {
-                body.next().await
             };
             let Some(chunk) = chunk else {
                 return Ok(());
             };
             let chunk = chunk?;
-            wanted = wanted && sender.send(Ok(chunk)).is_ok();
+            if drain_until.is_none() && sender.send(Ok(chunk)).is_err() {
+                drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
+            }
         }
     }
 }

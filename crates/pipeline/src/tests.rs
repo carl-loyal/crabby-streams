@@ -407,6 +407,31 @@ async fn only_the_first_part_is_read_until_the_reader_takes_it() {
 }
 
 #[tokio::test]
+async fn data_from_memory_before_a_gap_does_not_delay_the_parallel_parts() {
+    let upstream = ramp();
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    let cached = usize::try_from(RAMP_FIRST_BYTES).expect("a length");
+    assert!(spans.insert(0, pattern(FILE_BYTES).slice(..cached)));
+    let mut feed = Feed::start(
+        Arc::clone(&upstream),
+        Some(spans),
+        0,
+        FILE_BYTES as u64,
+        LARGE_WINDOW,
+    );
+    tokio::time::sleep(SETTLE).await;
+    let first = feed.recv().await.expect("a chunk").expect("no error");
+    assert_eq!(first.end(), RAMP_FIRST_BYTES);
+    drop(first);
+    tokio::time::sleep(SETTLE * 3).await;
+    let started = upstream.started.load(Ordering::SeqCst);
+    assert!(
+        started > 1,
+        "only {started} read started after the reader moved on"
+    );
+}
+
+#[tokio::test]
 async fn parallel_parts_start_after_the_reader_took_the_first_part() {
     let upstream = ramp();
     let feed = Feed::start(

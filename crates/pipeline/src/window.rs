@@ -79,6 +79,11 @@ impl Sink {
             .map_err(|_| Error::Stopped)
     }
 
+    pub(crate) fn unread(&self) -> u64 {
+        self.window
+            .saturating_sub(self.budget.available_permits() as u64)
+    }
+
     pub(crate) async fn unread_at_most(&self, left: u64) -> Result<(), Error> {
         self.reserve(self.window.saturating_sub(left))
             .await

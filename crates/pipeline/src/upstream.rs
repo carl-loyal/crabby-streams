@@ -167,12 +167,14 @@ where
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
     let start = sink.offset();
+    let unread_before = sink.unread();
     ordered(sink, first_end, 1, |_| Ok(first_end), &read).await?;
     if sink.offset() >= end {
         return Ok(());
     }
-    let unread_before_parallel = first_end.saturating_sub(start) / RAMP_UNREAD_DIVISOR;
-    sink.unread_at_most(unread_before_parallel).await?;
+    let first_part_left = first_end.saturating_sub(start) / RAMP_UNREAD_DIVISOR;
+    sink.unread_at_most(unread_before.saturating_add(first_part_left))
+        .await?;
     ordered(sink, end, parallel, boundary, read).await
 }
 

@@ -47,8 +47,11 @@ const BODY_PAUSE: Duration = Duration::from_millis(200);
 const PIECES_AFTER_A_PAUSE: usize = 2;
 const PLAYBACK_START_WAIT: Duration = Duration::from_secs(5);
 const LEFT_AT_ONCE: usize = 20;
+const TEST_WORKERS: usize = 2;
+const WAITING_LANES: usize = 3;
+const DRAIN_SLACK: Duration = Duration::from_secs(2);
 const SHORTEST_REFUSAL_PAUSE: Duration = Duration::from_secs(1);
-const LONG_ANSWER_BYTES: u64 = 4 * crabby_config::media::UPSTREAM_RANGE_BYTES;
+const LONG_ANSWER_BYTES: u64 = 4 * crate::lanes::LONGEST_DRAINED_REST;
 const LONG_FILE_BYTES: u64 = 2 * LONG_ANSWER_BYTES;
 
 fn chrome_version(profile: Profile) -> Option<u32> {
@@ -1290,6 +1293,7 @@ struct Sockets {
     pause_in_body: AtomicBool,
     chunked_refusal: AtomicBool,
     closes_in_body: AtomicUsize,
+    stalls_in_body: AtomicUsize,
 }
 
 impl Sockets {
@@ -1387,6 +1391,15 @@ fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
                         if closing {
                             failed = true;
                             break;
+                        }
+                        let stalling = sockets
+                            .stalls_in_body
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                                left.checked_sub(1)
+                            })
+                            .is_ok();
+                        if stalling {
+                            tokio::time::sleep(LONG_RETRY_AFTER).await;
                         }
                         if stream.write_all(piece).await.is_err() {
                             failed = true;
@@ -1738,6 +1751,7 @@ async fn a_short_rest_after_the_reader_left_is_read_so_the_lane_keeps_its_socket
 #[test]
 fn a_rest_that_breaks_after_the_reader_left_gives_back_the_lane() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(TEST_WORKERS)
         .enable_all()
         .build()
         .expect("a runtime");
@@ -1751,6 +1765,46 @@ fn a_rest_that_breaks_after_the_reader_left_gives_back_the_lane() {
     });
     runtime.shutdown_background();
     came_back.expect("the lane came back after the broken rest");
+}
+
+#[tokio::test]
+async fn a_stalled_rest_after_the_reader_left_gives_back_the_lane_in_time() {
+    let (sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+    sockets.stalls_in_body.store(1, Ordering::SeqCst);
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    first_chunk_then_leave(&lanes, &url, (RANGE_BYTES, FILE_BYTES)).await;
+    let next = lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback);
+    tokio::time::timeout(
+        crate::lanes::LONGEST_DRAIN_TIME + DRAIN_SLACK,
+        read_all(next),
+    )
+    .await
+    .expect("the lane came back after the drain time");
+}
+
+#[tokio::test]
+async fn a_long_pause_that_starts_during_the_wait_for_a_start_fails_the_wait() {
+    let (_sockets, url) = serve_refusing(1, LONG_RETRY_AFTER).await;
+    let pace = (PACED_REQUESTS, LONG_RETRY_AFTER);
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, WAITING_LANES, pace).expect("make the lanes"),
+    );
+    let refused_lane = lanes.take(&url, Priority::Playback).await.expect("a lane");
+    let _held = lanes.take(&url, Priority::Playback).await.expect("a lane");
+    let mut waiting = lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback);
+    tokio::time::sleep(TIMER_SLACK).await;
+    let refused = refused_lane.range(&url, 0, RANGE_BYTES, FILE_BYTES).await;
+    assert!(matches!(refused, Err(Error::RateLimited(_))), "{refused:?}");
+    let answer = tokio::time::timeout(
+        crate::lanes::PAUSE_CHECK_INTERVAL + DRAIN_SLACK,
+        waiting.recv(),
+    )
+    .await
+    .expect("the waiting range failed in time");
+    assert!(
+        matches!(answer, Some(Err(Error::RateLimited(_)))),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test]
