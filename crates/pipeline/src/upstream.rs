@@ -41,7 +41,7 @@ impl Cdn {
         end: u64,
         priority: Priority,
     ) -> Result<(), Error> {
-        let lane = self.lanes.take(priority).await?;
+        let lane = self.lanes.take(&self.url, priority).await?;
         let mut body = lane.range(&self.url, *at, end, self.size).await?;
         while let Some(data) = body.next().await {
             let data = data?;
