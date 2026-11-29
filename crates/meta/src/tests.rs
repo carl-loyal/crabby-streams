@@ -23,6 +23,7 @@ struct Mock {
     mapping: Vec<u8>,
     requests: Mutex<Vec<String>>,
     broken: Vec<&'static str>,
+    pausing: bool,
 }
 
 impl Mock {
@@ -34,6 +35,7 @@ impl Mock {
             mapping: Vec::new(),
             requests: Mutex::new(Vec::new()),
             broken: Vec::new(),
+            pausing: false,
         })
     }
 
@@ -46,6 +48,20 @@ impl Mock {
             mapping: Vec::new(),
             requests: Mutex::new(Vec::new()),
             broken,
+            pausing: false,
+        })
+    }
+
+    fn pausing(
+        handler: impl Fn(&str, &HashMap<String, String>) -> Option<Value> + Send + Sync + 'static,
+        broken: Vec<&'static str>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            handler: Box::new(handler),
+            mapping: Vec::new(),
+            requests: Mutex::new(Vec::new()),
+            broken,
+            pausing: true,
         })
     }
 
@@ -72,6 +88,9 @@ impl Source for Mock {
             .lock()
             .expect("the requests")
             .push(format!("{path} {language}"));
+        if self.pausing {
+            tokio::task::yield_now().await;
+        }
         if self.broken.contains(&path) {
             return Err(Error::Transport("the test source is broken".to_owned()));
         }
@@ -255,6 +274,7 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         mapping: MAPPING.as_bytes().to_vec(),
         requests: Mutex::new(Vec::new()),
         broken: Vec::new(),
+        pausing: false,
     });
     let meta = Meta::new(Arc::clone(&mock));
     assert_eq!(meta.refresh_mapping().await, Ok(4));
@@ -268,6 +288,7 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         mapping: b"[]".to_vec(),
         requests: Mutex::new(Vec::new()),
         broken: Vec::new(),
+        pausing: false,
     }));
     assert!(empty.refresh_mapping().await.is_err());
 }
@@ -1056,6 +1077,125 @@ fn the_metadata_caches_hold_the_configured_number_of_entries() {
             .get(&(ItemKey::Movie(0), Language::En), NOW)
             .is_none()
     );
+}
+
+fn single(path: &str, _: &HashMap<String, String>) -> Option<Value> {
+    match path {
+        "movie/603" => Some(json!({"id": 603, "title": "The Matrix"})),
+        "tv/1/season/1" => Some(json!({"season_number": 1, "episodes": []})),
+        "person/9" => Some(json!({"id": 9, "name": "Pat Person"})),
+        _ => None,
+    }
+}
+
+const WAITERS: usize = 4;
+const MATRIX: ItemKey = ItemKey::Movie(603);
+
+#[tokio::test]
+async fn concurrent_lookups_share_one_request() {
+    let mock = Mock::pausing(single, Vec::new());
+    let meta = Meta::new(Arc::clone(&mock));
+    let details = join::all(
+        (0..WAITERS)
+            .map(|_| meta.details(MATRIX, Language::En, NOW))
+            .collect(),
+    )
+    .await;
+    let first = details[0].as_ref().expect("the details");
+    assert!(
+        details
+            .iter()
+            .all(|other| Arc::ptr_eq(first, other.as_ref().expect("the details")))
+    );
+    let seasons = join::all(
+        (0..WAITERS)
+            .map(|_| meta.season(1, 1, Language::En, NOW))
+            .collect(),
+    )
+    .await;
+    assert!(seasons.iter().all(Result::is_ok));
+    let people = join::all(
+        (0..WAITERS)
+            .map(|_| meta.person(9, Language::En, NOW))
+            .collect(),
+    )
+    .await;
+    assert!(people.iter().all(Result::is_ok));
+    for path in ["movie/603 ", "tv/1/season/1 ", "person/9 "] {
+        assert_eq!(mock.count(path), 1, "{path}");
+    }
+    assert_eq!(meta.details_flights.running(), 0);
+    assert_eq!(meta.season_flights.running(), 0);
+    assert_eq!(meta.person_flights.running(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_lookup_answers_every_waiter_once() {
+    let mock = Mock::pausing(single, vec!["movie/603", "person/9"]);
+    let meta = Meta::new(Arc::clone(&mock));
+    let details = join::all(
+        (0..WAITERS)
+            .map(|_| meta.details(MATRIX, Language::En, NOW))
+            .collect(),
+    )
+    .await;
+    assert!(
+        details
+            .iter()
+            .all(|result| matches!(result, Err(Error::Transport(_))))
+    );
+    let people = join::all(
+        (0..WAITERS)
+            .map(|_| meta.person(9, Language::En, NOW))
+            .collect(),
+    )
+    .await;
+    assert!(people.iter().all(Result::is_err));
+    assert_eq!(mock.count("movie/603 "), 1);
+    assert_eq!(mock.count("person/9 "), 1);
+    assert_eq!(
+        meta.details(MATRIX, Language::En, NOW).await,
+        Err(Error::RecentlyFailed)
+    );
+    assert_eq!(meta.person_flights.running(), 0);
+}
+
+#[tokio::test]
+async fn a_cancelled_lookup_leaves_no_flight_behind() {
+    let mock = Mock::pausing(single, Vec::new());
+    let meta = Meta::new(Arc::clone(&mock));
+    {
+        let first = meta.details(MATRIX, Language::En, NOW);
+        tokio::pin!(first);
+        let pending = std::future::poll_fn(|context| {
+            std::task::Poll::Ready(first.as_mut().poll(context).is_pending())
+        })
+        .await;
+        assert!(pending);
+        assert_eq!(meta.details_flights.running(), 1);
+    }
+    assert_eq!(meta.details_flights.running(), 0);
+    assert!(meta.details(MATRIX, Language::En, NOW).await.is_ok());
+    assert_eq!(mock.count("movie/603 "), 2);
+}
+
+#[tokio::test]
+async fn a_waiter_takes_over_a_cancelled_lookup() {
+    let mock = Mock::pausing(single, Vec::new());
+    let meta = Meta::new(Arc::clone(&mock));
+    let mut first = Box::pin(meta.details(MATRIX, Language::En, NOW));
+    let mut second = Box::pin(meta.details(MATRIX, Language::En, NOW));
+    let both_pending = std::future::poll_fn(|context| {
+        let first_pending = first.as_mut().poll(context).is_pending();
+        let second_pending = second.as_mut().poll(context).is_pending();
+        std::task::Poll::Ready(first_pending && second_pending)
+    })
+    .await;
+    assert!(both_pending);
+    drop(first);
+    assert!(second.await.is_ok());
+    assert_eq!(mock.count("movie/603 "), 2);
+    assert_eq!(meta.details_flights.running(), 0);
 }
 
 #[test]

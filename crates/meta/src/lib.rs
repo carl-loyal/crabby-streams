@@ -1,5 +1,6 @@
 mod anime;
 mod cache;
+mod flight;
 mod image;
 pub mod join;
 mod key;
@@ -37,6 +38,7 @@ pub use time::{date, iso8601};
 pub use tmdb::{Live, Source};
 
 use cache::Cache;
+use flight::Flights;
 use tmdb::{image_languages, language_code};
 
 const GENRES_CAPACITY: usize = 16;
@@ -125,6 +127,9 @@ pub struct Meta<S> {
     series_errors: Cache<u32, ()>,
     skips_running: Claims,
     series_running: Claims,
+    details_flights: Flights<(ItemKey, Language), Arc<Details>>,
+    season_flights: Flights<(u32, u16, Language), Arc<Season>>,
+    person_flights: Flights<(u32, Language), Arc<Person>>,
 }
 
 #[derive(Default)]
@@ -240,6 +245,9 @@ impl<S: Source> Meta<S> {
             series_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
             skips_running: Claims::default(),
             series_running: Claims::default(),
+            details_flights: Flights::default(),
+            season_flights: Flights::default(),
+            person_flights: Flights::default(),
         }
     }
 
@@ -527,6 +535,24 @@ impl<S: Source> Meta<S> {
         if self.detail_errors.get(&(key, language), now).is_some() {
             return Err(Error::RecentlyFailed);
         }
+        self.details_flights
+            .run((key, language), || {
+                self.fetch_details(key, kind, id, language, now)
+            })
+            .await
+    }
+
+    async fn fetch_details(
+        &self,
+        key: ItemKey,
+        kind: Kind,
+        id: u32,
+        language: Language,
+        now: i64,
+    ) -> Result<Arc<Details>, Error> {
+        if let Some(details) = self.details.get(&(key, language), now) {
+            return Ok(details);
+        }
         let appends = match kind {
             Kind::Movie => MOVIE_APPENDS,
             Kind::Show => SHOW_APPENDS,
@@ -567,6 +593,20 @@ impl<S: Source> Meta<S> {
         if let Some(season) = self.seasons.get(&cache_key, now) {
             return Ok(season);
         }
+        self.season_flights
+            .run(cache_key, || self.fetch_season(cache_key, now))
+            .await
+    }
+
+    async fn fetch_season(
+        &self,
+        cache_key: (u32, u16, Language),
+        now: i64,
+    ) -> Result<Arc<Season>, Error> {
+        if let Some(season) = self.seasons.get(&cache_key, now) {
+            return Ok(season);
+        }
+        let (show, number, language) = cache_key;
         let path = format!("tv/{show}/season/{number}");
         let (value, fallback) = self.localized(&path, "", language).await?;
         let season = Arc::new(
@@ -595,6 +635,20 @@ impl<S: Source> Meta<S> {
     }
 
     pub async fn person(
+        &self,
+        id: u32,
+        language: Language,
+        now: i64,
+    ) -> Result<Arc<Person>, Error> {
+        if let Some(person) = self.people.get(&(id, language), now) {
+            return Ok(person);
+        }
+        self.person_flights
+            .run((id, language), || self.fetch_person(id, language, now))
+            .await
+    }
+
+    async fn fetch_person(
         &self,
         id: u32,
         language: Language,
