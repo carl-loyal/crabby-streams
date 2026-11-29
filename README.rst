@@ -56,6 +56,19 @@ When the server starts, the count for 24 hours starts at zero:
      ];
    }
 
+The server sorts the releases with the rules of the TRaSH Guides. A release
+with a better quality is always first. For releases with the same quality,
+the server adds a value to the custom format score of each release that it
+can play immediately:
+
+- ``trash.cached-score``: TorBox has the release in its cache, or the TorBox
+  account has the release ready.
+- ``trash.direct-score``: the server streams the release from Usenet
+  directly. This is possible only if ``usenet.direct-streaming`` is true and
+  the credentials for the NNTP account are given.
+
+Each value must be from 0 to 100000. A value of 0 does not change the order.
+
 If the identity provider or a source uses a private certificate authority,
 give the PEM files of the authority in ``tls.extra-roots``. A file can have
 more than one certificate. The build reads the files. The build reads a

@@ -286,6 +286,8 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
             "Protocol",
             single(&trash.preferred_protocol, Protocol::from_code),
         );
+        code.number("CACHED_SCORE", "i32", trash.cached_score);
+        code.number("DIRECT_SCORE", "i32", trash.direct_score);
         code.module("profiles", |code| {
             code.constant(
                 "MOVIE",

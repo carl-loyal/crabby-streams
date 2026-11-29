@@ -25,6 +25,7 @@ const MAX_TMDB_REQUESTS_PER_SECOND: u64 = 50;
 const MAX_ADDON_PATH_SEGMENT: usize = 24;
 const MAX_INDEXER_CONCURRENT_REQUESTS: u64 = 64;
 const MAX_INDEXER_REQUESTS_PER_DAY: u64 = 100_000;
+const MAX_AVAILABILITY_SCORE: u64 = 100_000;
 const MAX_CACHE_ENTRIES: u64 = 1_000_000;
 const MAX_LIBRARY_ITEMS: u64 = 100_000;
 const MAX_REFRESH_HOURS: u64 = 24 * 30;
@@ -693,6 +694,16 @@ fn check_trash(problems: &mut Problems, settings: &Settings, guides: Option<&Pat
         &trash.preferred_protocol,
         Protocol::CODES,
     );
+    for (key, value) in [
+        ("trash.cached-score", trash.cached_score),
+        ("trash.direct-score", trash.direct_score),
+    ] {
+        problems.require(
+            u64::from(value) <= MAX_AVAILABILITY_SCORE,
+            key,
+            format!("must be from 0 to {MAX_AVAILABILITY_SCORE}"),
+        );
+    }
     for (key, set, flavors, anime) in [
         (
             "trash.profiles.movie",

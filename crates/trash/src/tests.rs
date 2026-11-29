@@ -306,7 +306,7 @@ fn candidate(
     let languages = Box::leak(languages.to_vec().into_boxed_slice());
     Candidate {
         release: Release::movie(parsed, languages, Some(Language::English)),
-        available: false,
+        availability_score: 0,
         protocol,
         size,
         seeders: None,
@@ -450,15 +450,32 @@ fn ranking_follows_the_decision_comparer() {
         [title(&bluray), title(&web), title(&small)]
     );
     let available = Candidate {
-        available: true,
+        availability_score: i32::MAX,
         ..small
     };
-    assert_eq!(order(vec![bluray, available])[0], title(&small));
+    assert_eq!(order(vec![available, bluray])[0], title(&bluray));
     let repack = english("Movie.2019.REPACK.1080p.BluRay.x264-GRP");
     assert_eq!(order(vec![bluray, repack])[0], title(&repack));
     let tier = english("Movie.2019.1080p.BluRay.x264-DON");
     assert!(evaluate(movie, tier).score > evaluate(movie, bluray).score);
     assert_eq!(order(vec![bluray, tier])[0], title(&tier));
+    let difference = evaluate(movie, tier).score - evaluate(movie, bluray).score;
+    let slightly = Candidate {
+        availability_score: difference - 1,
+        ..bluray
+    };
+    assert_eq!(order(vec![slightly, tier])[0], title(&tier));
+    let enough = Candidate {
+        availability_score: difference + 1,
+        ..bluray
+    };
+    assert_eq!(order(vec![tier, enough])[0], title(&bluray));
+    let unwanted = Candidate {
+        availability_score: i32::MAX,
+        ..english("Movie.2019.1080p.BluRay.x265-GRP")
+    };
+    assert!(!evaluate(movie, unwanted).accepted());
+    assert!(rank(movie, Protocol::Torrent, vec![unwanted]).is_empty());
     let usenet = Candidate {
         protocol: Protocol::Usenet,
         ..bluray
@@ -509,7 +526,7 @@ fn episode(title: &str, episode_count: usize, anime: bool) -> Candidate<'static>
     let languages = Box::leak(vec![Language::English].into_boxed_slice());
     Candidate {
         release: Release::episode(parsed, languages, Some(Language::English)),
-        available: false,
+        availability_score: 0,
         protocol: Protocol::Torrent,
         size: 0,
         seeders: None,

@@ -81,6 +81,8 @@ url = "https://torrentio.strem.fun"
 
 [trash]
 preferred-protocol = "torrent"
+cached-score = 500
+direct-score = 500
 
 [trash.profiles.movie]
 en-1080p = "hd-bluray-web"

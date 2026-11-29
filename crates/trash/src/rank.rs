@@ -26,7 +26,7 @@ pub enum Protocol {
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate<'a> {
     pub release: Release<'a>,
-    pub available: bool,
+    pub availability_score: i32,
     pub protocol: Protocol,
     pub size: u64,
     pub seeders: Option<u32>,
@@ -211,6 +211,12 @@ fn size_score(profile: &Profile, decision: &Decision) -> i64 {
     }
 }
 
+fn ranking_score(decision: &Decision) -> i32 {
+    decision
+        .score
+        .saturating_add(decision.candidate.availability_score)
+}
+
 fn compare_revision(left: &Revision, right: &Revision) -> Ordering {
     left.real
         .cmp(&right.real)
@@ -229,7 +235,7 @@ pub fn compare(
     left.rank
         .cmp(&right.rank)
         .then_with(|| compare_revision(&x.release.quality.revision, &y.release.quality.revision))
-        .then(left.score.cmp(&right.score))
+        .then(ranking_score(left).cmp(&ranking_score(right)))
         .then((x.protocol == preferred).cmp(&(y.protocol == preferred)))
         .then_with(|| {
             if !series {
@@ -280,13 +286,7 @@ pub fn ranked<'a>(
         .enumerate()
         .filter(|(_, decision)| decision.accepted())
         .collect();
-    decisions.sort_by(|(_, left), (_, right)| {
-        right
-            .candidate
-            .available
-            .cmp(&left.candidate.available)
-            .then_with(|| compare(profile, preferred, right, left))
-    });
+    decisions.sort_by(|(_, left), (_, right)| compare(profile, preferred, right, left));
     decisions
 }
 

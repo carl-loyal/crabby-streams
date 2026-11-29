@@ -1828,14 +1828,48 @@ fn releases_are_ranked_with_the_profile_of_the_user() {
         ],
         &title,
         &profile,
+        false,
     );
     assert_eq!(
         titles(&ranked),
         [
-            "Example.Movie.2011.1080p.WEB-DL.DDP5.1.H.264-GRP",
             "Example.Movie.2011.1080p.BluRay.x264-GRP",
+            "Example.Movie.2011.1080p.WEB-DL.DDP5.1.H.264-GRP",
         ]
     );
+}
+
+#[test]
+fn availability_adds_to_the_score_within_one_quality() {
+    let title = Title {
+        wanted: Wanted::Movie,
+        names: Vec::new(),
+        year: Some(2011),
+        air_date: None,
+        original_language: crabby_parse::Language::from_iso("en"),
+        runtime_minutes: MOVIE_MINUTES,
+        anime: false,
+    };
+    let profile = profile(&title, english()).expect("a profile");
+    let plain = "Example.Movie.2011.1080p.BluRay.x264-GRP";
+    let cached = "Example.Movie.2011.1080p.BluRay.x264-OTHER";
+    let usenet = "Example.Movie.2011.1080p.BluRay.x264-NEWS";
+    let releases = || {
+        let mut nzb = found(usenet, Identity::nzb("https://indexer.example.org/n"));
+        nzb.size = 10 * GIGABYTE;
+        vec![
+            sized(plain, HASH, 10 * GIGABYTE, false),
+            nzb,
+            sized(cached, OTHER_HASH, 10 * GIGABYTE, true),
+        ]
+    };
+    const { assert!(crabby_config::trash::CACHED_SCORE > 0) };
+    const { assert!(crabby_config::trash::DIRECT_SCORE > 0) };
+    let without_direct = order(releases(), &title, &profile, false);
+    assert_eq!(titles(&without_direct)[0], cached);
+    assert_eq!(titles(&without_direct)[1], plain);
+    let with_direct = order(releases(), &title, &profile, true);
+    assert_eq!(titles(&with_direct), [cached, usenet, plain]);
 }
 
 #[test]
@@ -1884,6 +1918,7 @@ fn episode_releases_must_cover_the_wanted_episode() {
         ],
         &title,
         &profile,
+        false,
     );
     let mut names = titles(&ranked);
     names.sort_unstable();
@@ -2016,6 +2051,7 @@ fn other_titles_are_dropped_and_the_order_maps_back() {
         ],
         &wanted,
         &profile,
+        false,
     );
     assert_eq!(
         titles(&ranked),
@@ -2068,6 +2104,7 @@ fn movies_must_match_the_title_and_the_year() {
         ],
         &title,
         &profile,
+        false,
     );
     assert_eq!(titles(&ranked), ["The.Alien.1979.1080p.BluRay.x264-GRP"]);
 }

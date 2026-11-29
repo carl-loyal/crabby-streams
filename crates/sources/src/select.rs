@@ -8,7 +8,7 @@ use crabby_trash::{AnimeAudio, Candidate, Profile, Protocol, Release, aggregate_
 use crabby_usenet::Connect;
 
 use crate::http::Http;
-use crate::model::{Found, Query, Wanted};
+use crate::model::{Found, Identity, Query, Wanted};
 use crate::resolve::Resolver;
 use crate::search::{Report, configured, search};
 
@@ -202,7 +202,17 @@ fn first(numbers: &[i32]) -> i32 {
     numbers.first().copied().unwrap_or_default()
 }
 
-pub fn order(found: Vec<Found>, title: &Title, profile: &Profile) -> Vec<Found> {
+fn availability_score(item: &Found, direct: bool) -> i32 {
+    let cached = if item.cached { trash::CACHED_SCORE } else { 0 };
+    let streamed = if direct && matches!(item.identity, Identity::Nzb(_)) {
+        trash::DIRECT_SCORE
+    } else {
+        0
+    };
+    cached.max(streamed)
+}
+
+pub fn order(found: Vec<Found>, title: &Title, profile: &Profile, direct: bool) -> Vec<Found> {
     let flavor = title.flavor();
     let original = title.original_language.unwrap_or(Language::Unknown);
     let parsed: Vec<(usize, Parsed, Vec<Language>)> = found
@@ -227,7 +237,7 @@ pub fn order(found: Vec<Found>, title: &Title, profile: &Profile) -> Vec<Found> 
                     Release::episode(episode, languages, title.original_language)
                 }
             },
-            available: item.cached,
+            availability_score: availability_score(item, direct),
             protocol: item.protocol(),
             size: item.size,
             seeders: item.seeders,
@@ -292,11 +302,12 @@ pub async fn select<H: Http, C: Connect>(
     if let Err(error) = resolver.mark_cached(&mut found).await {
         report.failed.push(("cache", error));
     }
-    found.sort_by_key(|item| !item.cached);
+    let direct = resolver.streams_usenet();
+    found.sort_by_key(|item| std::cmp::Reverse(availability_score(item, direct)));
     found.truncate(MAX_CANDIDATES);
     let title = title.clone();
     let profile = profile.clone();
-    let ranked = tokio::task::spawn_blocking(move || order(found, &title, &profile))
+    let ranked = tokio::task::spawn_blocking(move || order(found, &title, &profile, direct))
         .await
         .unwrap_or_default();
     Selection { ranked, report }

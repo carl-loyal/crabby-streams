@@ -425,6 +425,10 @@ in
       ];
     } "sources.newznab.concurrent-requests: must be from 1 to 64";
 
+    settings-refuse-large-cached-score = refusedSettingsWith "large-cached-score" {
+      trash.cached-score = 100001;
+    } "trash.cached-score: must be from 0 to 100000";
+
     settings-refuse-torbox-addon = refusedSettings "torbox-addon" {
       sources.stremio = [
         {

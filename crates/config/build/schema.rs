@@ -158,6 +158,8 @@ pub struct Addon {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Trash {
     pub preferred_protocol: String,
+    pub cached_score: u32,
+    pub direct_score: u32,
     pub profiles: Profiles,
 }
 

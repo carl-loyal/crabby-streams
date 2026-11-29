@@ -91,6 +91,10 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         }
     }
 
+    pub const fn streams_usenet(&self) -> bool {
+        self.direct.is_some()
+    }
+
     pub async fn mark_cached(&self, found: &mut [Found]) -> Result<(), Error> {
         let mut hashes: Vec<InfoHash> = found
             .iter()
