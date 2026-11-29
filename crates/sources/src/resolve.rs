@@ -308,7 +308,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         loop {
             match self.torbox.download(kind, id).await? {
                 Some(download) if download.failed => {
-                    if self.delete_checked(kind, id).await.is_ok() {
+                    if self.store.added_download(kind, id)?.is_some()
+                        && self.delete_checked(kind, id).await.is_ok()
+                    {
                         self.store.remove_download(kind, id).await?;
                     }
                     return Err(Error::Failed);

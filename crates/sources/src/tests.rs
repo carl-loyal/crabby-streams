@@ -824,6 +824,33 @@ async fn an_owned_torrent_is_reused_and_kept() {
 }
 
 #[tokio::test]
+async fn a_failed_torrent_of_the_user_is_not_removed() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        if call.url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            data(json!([{"id": 5, "hash": HASH, "download_state": "error", "files": []}]))
+        } else if call.url.ends_with("torrents/mylist") {
+            data(json!({"id": 5, "hash": HASH, "download_state": "error", "files": []}))
+        } else if call.url.ends_with("checkcached") {
+            data(json!([]))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver =
+        Resolver::new(Arc::clone(&mock), directory.store()).with_poll(Duration::from_millis(5));
+    let release = found("Show", Identity::Torrent(hash()));
+    assert_eq!(
+        resolver
+            .resolve(&release, Wanted::Movie, NOW)
+            .await
+            .expect_err("a failed torrent"),
+        Error::Failed
+    );
+    assert_eq!(mock.count("controltorrent"), 0);
+}
+
+#[tokio::test]
 async fn a_failed_download_is_removed_and_reported() {
     let directory = TestDirectory::new();
     let mock = Mock::new(|call| {
