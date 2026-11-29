@@ -23,6 +23,8 @@ use crate::info::{
 const IO_BUFFER_BYTES: usize = 64 * 1024;
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
 const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
+const SMALLEST_PROBE_BYTES: u64 = 32;
+const SHORTEST_PROBE_DURATION: Duration = Duration::from_millis(1);
 const DOVI_SDR_COMPATIBLE: u8 = 2;
 const DOVI_HDR10_COMPATIBLE: u8 = 1;
 const MAX_REORDER_MICROS: i64 = 1_000_000;
@@ -52,11 +54,38 @@ pub fn open<R: Read + Seek + Send + 'static>(
     reader: R,
     cancel: Arc<AtomicBool>,
 ) -> Result<Demuxer, Error> {
+    let mut input = input(reader, cancel, media::PROBE_BYTES, media::PROBE_DURATION)?;
+    if input.format().name().contains(MATROSKA) {
+        let start = ffi::start_time(&input).unwrap_or(0);
+        let _ = input.seek(start, ..start);
+    }
+    Ok(Demuxer { input })
+}
+
+pub fn open_header<R: Read + Seek + Send + 'static>(
+    reader: R,
+    cancel: Arc<AtomicBool>,
+) -> Result<Demuxer, Error> {
+    let input = input(
+        reader,
+        cancel,
+        SMALLEST_PROBE_BYTES,
+        SHORTEST_PROBE_DURATION,
+    )?;
+    Ok(Demuxer { input })
+}
+
+fn input<R: Read + Seek + Send + 'static>(
+    reader: R,
+    cancel: Arc<AtomicBool>,
+    probe_bytes: u64,
+    probe_duration: Duration,
+) -> Result<Input, Error> {
     init()?;
     let io = StreamIo::from_read_seek_with_capacity(reader, IO_BUFFER_BYTES)?;
     let mut options = Dictionary::new();
-    options.set("probesize", &media::PROBE_BYTES.to_string());
-    let duration = u64::try_from(media::PROBE_DURATION.as_millis()).unwrap_or(u64::MAX);
+    options.set("probesize", &probe_bytes.to_string());
+    let duration = u64::try_from(probe_duration.as_millis()).unwrap_or(u64::MAX);
     options.set(
         "analyzeduration",
         &duration
@@ -70,12 +99,7 @@ pub fn open<R: Read + Seek + Send + 'static>(
     if input.nb_streams() == 0 {
         return Err(Error::NoStreams);
     }
-    let mut input = input;
-    if input.format().name().contains(MATROSKA) {
-        let start = ffi::start_time(&input).unwrap_or(0);
-        let _ = input.seek(start, ..start);
-    }
-    Ok(Demuxer { input })
+    Ok(input)
 }
 
 fn seconds(value: i64, base: Rational) -> Option<Duration> {

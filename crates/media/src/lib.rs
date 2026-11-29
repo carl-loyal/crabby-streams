@@ -36,7 +36,7 @@ pub use info::{
 };
 pub use marks::{MediaSegment, SegmentType, chapter_segments, tidy};
 pub use overlay::Burn;
-pub use probe::{Demuxer, init, open};
+pub use probe::{Demuxer, init, open, open_header};
 pub use profile::{
     CodecProfile, CodecType, ConditionType, ContainerProfile, Context, DeliveryMethod,
     DeviceProfile, DirectPlayProfile, ProfileCondition, ProfileType, Property, Protocol,

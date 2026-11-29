@@ -1,12 +1,71 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::synthetic::{AudioTrack, Spec, SubtitleTrack, build};
+use crate::synthetic::{AudioTrack, Spec, SubtitleTrack, VideoTrack, build};
 use crate::*;
 
 const FONT: &[u8] = b"synthetic font bytes";
+const LONG_CLIP_FRAMES: i64 = 600;
+const HEADER_SHARE_DIVISOR: u64 = 4;
+const HEADER_ATTACHMENT_INDEX: usize = 2;
+
+struct Counted {
+    inner: Cursor<Vec<u8>>,
+    read: Arc<AtomicU64>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.read.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl Seek for Counted {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
+
+fn counted(bytes: Vec<u8>) -> (Counted, Arc<AtomicU64>) {
+    let read = Arc::new(AtomicU64::new(0));
+    let reader = Counted {
+        inner: Cursor::new(bytes),
+        read: Arc::clone(&read),
+    };
+    (reader, read)
+}
+
+#[test]
+fn a_header_open_gives_the_attachments_without_a_probe_read() {
+    let spec = Spec {
+        video: VideoTrack {
+            frames: LONG_CLIP_FRAMES,
+            ..Spec::h264().video
+        },
+        attachment: Some(("font.ttf", "font/ttf", FONT.to_vec())),
+        ..Spec::h264()
+    };
+    let bytes = build(&spec);
+    let (reader, probed) = counted(bytes.clone());
+    let full = open(reader, Arc::new(AtomicBool::new(false))).expect("a demuxer");
+    let (reader, read) = counted(bytes);
+    let header = open_header(reader, Arc::new(AtomicBool::new(false))).expect("a demuxer");
+    let probed = probed.load(Ordering::Relaxed);
+    let read = read.load(Ordering::Relaxed);
+    assert!(
+        read < probed / HEADER_SHARE_DIVISOR,
+        "the header open read {read} bytes, the full open read {probed} bytes"
+    );
+    assert_eq!(header.attachments(), full.attachments());
+    assert_eq!(
+        header.attachment(HEADER_ATTACHMENT_INDEX).as_deref(),
+        Some(FONT)
+    );
+}
 
 fn probe(bytes: Vec<u8>) -> (Demuxer, MediaInfo) {
     let demuxer = open(Cursor::new(bytes), Arc::new(AtomicBool::new(false))).expect("a demuxer");

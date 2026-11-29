@@ -697,7 +697,13 @@ pub fn segment_starts<M>(opened: &Opened<M>, output: Option<&Output>) -> Vec<Dur
     }
 }
 
-async fn blocking<M, T, F>(opened: Arc<Opened<M>>, limit: Duration, work: F) -> Result<T, String>
+type Open<M> = fn(Reader<M>, Arc<AtomicBool>) -> Result<Demuxer, crabby_media::Error>;
+
+async fn blocking<M, T, F>(
+    opened: Arc<Opened<M>>,
+    (open, limit): (Open<M>, Duration),
+    work: F,
+) -> Result<T, String>
 where
     M: Upstream,
     T: Send + 'static,
@@ -715,8 +721,7 @@ where
             runtime,
         )
         .background();
-        let mut demuxer =
-            crabby_media::open(reader, Arc::clone(&flag)).map_err(|error| error.to_string())?;
+        let mut demuxer = open(reader, Arc::clone(&flag)).map_err(|error| error.to_string())?;
         work(&mut demuxer, &flag)
     });
     match tokio::time::timeout(limit, task).await {
@@ -1971,11 +1976,15 @@ impl<R: Releases> Playback<R> {
         let spans = Arc::clone(&opened.spans);
         let runtime = Handle::current();
         let mut flight = opened.scripts.start(index, async move {
-            blocking(shared, SCRIPT_LIMIT, move |demuxer, cancel| {
-                read_script(demuxer, index, (&upstream, &spans), &runtime, cancel)
-                    .map(Arc::new)
-                    .map_err(|error| error.to_string())
-            })
+            blocking(
+                shared,
+                (crabby_media::open, SCRIPT_LIMIT),
+                move |demuxer, cancel| {
+                    read_script(demuxer, index, (&upstream, &spans), &runtime, cancel)
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string())
+                },
+            )
             .await
         });
         flight
@@ -1996,9 +2005,14 @@ impl<R: Releases> Playback<R> {
         }
         let shared = Arc::clone(opened);
         let mut flight = opened.pictures.start(index, async move {
-            blocking(shared, SCRIPT_LIMIT, move |demuxer, cancel| {
-                crabby_media::extract_sup(demuxer, index, cancel).map_err(|error| error.to_string())
-            })
+            blocking(
+                shared,
+                (crabby_media::open, SCRIPT_LIMIT),
+                move |demuxer, cancel| {
+                    crabby_media::extract_sup(demuxer, index, cancel)
+                        .map_err(|error| error.to_string())
+                },
+            )
             .await
         });
         flight
@@ -2015,9 +2029,11 @@ impl<R: Releases> Playback<R> {
         let shared = Arc::clone(opened);
         let held = Arc::downgrade(opened);
         let mut flight = opened.attachments.start((), async move {
-            let read = blocking(shared, ATTACHMENT_LIMIT, |demuxer, _| {
-                Ok(Arc::new(demuxer.attachments()))
-            })
+            let read = blocking(
+                shared,
+                (crabby_media::open_header, ATTACHMENT_LIMIT),
+                |demuxer, _| Ok(Arc::new(demuxer.attachments())),
+            )
             .await;
             if read.is_ok() {
                 tokio::spawn(async move {
