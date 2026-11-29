@@ -57,6 +57,10 @@ impl Params {
             .collect()
     }
 
+    fn name(&self, name: &str) -> Option<String> {
+        self.text(name).map(str::to_lowercase)
+    }
+
     fn number<T: FromStr>(&self, name: &str) -> Option<T> {
         self.text(name)?.parse().ok()
     }
@@ -382,6 +386,9 @@ impl<'a, B: Backend> Context<'a, B> {
             start: params.start(),
             limit: params.limit(),
             dated_until: params.sorts_by_added().then(|| crabby_meta::date(self.now)),
+            name_prefix: params.name("namestartswith"),
+            name_from: params.name("namestartswithorgreater"),
+            name_before: params.name("namelessthan"),
             ..Query::default()
         };
         let mut filters: Vec<String> = params

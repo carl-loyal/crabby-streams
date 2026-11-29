@@ -115,6 +115,9 @@ pub struct Query {
     pub except: HashSet<ItemKey>,
     pub kind: Option<Kind>,
     pub dated_until: Option<String>,
+    pub name_prefix: Option<String>,
+    pub name_from: Option<String>,
+    pub name_before: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -151,6 +154,18 @@ fn matches(summary: &Summary, query: &Query, search: Option<&str>) -> bool {
                 .as_ref()
                 .is_none_or(|date| date.as_str() > until.as_str())
         })
+        || query
+            .name_prefix
+            .as_ref()
+            .is_some_and(|prefix| !summary.sort_name.starts_with(prefix.as_str()))
+        || query
+            .name_from
+            .as_ref()
+            .is_some_and(|from| summary.sort_name.as_str() < from.as_str())
+        || query
+            .name_before
+            .as_ref()
+            .is_some_and(|before| summary.sort_name.as_str() >= before.as_str())
     {
         return false;
     }

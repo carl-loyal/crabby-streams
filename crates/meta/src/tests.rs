@@ -811,6 +811,51 @@ fn item(id: u32, title: &str, date: &str, genres: &[u32], rating: f32) -> Summar
 }
 
 #[test]
+fn name_filters_use_the_sort_name() {
+    let items = [
+        item(1, "The Zebra", "2001-01-01", &[18], 5.0),
+        item(2, "Apple", "1999-01-01", &[28], 9.0),
+        item(3, "9 Lives", "2010-01-01", &[18], 7.0),
+        item(4, "banana", "2001-06-01", &[35], 6.0),
+        item(5, "Tomato", "2002-06-01", &[35], 6.0),
+    ];
+    let ids = |query: Query| -> Vec<u32> {
+        library::run(
+            items.iter().collect(),
+            &Query {
+                sort: Sort::Name,
+                ..query
+            },
+        )
+        .items
+        .iter()
+        .map(Summary::id)
+        .collect()
+    };
+    let prefix = |text: &str| Query {
+        name_prefix: Some(text.into()),
+        ..Query::default()
+    };
+    assert_eq!(ids(prefix("z")), vec![1]);
+    assert_eq!(ids(prefix("t")), vec![5]);
+    assert_eq!(ids(prefix("b")), vec![4]);
+    assert_eq!(
+        ids(Query {
+            name_before: Some("a".into()),
+            ..Query::default()
+        }),
+        vec![3]
+    );
+    assert_eq!(
+        ids(Query {
+            name_from: Some("t".into()),
+            ..Query::default()
+        }),
+        vec![5, 1]
+    );
+}
+
+#[test]
 fn queries_filter_sort_and_page() {
     let items = [
         item(1, "The Zebra", "2001-01-01", &[18], 5.0),

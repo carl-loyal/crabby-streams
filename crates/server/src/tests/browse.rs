@@ -213,6 +213,36 @@ async fn a_library_lists_its_titles_with_sort_filters_and_pages() {
 }
 
 #[tokio::test]
+async fn the_letter_picker_filters_a_library_by_the_first_letter() {
+    let client = Client::new().await;
+    let movies = library(LibraryKind::Movies);
+    let base = format!("/Items?ParentId={movies}&IncludeItemTypes=Movie&Recursive=true");
+    let names = |filter: &str| format!("{base}&SortBy=SortName&{filter}");
+    assert_eq!(
+        client.names(&names("NameStartsWith=B")).await,
+        ["Brave Test"]
+    );
+    assert_eq!(
+        client.names(&names("NameStartsWith=a")).await,
+        ["Arrival Test"]
+    );
+    assert!(client.names(&names("NameStartsWith=C")).await.is_empty());
+    assert!(client.names(&names("NameLessThan=A")).await.is_empty());
+    assert_eq!(
+        client.names(&names("NameLessThan=B")).await,
+        ["Arrival Test"]
+    );
+    assert_eq!(
+        client.names(&names("NameStartsWithOrGreater=B")).await,
+        ["Brave Test"]
+    );
+    assert_eq!(
+        client.names(&names("NameStartsWith=")).await,
+        ["Arrival Test", "Brave Test"]
+    );
+}
+
+#[tokio::test]
 async fn the_details_of_a_title_have_people_trailers_and_providers() {
     let client = Client::new().await;
     let arrival = id(ItemKey::Movie(ARRIVAL));
