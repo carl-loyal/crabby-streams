@@ -166,6 +166,7 @@ pub struct Session {
     lanes: Vec<Lane>,
     segments: Segments,
     reorder: i64,
+    video_delay: i64,
     init: Option<Bytes>,
     encoder: Option<&'static str>,
     finished: bool,
@@ -877,13 +878,14 @@ impl Session {
             options.set("avoid_negative_ts", "disabled");
         }
         muxer.write_header_with(options)?;
+        let video_delay = muxer.stream(0).map_or(0, |stream| {
+            ffi::video_delay(&stream).saturating_mul(1.rescale(
+                Rational(frame_rate.denominator(), frame_rate.numerator()),
+                MICROSECONDS,
+            ))
+        });
         let reorder = match output.segments {
-            Segments::Fmp4 => muxer.stream(0).map_or(0, |stream| {
-                ffi::video_delay(&stream).saturating_mul(1.rescale(
-                    Rational(frame_rate.denominator(), frame_rate.numerator()),
-                    MICROSECONDS,
-                ))
-            }),
+            Segments::Fmp4 => video_delay,
             Segments::Ts => 0,
         };
         for lane in &mut lanes {
@@ -915,6 +917,7 @@ impl Session {
             lanes,
             segments: output.segments,
             reorder,
+            video_delay,
             init,
             encoder: used,
             finished: false,
@@ -1106,12 +1109,21 @@ impl Session {
                 packet.set_pts(packet.pts().map(|pts| pts.saturating_add(delay)));
                 packet.set_dts(packet.dts().map(|dts| dts.saturating_add(delay)));
             }
+            let guessed = lane.video && matches!(lane.work, Work::Copy) && packet.dts().is_none();
+            if guessed {
+                let delay = self.video_delay.rescale(MICROSECONDS, lane.base);
+                packet.set_dts(packet.pts().map(|pts| pts.saturating_sub(delay)));
+            }
             packet.rescale_ts(lane.base, lane.output_base);
             if let Some(dts) = packet.dts() {
-                let (pts, dts) = monotonic(packet.pts(), dts, lane.last_dts);
-                packet.set_pts(pts);
-                packet.set_dts(Some(dts));
-                lane.last_dts = Some(dts);
+                let (written_pts, written_dts) = monotonic(packet.pts(), dts, lane.last_dts);
+                let undecodable = written_pts.is_some_and(|written| written < written_dts);
+                if guessed && undecodable && segment.is_none() {
+                    continue;
+                }
+                packet.set_pts(written_pts);
+                packet.set_dts(Some(written_dts));
+                lane.last_dts = Some(written_dts);
             }
             packet.set_stream(lane.output);
             packet.set_position(-1);

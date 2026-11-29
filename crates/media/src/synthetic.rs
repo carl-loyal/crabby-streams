@@ -255,7 +255,8 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     if spec.video.open_gop {
         options.set(
             "x264-params",
-            "open-gop=1:keyint=25:min-keyint=25:scenecut=0",
+            "open-gop=1:bluray-compat=1:nal-hrd=vbr:vbv-maxrate=8000:vbv-bufsize=8000:\
+             keyint=48:min-keyint=1:b-pyramid=strict:bframes=3",
         );
     }
     if spec.video.encoder == "libx265" {

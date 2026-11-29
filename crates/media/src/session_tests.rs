@@ -12,6 +12,7 @@ use crate::*;
 const SECOND: Duration = Duration::from_secs(1);
 const TRANSPORT_SYNC: u8 = 0x47;
 const SYNC_TOLERANCE: f64 = 0.03;
+const OPEN_GOP_FRAMES: i64 = 240;
 
 fn demuxer(bytes: &[u8]) -> Demuxer {
     open(
@@ -467,27 +468,32 @@ fn a_matroska_copy_with_open_gops_starts_at_every_segment() {
         video: crate::synthetic::VideoTrack {
             b_frames: 3,
             open_gop: true,
-            ..clip(125, "matroska").video
+            ..clip(OPEN_GOP_FRAMES, "matroska").video
         },
-        ..clip(125, "matroska")
+        ..clip(OPEN_GOP_FRAMES, "matroska")
     };
     let source = build(&spec);
     let probed = demuxer(&source);
     let duration = probed.info().duration.expect("a duration");
     let starts = copy_boundaries(duration, SECOND, &probed.keyframes()).expect("a keyframe index");
-    let output = Output {
-        video: VideoPlan::Copy,
-        audio: Some((1, AudioPlan::Copy)),
-        ..encode_plan(Segments::Fmp4, false, 64, 64)
-    };
-    for first in 0..starts.len() {
-        let (init, segments) = run(&source, &output, &starts, first);
-        assert!(!segments.is_empty(), "{first}");
-        let (video, audio) = first_times(&joined(init, &segments));
-        assert!(
-            (video - audio).abs() < SYNC_TOLERANCE * 2.0,
-            "{first} {video} {audio}"
-        );
+    assert!(starts.len() > 2, "{starts:?}");
+    for segments in [Segments::Fmp4, Segments::Ts] {
+        let output = Output {
+            video: VideoPlan::Copy,
+            audio: Some((1, AudioPlan::Copy)),
+            ..encode_plan(segments, false, 64, 64)
+        };
+        for first in 0..starts.len() {
+            let (init, parts) = run(&source, &output, &starts, first);
+            assert!(!parts.is_empty(), "{first}");
+            if segments == Segments::Fmp4 {
+                let (video, audio) = first_times(&joined(init, &parts));
+                assert!(
+                    (video - audio).abs() < SYNC_TOLERANCE * 2.0,
+                    "{first} {video} {audio}"
+                );
+            }
+        }
     }
 }
 
