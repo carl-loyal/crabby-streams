@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crabby_config::anime::{GENRE, KEYWORDS, ORIGINAL_LANGUAGES};
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -28,7 +28,7 @@ pub fn verdict(genres: &[u32], original_language: &str, keywords: Option<&[u32]>
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimeIds {
     pub anidb: Option<u32>,
     pub anilist: Option<u32>,

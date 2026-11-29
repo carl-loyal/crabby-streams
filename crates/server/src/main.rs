@@ -49,6 +49,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE_ERROR: u8 = 2;
 const STATE_VARIABLE: &str = "STATE_DIRECTORY";
 const DATABASE_FILE: &str = "state.sqlite";
+const METADATA_CACHE_FILE: &str = "metadata-cache.json";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const METADATA_RETRY: Duration = Duration::from_secs(600);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
@@ -110,13 +111,31 @@ impl std::fmt::Display for NoStateDirectory {
 
 impl Error for NoStateDirectory {}
 
-fn database_path() -> Result<PathBuf, NoStateDirectory> {
+fn state_directory() -> Result<PathBuf, NoStateDirectory> {
     let directories = std::env::var_os(STATE_VARIABLE).ok_or(NoStateDirectory)?;
-    let first = std::env::split_paths(&directories)
+    std::env::split_paths(&directories)
         .next()
         .filter(|path| path.is_absolute())
-        .ok_or(NoStateDirectory)?;
-    Ok(first.join(DATABASE_FILE))
+        .ok_or(NoStateDirectory)
+}
+
+async fn load_metadata<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>, path: PathBuf) {
+    let loaded = tokio::task::spawn_blocking(move || meta.load(&path, web::now())).await;
+    match loaded {
+        Ok(Ok(count)) => eprintln!("{NAME}: loaded {count} cached metadata entries"),
+        Ok(Err(error)) if error.missing() => {}
+        Ok(Err(error)) => eprintln!("{NAME}: the metadata cache cannot be loaded: {error}"),
+        Err(error) => eprintln!("{NAME}: the metadata cache load stopped: {error}"),
+    }
+}
+
+async fn save_metadata<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>, path: PathBuf) {
+    let saved = tokio::task::spawn_blocking(move || meta.save(&path, web::now())).await;
+    match saved {
+        Ok(Ok(count)) => eprintln!("{NAME}: saved {count} cached metadata entries"),
+        Ok(Err(error)) => eprintln!("{NAME}: the metadata cache cannot be saved: {error}"),
+        Err(error) => eprintln!("{NAME}: the metadata cache save stopped: {error}"),
+    }
 }
 
 struct Production;
@@ -395,11 +414,17 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         }
     }
     let credentials = credentials::load()?;
-    let store = Arc::new(Store::open(&database_path()?, &credentials.storage_key)?);
+    let state = state_directory()?;
+    let store = Arc::new(Store::open(
+        &state.join(DATABASE_FILE),
+        &credentials.storage_key,
+    )?);
     crabby_egress::check_roots()?;
     let egress = Egress::new(credentials.oidc_client_secret)?;
     let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
     let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));
+    let metadata_cache = state.join(METADATA_CACHE_FILE);
+    load_metadata(Arc::clone(&meta), metadata_cache.clone()).await;
     let sources = Arc::new(crabby_sources::Live::new(
         credentials.torbox_api_key,
         credentials.indexer_keys,
@@ -465,7 +490,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let _ = maintainer.await;
     let _ = cleaner.await;
     drop(resolver);
-    drop(meta);
+    save_metadata(meta, metadata_cache).await;
     drop(auth);
     tokio::task::spawn_blocking(move || drop(store)).await?;
     Ok(())

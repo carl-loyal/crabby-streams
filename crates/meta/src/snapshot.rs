@@ -1,0 +1,190 @@
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
+
+use crabby_config::Language;
+use serde::{Deserialize, Serialize};
+
+use crate::key::{ItemKey, Kind};
+use crate::model::{Details, Genre, Person, Release, Season};
+use crate::{Meta, Source};
+
+const SNAPSHOT_FORMAT: u32 = 1;
+const PRIVATE_FILE_MODE: u32 = 0o600;
+const PARTIAL_EXTENSION: &str = "partial";
+
+#[derive(Serialize, Deserialize)]
+struct Stored<K, V> {
+    key: K,
+    stored: i64,
+    value: V,
+}
+
+type Entries<K, V> = Vec<Stored<K, V>>;
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    format: u32,
+    details: Entries<(ItemKey, String), Arc<Details>>,
+    seasons: Entries<(u32, u16, String), Arc<Season>>,
+    people: Entries<(u32, String), Arc<Person>>,
+    genres: Entries<(Kind, String), Arc<[Genre]>>,
+    anime_flags: Entries<ItemKey, bool>,
+    releases: Entries<ItemKey, Release>,
+}
+
+impl Snapshot {
+    fn len(&self) -> usize {
+        self.details.len()
+            + self.seasons.len()
+            + self.people.len()
+            + self.genres.len()
+            + self.anime_flags.len()
+            + self.releases.len()
+    }
+}
+
+#[derive(Debug)]
+pub enum SnapshotError {
+    Io(io::Error),
+    Format(serde_json::Error),
+    Version(u32),
+}
+
+impl fmt::Display for SnapshotError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "the cache file cannot be used: {error}"),
+            Self::Format(error) => write!(formatter, "the cache file is not valid: {error}"),
+            Self::Version(format) => {
+                write!(formatter, "the cache file has the unknown format {format}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SnapshotError {}
+
+impl From<io::Error> for SnapshotError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<serde_json::Error> for SnapshotError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Format(error)
+    }
+}
+
+impl SnapshotError {
+    pub fn missing(&self) -> bool {
+        matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::NotFound)
+    }
+}
+
+fn stored<K, L, V>(entries: Vec<(K, V, i64)>, key: impl Fn(K) -> L) -> Vec<Stored<L, V>> {
+    entries
+        .into_iter()
+        .map(|(cache_key, value, stored)| Stored {
+            key: key(cache_key),
+            stored,
+            value,
+        })
+        .collect()
+}
+
+fn restored<K, L, V>(
+    entries: Vec<Stored<L, V>>,
+    key: impl Fn(L) -> Option<K>,
+) -> impl Iterator<Item = (K, V, i64)> {
+    entries
+        .into_iter()
+        .filter_map(move |entry| Some((key(entry.key)?, entry.value, entry.stored)))
+}
+
+fn code(language: Language) -> String {
+    language.code().to_owned()
+}
+
+fn language(code: &str) -> Option<Language> {
+    Language::from_code(code)
+}
+
+impl<S: Source> Meta<S> {
+    pub fn save(&self, path: &Path, now: i64) -> Result<usize, SnapshotError> {
+        let snapshot = Snapshot {
+            format: SNAPSHOT_FORMAT,
+            details: stored(self.details.entries(now), |(key, language)| {
+                (key, code(language))
+            }),
+            seasons: stored(self.seasons.entries(now), |(show, season, language)| {
+                (show, season, code(language))
+            }),
+            people: stored(self.people.entries(now), |(id, language)| {
+                (id, code(language))
+            }),
+            genres: stored(self.genres.entries(now), |(kind, language)| {
+                (kind, code(language))
+            }),
+            anime_flags: stored(self.anime_flags.entries(now), |key| key),
+            releases: stored(self.releases.entries(now), |key| key),
+        };
+        let partial = path.with_extension(PARTIAL_EXTENSION);
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(PRIVATE_FILE_MODE)
+            .open(&partial)?;
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &snapshot)?;
+        let file = writer
+            .into_inner()
+            .map_err(io::IntoInnerError::into_error)?;
+        file.sync_all()?;
+        fs::rename(&partial, path)?;
+        Ok(snapshot.len())
+    }
+
+    pub fn load(&self, path: &Path, now: i64) -> Result<usize, SnapshotError> {
+        let file = File::open(path)?;
+        let snapshot: Snapshot = serde_json::from_reader(BufReader::new(file))?;
+        if snapshot.format != SNAPSHOT_FORMAT {
+            return Err(SnapshotError::Version(snapshot.format));
+        }
+        let mut restored_entries = 0;
+        restored_entries += self.details.restore(
+            restored(snapshot.details, |(key, code)| {
+                Some((key, language(&code)?))
+            }),
+            now,
+        );
+        restored_entries += self.seasons.restore(
+            restored(snapshot.seasons, |(show, season, code)| {
+                Some((show, season, language(&code)?))
+            }),
+            now,
+        );
+        restored_entries += self.people.restore(
+            restored(snapshot.people, |(id, code)| Some((id, language(&code)?))),
+            now,
+        );
+        restored_entries += self.genres.restore(
+            restored(snapshot.genres, |(kind, code)| {
+                Some((kind, language(&code)?))
+            }),
+            now,
+        );
+        restored_entries += self
+            .anime_flags
+            .restore(restored(snapshot.anime_flags, Some), now);
+        restored_entries += self
+            .releases
+            .restore(restored(snapshot.releases, Some), now);
+        Ok(restored_entries)
+    }
+}

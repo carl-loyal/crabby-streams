@@ -1211,6 +1211,118 @@ async fn a_waiter_takes_over_a_cancelled_lookup() {
     assert_eq!(meta.details_flights.running(), 0);
 }
 
+fn cached(path: &str, query: &HashMap<String, String>) -> Option<Value> {
+    match path {
+        "genre/movie/list" => Some(json!({"genres": [{"id": 28, "name": "Action"}]})),
+        "movie/603" => Some(json!({
+            "id": 603,
+            "title": "The Matrix",
+            "release_date": "1999-03-31",
+            "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [
+                {"type": 4, "release_date": "1999-09-21T00:00:00.000Z"},
+            ]}]},
+        })),
+        _ => single(path, query),
+    }
+}
+
+fn snapshot_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("crabby-meta-{}-{name}.json", std::process::id()))
+}
+
+async fn filled_meta() -> Meta<Arc<Mock>> {
+    let meta = Meta::new(Mock::new(cached));
+    meta.details(MATRIX, Language::En, NOW)
+        .await
+        .expect("the details");
+    meta.season(1, 1, Language::De, NOW)
+        .await
+        .expect("the season");
+    meta.person(9, Language::En, NOW).await.expect("the person");
+    meta.genres(Kind::Movie, Language::En, NOW)
+        .await
+        .expect("the genres");
+    meta
+}
+
+#[tokio::test]
+async fn a_saved_cache_answers_after_a_restart_without_requests() {
+    let path = snapshot_path("restart");
+    let saved = filled_meta()
+        .await
+        .save(&path, NOW)
+        .expect("the saved cache");
+    let mode = std::fs::metadata(&path)
+        .expect("the cache file")
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+    assert!(!path.with_extension("partial").exists());
+    let mock = Mock::new(|_, _| None);
+    let restarted = Meta::new(Arc::clone(&mock));
+    assert_eq!(
+        restarted.load(&path, NOW + 1).expect("the loaded cache"),
+        saved
+    );
+    let details = restarted
+        .details(MATRIX, Language::En, NOW + 1)
+        .await
+        .expect("the cached details");
+    assert_eq!(details.summary.title, "The Matrix");
+    assert_eq!(details.release.home.as_deref(), Some("1999-09-21"));
+    assert!(restarted.season(1, 1, Language::De, NOW + 1).await.is_ok());
+    assert!(restarted.person(9, Language::En, NOW + 1).await.is_ok());
+    assert!(
+        restarted
+            .genres(Kind::Movie, Language::En, NOW + 1)
+            .await
+            .is_ok()
+    );
+    assert!(restarted.releases.get(&MATRIX, NOW + 1).is_some());
+    assert!(restarted.anime_flags.get(&MATRIX, NOW + 1).is_some());
+    assert!(mock.requests().is_empty(), "{:?}", mock.requests());
+    let later = Meta::new(Mock::new(|_, _| None));
+    assert_eq!(
+        later
+            .load(&path, NOW + lifetime())
+            .expect("the loaded cache"),
+        0
+    );
+    std::fs::remove_file(&path).expect("the removed cache file");
+}
+
+#[tokio::test]
+async fn a_missing_or_broken_cache_file_is_reported() {
+    let meta = Meta::new(Mock::new(|_, _| None));
+    let missing = snapshot_path("missing");
+    assert!(
+        meta.load(&missing, NOW)
+            .expect_err("no cache file")
+            .missing()
+    );
+    let broken = snapshot_path("broken");
+    std::fs::write(&broken, "not json").expect("the broken file");
+    let error = meta.load(&broken, NOW).expect_err("a broken cache file");
+    assert!(matches!(error, SnapshotError::Format(_)) && !error.missing());
+    let other = snapshot_path("other");
+    filled_meta()
+        .await
+        .save(&other, NOW)
+        .expect("the saved cache");
+    let text = std::fs::read_to_string(&other).expect("the cache file");
+    std::fs::write(&other, text.replacen("\"format\":1", "\"format\":2", 1)).expect("the file");
+    assert!(matches!(
+        meta.load(&other, NOW),
+        Err(SnapshotError::Version(2))
+    ));
+    assert!(meta.details.get(&(MATRIX, Language::En), NOW).is_none());
+    for path in [broken, other] {
+        std::fs::remove_file(path).expect("the removed file");
+    }
+}
+
 #[test]
 fn dates_are_civil_dates() {
     assert_eq!(date(0), "1970-01-01");

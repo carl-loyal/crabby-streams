@@ -1,16 +1,18 @@
+use serde::{Deserialize, Serialize};
+
 use crate::anime::AnimeIds;
 use crate::key::{ItemKey, Kind};
 
 const DAYS_FROM_CINEMA_TO_HOME: i64 = 90;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Images {
     pub poster: Option<String>,
     pub backdrop: Option<String>,
     pub logo: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
     pub key: ItemKey,
     pub title: String,
@@ -49,13 +51,13 @@ impl Summary {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Genre {
     pub id: u32,
     pub name: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     Actor,
     Director,
@@ -65,7 +67,7 @@ pub enum Role {
     Creator,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Credit {
     pub person: u32,
     pub name: String,
@@ -74,13 +76,13 @@ pub struct Credit {
     pub profile: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalIds {
     pub imdb: Option<String>,
     pub tvdb: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SeasonSummary {
     pub number: u16,
     pub name: String,
@@ -90,7 +92,7 @@ pub struct SeasonSummary {
     pub episode_count: u16,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Details {
     pub summary: Summary,
     pub tagline: String,
@@ -111,7 +113,7 @@ pub struct Details {
     pub release: Release,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub home: Option<String>,
     pub cinema: Option<String>,
@@ -146,7 +148,7 @@ impl Details {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Episode {
     pub show: u32,
     pub season: u16,
@@ -169,7 +171,7 @@ impl Episode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Season {
     pub show: u32,
     pub number: u16,
@@ -180,7 +182,7 @@ pub struct Season {
     pub episodes: Vec<Episode>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Person {
     pub id: u32,
     pub name: String,

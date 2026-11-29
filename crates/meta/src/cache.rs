@@ -96,6 +96,34 @@ impl<K: Clone + Eq + Hash, V: Clone> Cache<K, V> {
         self.compact(&mut inner);
     }
 
+    pub fn entries(&self, now: i64) -> Vec<(K, V, i64)> {
+        let inner = self.inner();
+        let mut live: Vec<(&K, &Entry<V>)> = inner
+            .entries
+            .iter()
+            .filter(|(_, entry)| self.fresh(entry.stored, now))
+            .collect();
+        live.sort_unstable_by_key(|(_, entry)| entry.sequence);
+        live.into_iter()
+            .map(|(key, entry)| (key.clone(), entry.value.clone(), entry.stored))
+            .collect()
+    }
+
+    pub fn restore(&self, entries: impl IntoIterator<Item = (K, V, i64)>, now: i64) -> usize {
+        let mut restored = 0;
+        for (key, value, stored) in entries {
+            if self.fresh(stored, now) {
+                self.insert(key, value, stored);
+                restored += 1;
+            }
+        }
+        restored
+    }
+
+    fn fresh(&self, stored: i64, now: i64) -> bool {
+        stored <= now && now - stored < self.lifetime
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.inner().entries.len()

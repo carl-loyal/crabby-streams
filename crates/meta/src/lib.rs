@@ -7,6 +7,7 @@ mod key;
 mod library;
 mod model;
 mod skips;
+mod snapshot;
 mod time;
 mod tmdb;
 
@@ -34,6 +35,7 @@ pub use skips::{
     MOVIES_PATH, MediaResponse, MovieLookup, SHOWS_PATH, SeriesResponse, ShowLookup, Skip,
     Timestamp, episode_marks, movie_marks,
 };
+pub use snapshot::SnapshotError;
 pub use time::{date, iso8601};
 pub use tmdb::{Live, Source};
 

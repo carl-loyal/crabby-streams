@@ -1,5 +1,7 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 const MAGIC: [u8; 3] = *b"cs1";
 const GUID_BYTES: usize = 16;
 const KIND_OFFSET: usize = 3;
@@ -23,7 +25,7 @@ const MOVIE_GENRE: u8 = 6;
 const SHOW_GENRE: u8 = 7;
 const LIBRARY: u8 = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kind {
     Movie,
     Show,
@@ -38,7 +40,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LibraryKind {
     Movies,
     Shows,
@@ -61,7 +63,7 @@ impl LibraryKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ItemKey {
     Movie(u32),
     Show(u32),
