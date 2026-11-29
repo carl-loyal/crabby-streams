@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crabby_config::sources;
 use tokio::task::JoinSet;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
 use crate::Error;
 use crate::date::rfc2822;
@@ -301,6 +301,7 @@ pub async fn search<H: Http>(
 ) -> Result<(), Error> {
     let started = Instant::now();
     let id_budget = sources::SOURCE_TIMEOUT / ID_PHASE_SHARE;
+    let id_end = started + sources::SOURCE_TIMEOUT - id_budget;
     let mut last_error = None;
     let phases = id_phases(query);
     let id_count = phases.len();
@@ -321,9 +322,23 @@ pub async fn search<H: Http>(
                 Ok::<usize, Error>(count)
             });
         }
+        let end = later_id_phase.then_some(id_end);
         let mut found = false;
         let mut stop = false;
-        while let Some(joined) = phase.join_next().await {
+        loop {
+            let next = match end {
+                Some(end) => match timeout_at(end, phase.join_next()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        last_error = Some(Error::Timeout);
+                        break;
+                    }
+                },
+                None => phase.join_next().await,
+            };
+            let Some(joined) = next else {
+                break;
+            };
             match joined {
                 Ok(Ok(count)) => found |= count > 0,
                 Ok(Err(error)) => {

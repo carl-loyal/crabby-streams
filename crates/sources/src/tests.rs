@@ -560,6 +560,53 @@ async fn a_slow_indexer_skips_the_second_id_search() {
     assert!(calls.iter().all(|call| parameter(call, "imdbid").is_none()));
 }
 
+struct Timed {
+    calls: Mutex<Vec<Call>>,
+    tvdb: Duration,
+    imdb: Duration,
+    text: Duration,
+}
+
+impl Http for Timed {
+    async fn send(&self, call: Call) -> Result<Reply, Error> {
+        self.calls.lock().expect("the calls").push(call.clone());
+        let text = parameter(&call, "q").is_some();
+        let delay = if text {
+            self.text
+        } else if parameter(&call, "imdbid").is_some() {
+            self.imdb
+        } else {
+            self.tvdb
+        };
+        tokio::time::sleep(delay).await;
+        Ok(if text {
+            reply(200, TORZNAB_FEED)
+        } else {
+            reply(200, "<rss><channel></channel></rss>")
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_second_id_search_leaves_time_for_the_text_search() {
+    let timed = Arc::new(Timed {
+        calls: Mutex::new(Vec::new()),
+        tvdb: Duration::from_millis(1900),
+        imdb: Duration::from_millis(4500),
+        text: Duration::from_millis(1000),
+    });
+    let sink = Sink::default();
+    let started = tokio::time::Instant::now();
+    torznab::search(&timed, &indexer(), &episode_query(), NOW, &sink)
+        .await
+        .expect("releases");
+    assert!(started.elapsed() <= crabby_config::sources::SOURCE_TIMEOUT);
+    assert!(!take(&sink).is_empty());
+    let calls = timed.calls.lock().expect("the calls").clone();
+    assert_eq!(calls.len(), 6);
+    assert!(calls.iter().any(|call| parameter(call, "q").is_some()));
+}
+
 #[tokio::test]
 async fn a_limit_error_ends_the_search() {
     let limited = Mock::new(|_| reply(429, ""));
