@@ -527,44 +527,31 @@ async fn a_text_search_follows_an_empty_id_search() {
     assert_eq!(mock.calls().len(), 6);
 }
 
-struct Delayed {
-    calls: Mutex<Vec<Call>>,
-    delay: Duration,
-}
-
-impl Http for Delayed {
-    async fn send(&self, call: Call) -> Result<Reply, Error> {
-        self.calls.lock().expect("the calls").push(call.clone());
-        tokio::time::sleep(self.delay).await;
-        Ok(if parameter(&call, "q").is_some() {
-            reply(200, TORZNAB_FEED)
-        } else {
-            reply(200, "<rss><channel></channel></rss>")
-        })
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_slow_indexer_skips_the_second_id_search() {
-    let delayed = Arc::new(Delayed {
-        calls: Mutex::new(Vec::new()),
-        delay: crabby_config::sources::SOURCE_TIMEOUT / 3 + Duration::from_millis(100),
-    });
-    let sink = Sink::default();
-    torznab::search(&delayed, &indexer(), &episode_query(), NOW, &sink)
-        .await
-        .expect("releases");
-    assert!(!take(&sink).is_empty());
-    let calls = delayed.calls.lock().expect("the calls").clone();
-    assert_eq!(calls.len(), 4);
-    assert!(calls.iter().all(|call| parameter(call, "imdbid").is_none()));
-}
+const EMPTY_FEED: &str = "<rss><channel></channel></rss>";
+const MARGIN_SHARE: u32 = 20;
 
 struct Timed {
     calls: Mutex<Vec<Call>>,
     tvdb: Duration,
     imdb: Duration,
     text: Duration,
+    text_feed: &'static str,
+}
+
+impl Timed {
+    fn new(tvdb: Duration, imdb: Duration, text: Duration, text_feed: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            tvdb,
+            imdb,
+            text,
+            text_feed,
+        })
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("the calls").clone()
+    }
 }
 
 impl Http for Timed {
@@ -579,32 +566,49 @@ impl Http for Timed {
             self.tvdb
         };
         tokio::time::sleep(delay).await;
-        Ok(if text {
-            reply(200, TORZNAB_FEED)
-        } else {
-            reply(200, "<rss><channel></channel></rss>")
-        })
+        Ok(reply(200, if text { self.text_feed } else { EMPTY_FEED }))
     }
+}
+
+fn id_budget() -> Duration {
+    crabby_config::sources::SOURCE_TIMEOUT / 3
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_indexer_skips_the_second_id_search() {
+    let late = id_budget() + id_budget() / MARGIN_SHARE;
+    let timed = Timed::new(late, late, late, TORZNAB_FEED);
+    let sink = Sink::default();
+    torznab::search(&timed, &indexer(), &episode_query(), NOW, &sink)
+        .await
+        .expect("releases");
+    assert!(!take(&sink).is_empty());
+    let calls = timed.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|call| parameter(call, "imdbid").is_none()));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_slow_second_id_search_leaves_time_for_the_text_search() {
-    let timed = Arc::new(Timed {
-        calls: Mutex::new(Vec::new()),
-        tvdb: Duration::from_millis(1900),
-        imdb: Duration::from_millis(4500),
-        text: Duration::from_millis(1000),
-    });
+    let source_timeout = crabby_config::sources::SOURCE_TIMEOUT;
+    let early = id_budget() - id_budget() / MARGIN_SHARE;
+    let timed = Timed::new(early, source_timeout, early, TORZNAB_FEED);
     let sink = Sink::default();
     let started = tokio::time::Instant::now();
     torznab::search(&timed, &indexer(), &episode_query(), NOW, &sink)
         .await
         .expect("releases");
-    assert!(started.elapsed() <= crabby_config::sources::SOURCE_TIMEOUT);
+    assert!(started.elapsed() <= source_timeout);
     assert!(!take(&sink).is_empty());
-    let calls = timed.calls.lock().expect("the calls").clone();
+    let calls = timed.calls();
     assert_eq!(calls.len(), 6);
     assert!(calls.iter().any(|call| parameter(call, "q").is_some()));
+    let empty = Timed::new(early, source_timeout, early, EMPTY_FEED);
+    assert_eq!(
+        torznab::search(&empty, &indexer(), &episode_query(), NOW, &sink).await,
+        Err(Error::Timeout)
+    );
+    assert_eq!(empty.calls().len(), 6);
 }
 
 #[tokio::test]
