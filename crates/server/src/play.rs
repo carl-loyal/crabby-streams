@@ -775,7 +775,13 @@ fn read_script<U: Upstream>(
         |wanted: &[Range<u64>]| runtime.block_on(ranges(Arc::clone(upstream), wanted.to_vec()));
     match crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel)? {
         Some(script) => Ok(script),
-        None => crabby_media::read_text(demuxer, index, cancel),
+        None => {
+            eprintln!(
+                "{}: the subtitle {index} has no usable index, so the whole file is read",
+                crate::NAME
+            );
+            crabby_media::read_text(demuxer, index, cancel)
+        }
     }
 }
 
