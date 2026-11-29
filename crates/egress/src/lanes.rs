@@ -1,8 +1,9 @@
 use std::num::NonZeroU32;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{Semaphore, SemaphorePermit};
+use bytes::Bytes;
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
 use crate::limiter::{RateLimiter, acquire_all};
@@ -12,8 +13,11 @@ const MIN_BACKGROUND_LANES: usize = 1;
 const CDN_REQUESTS_PER_WINDOW: NonZeroU32 = NonZeroU32::new(4).unwrap();
 const CDN_REQUEST_WINDOW: Duration = Duration::from_secs(1);
 const BACKGROUND_REQUEST_SHARE_DIVISOR: u32 = 2;
+const LONGEST_DRAINED_REST: u64 = 2 * 1024 * 1024;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
+
+pub type Received = mpsc::UnboundedReceiver<Result<Bytes, Error>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Priority {
@@ -119,7 +123,7 @@ impl Lanes {
         self.count == 0
     }
 
-    pub async fn take(&self, url: &str, priority: Priority) -> Result<Lane<'_>, Error> {
+    pub(crate) async fn take(&self, url: &str, priority: Priority) -> Result<Lane<'_>, Error> {
         let origin = origin(url)?;
         let background = match priority {
             Priority::Playback => None,
@@ -150,21 +154,69 @@ impl Lanes {
             slot.client = (self.make)(self.persona)?;
             slot.origin = Some(origin);
         }
+        if lane.background.is_some() {
+            acquire_all(&[&self.background_limiter, &self.limiter]).await;
+        } else {
+            self.limiter.acquire().await;
+        }
         Ok(lane)
+    }
+
+    pub fn stream(
+        self: &Arc<Self>,
+        url: &str,
+        (start, end): (u64, u64),
+        size: u64,
+        priority: Priority,
+    ) -> Received {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let lanes = Arc::clone(self);
+        let url = url.to_owned();
+        tokio::spawn(async move {
+            let range = (start, end);
+            if let Err(error) = lanes.deliver(&url, range, size, priority, &sender).await {
+                let _ = sender.send(Err(error));
+            }
+        });
+        receiver
+    }
+
+    async fn deliver(
+        &self,
+        url: &str,
+        (start, end): (u64, u64),
+        size: u64,
+        priority: Priority,
+        sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
+    ) -> Result<(), Error> {
+        let lane = tokio::select! {
+            lane = self.take(url, priority) => lane?,
+            () = sender.closed() => return Ok(()),
+        };
+        let mut body = lane.range(url, start, end, size).await?;
+        let mut wanted = true;
+        while let Some(chunk) = body.next().await {
+            wanted = wanted && sender.send(Ok(chunk?)).is_ok();
+            if !wanted && body.remaining() > LONGEST_DRAINED_REST {
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 }
 
 impl Lane<'_> {
-    pub async fn range(&self, url: &str, start: u64, end: u64, size: u64) -> Result<Body, Error> {
+    pub(crate) async fn range(
+        &self,
+        url: &str,
+        start: u64,
+        end: u64,
+        size: u64,
+    ) -> Result<Body, Error> {
         let slot = self.slot.as_ref().ok_or(Error::Closed)?;
         let wanted = origin(url)?;
         if slot.origin.as_deref() != Some(wanted.as_str()) {
             return Err(Error::ForbiddenHost(wanted));
-        }
-        if self.background.is_some() {
-            acquire_all(&[&self.lanes.background_limiter, &self.lanes.limiter]).await;
-        } else {
-            self.lanes.limiter.acquire().await;
         }
         let result = slot.client.range(url, start, end, size).await;
         if let Err(Error::RateLimited(wait)) = &result {

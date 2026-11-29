@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crabby_config::credentials::{IndexerKey, Secret};
@@ -15,7 +15,7 @@ use wreq_util::Profile;
 
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
-    RateLimiter, send_limited,
+    RateLimiter, Received, send_limited,
 };
 
 const SECRET: &str = "secret-value-for-the-test";
@@ -43,6 +43,10 @@ const PACED_ROUNDS: u32 = 3;
 const REFUSAL_PAUSE: Duration = Duration::from_secs(1);
 const TIMER_SLACK: Duration = Duration::from_millis(50);
 const REFUSAL_BODY: &str = "{\"error\":\"RATE_LIMIT_EXCEEDED\"}";
+const BODY_PAUSE: Duration = Duration::from_millis(200);
+const PIECES_AFTER_A_PAUSE: usize = 2;
+const LONG_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
+const LONG_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 fn chrome_version(profile: Profile) -> Option<u32> {
     format!("{profile:?}").strip_prefix("Chrome")?.parse().ok()
@@ -1277,6 +1281,18 @@ struct Sockets {
     opened: AtomicUsize,
     refusals: AtomicUsize,
     retry_after_seconds: AtomicUsize,
+    requests: AtomicUsize,
+    answer_bytes: AtomicU64,
+    file_bytes: AtomicU64,
+    pause_in_body: AtomicBool,
+}
+
+impl Sockets {
+    fn answer(&self) -> (u64, u64) {
+        let answer = Some(self.answer_bytes.load(Ordering::SeqCst)).filter(|bytes| *bytes > 0);
+        let file = Some(self.file_bytes.load(Ordering::SeqCst)).filter(|bytes| *bytes > 0);
+        (answer.unwrap_or(RANGE_BYTES), file.unwrap_or(FILE_BYTES))
+    }
 }
 
 fn test_lanes(count: usize) -> Lanes {
@@ -1317,6 +1333,7 @@ fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
                         continue;
                     }
                     head.clear();
+                    sockets.requests.fetch_add(1, Ordering::SeqCst);
                     tokio::time::sleep(ANSWER_DELAY).await;
                     if let Some(answer) = refusal(&sockets) {
                         if stream.write_all(answer.as_bytes()).await.is_err() {
@@ -1328,14 +1345,29 @@ fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
                         }
                         continue;
                     }
-                    let last = RANGE_BYTES - 1;
+                    let (length, file) = sockets.answer();
+                    let last = length - 1;
                     let answer = format!(
-                        "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{last}/{FILE_BYTES}\r\ncontent-length: {RANGE_BYTES}\r\n\r\n"
+                        "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{last}/{file}\r\ncontent-length: {length}\r\n\r\n"
                     );
-                    let body = vec![0_u8; usize::try_from(RANGE_BYTES).expect("a small range")];
+                    let body = vec![0_u8; usize::try_from(length).expect("a range in memory")];
+                    let (first, rest) = body.split_at(body.len() / 2);
                     if stream.write_all(answer.as_bytes()).await.is_err()
-                        || stream.write_all(&body).await.is_err()
+                        || stream.write_all(first).await.is_err()
                     {
+                        break;
+                    }
+                    let mut failed = false;
+                    for piece in rest.chunks(rest.len().div_ceil(PIECES_AFTER_A_PAUSE)) {
+                        if sockets.pause_in_body.load(Ordering::SeqCst) {
+                            tokio::time::sleep(BODY_PAUSE).await;
+                        }
+                        if stream.write_all(piece).await.is_err() {
+                            failed = true;
+                            break;
+                        }
+                    }
+                    if failed {
                         break;
                     }
                 }
@@ -1596,6 +1628,58 @@ async fn background_requests_leave_request_starts_for_playback() {
     )
     .await
     .expect("a playback request started");
+}
+
+async fn pausing_server(length: u64, file: u64) -> (Arc<Sockets>, String) {
+    let (sockets, url) = serve_refusing(0, Duration::ZERO).await;
+    sockets.answer_bytes.store(length, Ordering::SeqCst);
+    sockets.file_bytes.store(file, Ordering::SeqCst);
+    sockets.pause_in_body.store(true, Ordering::SeqCst);
+    (sockets, url)
+}
+
+async fn read_all(mut received: Received) {
+    while let Some(chunk) = received.recv().await {
+        chunk.expect("the bytes");
+    }
+}
+
+async fn first_chunk_then_leave(lanes: &Arc<Lanes>, url: &str, (length, file): (u64, u64)) {
+    let mut received = lanes.stream(url, (0, length), file, Priority::Playback);
+    received.recv().await.expect("a chunk").expect("the bytes");
+}
+
+#[tokio::test]
+async fn a_short_rest_after_the_reader_left_is_read_so_the_lane_keeps_its_socket() {
+    let (sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    first_chunk_then_leave(&lanes, &url, (RANGE_BYTES, FILE_BYTES)).await;
+    read_all(lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback)).await;
+    let opened = sockets.opened.load(Ordering::SeqCst);
+    assert_eq!(opened, 1, "{opened} sockets were opened for one lane");
+}
+
+#[tokio::test]
+async fn a_long_rest_after_the_reader_left_closes_the_socket_at_once() {
+    let (sockets, url) = pausing_server(LONG_ANSWER_BYTES, LONG_FILE_BYTES).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    first_chunk_then_leave(&lanes, &url, (LONG_ANSWER_BYTES, LONG_FILE_BYTES)).await;
+    tokio::time::sleep(BODY_PAUSE + CLOSE_SETTLE).await;
+    let open = sockets.open.load(Ordering::SeqCst);
+    assert_eq!(open, 0, "the socket stayed open to read a long rest");
+}
+
+#[tokio::test]
+async fn a_range_left_before_it_has_a_lane_sends_no_request() {
+    let (sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let mut holding = lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback);
+    holding.recv().await.expect("a chunk").expect("the bytes");
+    drop(lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback));
+    read_all(holding).await;
+    tokio::time::sleep(CLOSE_SETTLE).await;
+    let requests = sockets.requests.load(Ordering::SeqCst);
+    assert_eq!(requests, 1, "{requests} requests reached the server");
 }
 
 #[test]

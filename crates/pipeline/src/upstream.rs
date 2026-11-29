@@ -41,9 +41,10 @@ impl Cdn {
         end: u64,
         priority: Priority,
     ) -> Result<(), Error> {
-        let lane = self.lanes.take(&self.url, priority).await?;
-        let mut body = lane.range(&self.url, *at, end, self.size).await?;
-        while let Some(data) = body.next().await {
+        let mut received = self
+            .lanes
+            .stream(&self.url, (*at, end), self.size, priority);
+        while let Some(data) = received.recv().await {
             let data = data?;
             *at += data.len() as u64;
             pieces.send(data).map_err(|_| Error::Stopped)?;
