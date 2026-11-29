@@ -219,6 +219,8 @@ fn item(text: &str, feed: Feed, route: Route, origin: &'static str, now: i64) ->
         nzb,
         origins: vec![origin],
         cached: false,
+        immediate: false,
+        format_score: 0,
     })
 }
 

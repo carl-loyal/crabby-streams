@@ -220,6 +220,8 @@ pub struct Found {
     pub nzb: Option<NzbLink>,
     pub origins: Vec<&'static str>,
     pub cached: bool,
+    pub immediate: bool,
+    pub format_score: i32,
 }
 
 impl Found {

@@ -94,6 +94,8 @@ pub trait Releases: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Opening<Self::Media>, Refusal>> + Send;
 
     fn forget(&self, _: &Found, _: Wanted) {}
+
+    fn touch(&self, _: &Found, _: i64) {}
 }
 
 #[derive(Clone)]
@@ -232,6 +234,22 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
 
     fn forget(&self, found: &Found, wanted: Wanted) {
         self.resolver.forget(found, wanted);
+    }
+
+    fn touch(&self, found: &Found, now: i64) {
+        let Ok(runtime) = Handle::try_current() else {
+            return;
+        };
+        let resolver = Arc::clone(&self.resolver);
+        let found = found.clone();
+        drop(runtime.spawn(async move {
+            if let Err(error) = resolver.touch(&found, now).await {
+                eprintln!(
+                    "{}: a better release cannot be added in the background: {error}",
+                    crate::NAME
+                );
+            }
+        }));
     }
 
     async fn find(&self, query: Query, title: Title, taste: Taste, now: i64) -> Vec<Found> {
@@ -1017,6 +1035,20 @@ async fn probed<M: Upstream>(
     }
 }
 
+fn fast(release: &Found) -> bool {
+    release.immediate && release.format_score >= 0
+}
+
+fn prefer_fast(ranked: VecDeque<Found>) -> (VecDeque<Found>, Option<Found>) {
+    if ranked.front().is_none_or(fast) || !ranked.iter().any(fast) {
+        return (ranked, None);
+    }
+    let better = ranked.front().filter(|release| !release.immediate).cloned();
+    let (mut first, rest): (VecDeque<Found>, VecDeque<Found>) = ranked.into_iter().partition(fast);
+    first.extend(rest);
+    (first, better)
+}
+
 fn open_wait() -> Duration {
     torbox::UNCACHED_WAIT + PROBE_LIMIT + SEARCH_ALLOWANCE
 }
@@ -1048,6 +1080,13 @@ async fn open_release<R: Releases>(
     let (mut ranked, avoided): (VecDeque<Found>, VecDeque<Found>) = ranked
         .into_iter()
         .partition(|release| !marks.marked(key, release, now));
+    if !preload {
+        let (reordered, better) = prefer_fast(ranked);
+        ranked = reordered;
+        if let Some(better) = better {
+            releases.touch(&better, now);
+        }
+    }
     ranked.extend(avoided);
     ranked.truncate(MAX_CANDIDATES + 1);
     if ranked.is_empty() {

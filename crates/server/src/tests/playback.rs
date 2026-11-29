@@ -44,6 +44,9 @@ const BUSY: &str = "Busy.Release.2016.1080p.WEB-DL-GRP";
 const BUSY_HASH: &str = "4444444444444444444444444444444444444444";
 const EXPIRING: &str = "Expiring.Release.2016.1080p.WEB-DL-GRP";
 const EXPIRING_HASH: &str = "5555555555555555555555555555555555555555";
+const BETTER: &str = "Better.Release.2016.2160p.WEB-DL-GRP";
+const BETTER_HASH: &str = "6666666666666666666666666666666666666666";
+const NEGATIVE_SCORE: i32 = -1;
 const LIMITED: &str = "Limited.Release.2016.1080p.WEB-DL-GRP";
 const LIMITED_HASHES: [&str; 3] = [
     "6666666666666666666666666666666666666666",
@@ -137,6 +140,9 @@ pub struct Clips {
     always_expiring: AtomicBool,
     vanishing: AtomicBool,
     slow: AtomicBool,
+    better: AtomicBool,
+    negative: AtomicBool,
+    touched: Mutex<Vec<String>>,
     kept: Arc<Mutex<Vec<String>>>,
     forgotten: Mutex<Vec<String>>,
 }
@@ -168,6 +174,8 @@ fn found(title: &str, hash: &str) -> Found {
         nzb: None,
         origins: vec!["test"],
         cached: true,
+        immediate: true,
+        format_score: 0,
     }
 }
 
@@ -189,7 +197,19 @@ impl Releases for Clips {
         }
         let mut working = found(WORKING, WORKING_HASH);
         working.cached = !self.uncached.load(Ordering::SeqCst);
+        working.immediate = working.cached;
         let mut ranked = vec![found(BROKEN, BROKEN_HASH), working];
+        if self.negative.load(Ordering::SeqCst) {
+            for release in &mut ranked {
+                release.format_score = NEGATIVE_SCORE;
+            }
+        }
+        if self.better.load(Ordering::SeqCst) {
+            let mut better = found(BETTER, BETTER_HASH);
+            better.cached = false;
+            better.immediate = false;
+            ranked.insert(0, better);
+        }
         if self.flaky.load(Ordering::SeqCst) {
             ranked.insert(0, found(FLAKY, FLAKY_HASH));
         }
@@ -258,6 +278,13 @@ impl Releases for Clips {
                 web::now() - LEASE_AGE_SECONDS,
             )),
         })
+    }
+
+    fn touch(&self, found: &Found, _: i64) {
+        self.touched
+            .lock()
+            .expect("the touched releases")
+            .push(found.title.clone());
     }
 
     fn forget(&self, found: &Found, _: Wanted) {
@@ -1087,6 +1114,40 @@ async fn a_transcode_session_keeps_its_download() {
     assert_eq!(
         releases.take_kept(),
         [source["Name"].as_str().expect("a name")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playback_takes_a_fast_release_and_adds_the_better_one_in_the_background() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let (_, source) = client
+        .session(ItemKey::Movie(ARRIVAL), &direct_profile())
+        .await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(
+        *releases.touched.lock().expect("the touched releases"),
+        [BETTER]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playback_does_not_prefer_a_fast_release_with_a_negative_score() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    releases.negative.store(true, Ordering::SeqCst);
+    let (_, source) = client
+        .session(ItemKey::Movie(ARRIVAL), &direct_profile())
+        .await;
+    assert_eq!(source["Name"], json!(BETTER));
+    assert!(
+        releases
+            .touched
+            .lock()
+            .expect("the touched releases")
+            .is_empty()
     );
 }
 

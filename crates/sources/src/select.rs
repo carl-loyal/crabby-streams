@@ -202,9 +202,13 @@ fn first(numbers: &[i32]) -> i32 {
     numbers.first().copied().unwrap_or_default()
 }
 
+fn streamed(item: &Found, direct: bool) -> bool {
+    direct && matches!(item.identity, Identity::Nzb(_))
+}
+
 fn availability_score(item: &Found, direct: bool) -> i32 {
     let cached = if item.cached { trash::CACHED_SCORE } else { 0 };
-    let streamed = if direct && matches!(item.identity, Identity::Nzb(_)) {
+    let streamed = if streamed(item, direct) {
         trash::DIRECT_SCORE
     } else {
         0
@@ -268,18 +272,23 @@ pub fn order(found: Vec<Found>, title: &Title, profile: &Profile, direct: bool) 
         }
         candidate
     });
-    let order: Vec<usize> = crabby_trash::ranked(
+    let order: Vec<(usize, i32)> = crabby_trash::ranked(
         profile,
         preferred_protocol(),
         candidates.collect::<Vec<_>>(),
     )
     .into_iter()
-    .map(|(position, _)| parsed[position].0)
+    .map(|(position, decision)| (parsed[position].0, decision.score))
     .collect();
     let mut slots: Vec<Option<Found>> = found.into_iter().map(Some).collect();
     order
         .into_iter()
-        .filter_map(|index| slots.get_mut(index).and_then(Option::take))
+        .filter_map(|(index, score)| {
+            let mut item = slots.get_mut(index).and_then(Option::take)?;
+            item.immediate = item.cached || streamed(&item, direct);
+            item.format_score = score;
+            Some(item)
+        })
         .collect()
 }
 

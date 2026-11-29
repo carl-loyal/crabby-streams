@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crabby_config::{cache, torbox};
+use crabby_egress::Bytes;
 use crabby_store::{DownloadKind, Store};
 use crabby_usenet::{Connect, NewsServer, Pool};
 use tokio::time::{Instant, sleep};
@@ -300,35 +301,51 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         Ok(id)
     }
 
-    async fn usenet(
-        &self,
-        found: &Found,
-        wanted: Wanted,
-        identity: &str,
-        now: i64,
-    ) -> Result<Usenet<C>, Error> {
-        if let Some(added) = self
+    pub async fn touch(&self, found: &Found, now: i64) -> Result<(), Error> {
+        if found.cached {
+            return Ok(());
+        }
+        match &found.identity {
+            Identity::Torrent(hash) => match self.torrent(*hash, false, now).await {
+                Ok(_) | Err(Error::Queued(_)) => Ok(()),
+                Err(error) => Err(error),
+            },
+            Identity::Nzb(identity) => {
+                if self.added_usenet(identity).await?.is_some() {
+                    return Ok(());
+                }
+                let (nzb, cached) = self.grab(found, identity).await?;
+                if !cached {
+                    self.create_usenet(found, identity, nzb, false, now).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn added_usenet(&self, identity: &str) -> Result<Option<i64>, Error> {
+        let Some(added) = self
             .store
             .download_by_hash(DownloadKind::Usenet, identity)?
+        else {
+            return Ok(None);
+        };
+        match self
+            .torbox
+            .download(DownloadKind::Usenet, added.remote_id)
+            .await
         {
-            match self
-                .torbox
-                .download(DownloadKind::Usenet, added.remote_id)
-                .await
-            {
-                Ok(Some(_)) => {
-                    return Ok(Usenet::Download {
-                        id: added.remote_id,
-                        cached: false,
-                    });
-                }
-                Ok(None) | Err(Error::Api(_)) => {}
-                Err(error) => return Err(error),
-            }
-            self.store
-                .remove_download(DownloadKind::Usenet, added.remote_id)
-                .await?;
+            Ok(Some(_)) => return Ok(Some(added.remote_id)),
+            Ok(None) | Err(Error::Api(_)) => {}
+            Err(error) => return Err(error),
         }
+        self.store
+            .remove_download(DownloadKind::Usenet, added.remote_id)
+            .await?;
+        Ok(None)
+    }
+
+    async fn grab(&self, found: &Found, identity: &str) -> Result<(Bytes, bool), Error> {
         let link = found.nzb.as_ref().ok_or(Error::NoLink)?;
         let reply = self
             .http
@@ -340,20 +357,45 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         let keys = cache_keys(&reply.body);
         let cached = self.usenet_cached(&keys).await;
         self.nzb_keys.insert(identity, keys);
+        Ok((reply.body, cached))
+    }
+
+    async fn create_usenet(
+        &self,
+        found: &Found,
+        identity: &str,
+        nzb: Bytes,
+        cached: bool,
+        now: i64,
+    ) -> Result<i64, Error> {
+        let id = self.torbox.create_usenet(nzb, &found.title, cached).await?;
+        self.store
+            .add_download(DownloadKind::Usenet, id, identity, now)
+            .await?;
+        Ok(id)
+    }
+
+    async fn usenet(
+        &self,
+        found: &Found,
+        wanted: Wanted,
+        identity: &str,
+        now: i64,
+    ) -> Result<Usenet<C>, Error> {
+        if let Some(id) = self.added_usenet(identity).await? {
+            return Ok(Usenet::Download { id, cached: false });
+        }
+        let (nzb, cached) = self.grab(found, identity).await?;
         if !cached && let Some(pool) = &self.direct {
             let hint = found.filename.as_deref();
-            match direct(pool, &reply.body, wanted, hint).await {
+            match direct(pool, &nzb, wanted, hint).await {
                 Ok(direct) => return Ok(Usenet::Direct(direct)),
                 Err(error @ Error::Incomplete(_)) => return Err(error),
                 Err(_) => {}
             }
         }
         let id = self
-            .torbox
-            .create_usenet(reply.body, &found.title, cached)
-            .await?;
-        self.store
-            .add_download(DownloadKind::Usenet, id, identity, now)
+            .create_usenet(found, identity, nzb, cached, now)
             .await?;
         Ok(Usenet::Download { id, cached })
     }

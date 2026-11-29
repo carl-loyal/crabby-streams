@@ -176,6 +176,8 @@ fn found(title: &str, identity: Identity) -> Found {
         nzb: None,
         origins: vec!["test"],
         cached: false,
+        immediate: false,
+        format_score: 0,
     }
 }
 
@@ -1667,6 +1669,51 @@ fn the_cache_keys_of_an_nzb_are_its_md5_and_the_md5_of_first_message_ids() {
 }
 
 #[tokio::test]
+async fn touching_an_uncached_torrent_adds_it_without_waiting() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let mock = Mock::new(account(usize::MAX));
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let cached = sized("Show.S01", HASH, 1, true);
+    resolver.touch(&cached, NOW).await.expect("touched");
+    assert!(mock.calls().is_empty());
+    let uncached = sized("Show.S01", HASH, 1, false);
+    resolver.touch(&uncached, NOW).await.expect("touched");
+    assert_eq!(mock.count("torrents/createtorrent"), 1);
+    assert_eq!(mock.count("torrents/requestdl"), 0);
+    assert!(
+        !mock
+            .calls()
+            .iter()
+            .any(|call| body_text(call).contains("add_only_if_cached"))
+    );
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, 77)
+            .expect("read")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn touching_an_uncached_nzb_adds_it_once_without_waiting() {
+    let directory = TestDirectory::new();
+    let mock = usenet_mock(None);
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store());
+    let release = movie_release();
+    resolver.touch(&release, NOW).await.expect("touched");
+    resolver.touch(&release, NOW).await.expect("touched");
+    assert_eq!(mock.count("usenet/createusenetdownload"), 1);
+    assert_eq!(mock.count("usenet/requestdl"), 0);
+    let grabs = mock
+        .calls()
+        .iter()
+        .filter(|call| call.url.starts_with("https://indexer.example.org/"))
+        .count();
+    assert_eq!(grabs, 1);
+}
+
+#[tokio::test]
 async fn a_grabbed_nzb_gets_its_cache_status_from_its_message_ids() {
     let directory = TestDirectory::new();
     let cached_now = Arc::new(AtomicBool::new(false));
@@ -1975,6 +2022,11 @@ fn availability_adds_to_the_score_within_one_quality() {
     assert_eq!(titles(&without_direct)[1], plain);
     let with_direct = order(releases(), &title, &profile, true);
     assert_eq!(titles(&with_direct), [cached, usenet, plain]);
+    let immediate: Vec<bool> = with_direct.iter().map(|item| item.immediate).collect();
+    assert_eq!(immediate, [true, true, false]);
+    let immediate: Vec<bool> = without_direct.iter().map(|item| item.immediate).collect();
+    assert_eq!(immediate, [true, false, false]);
+    assert!(with_direct.iter().all(|item| item.format_score >= 0));
 }
 
 #[test]

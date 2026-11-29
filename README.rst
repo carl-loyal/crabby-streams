@@ -69,6 +69,13 @@ can play immediately:
 
 Each value must be from 0 to 100000. A value of 0 does not change the order.
 
+When a user starts to play an item, the server plays first a release that
+it can play immediately, if this release has a custom format score of 0 or
+more. If the first release in the order is not available immediately, the
+server adds it to the TorBox account. TorBox can then have it in its cache
+the next time. When the server only shows an item, or when it prepares the
+next episode, it uses the order above.
+
 If the identity provider or a source uses a private certificate authority,
 give the PEM files of the authority in ``tls.extra-roots``. A file can have
 more than one certificate. The build reads the files. The build reads a
