@@ -50,6 +50,10 @@ pub(crate) const FRAMES_TAG: &[u8] = b"NUMBER_OF_FRAMES";
 const MATROSKA_FORMAT: &str = "matroska";
 const HEAD_BYTES: u64 = 256 * 1024;
 const ELEMENT_HEADER_BYTES: u64 = 12;
+const CLUSTER_ID_BYTES: u64 = 4;
+const SHORTEST_SIZE_BYTES: u64 = 1;
+const SHORTEST_CLUSTER_HEADER: u64 = CLUSTER_ID_BYTES + SHORTEST_SIZE_BYTES;
+const LONGEST_CLUSTER_HEADER: u64 = ELEMENT_HEADER_BYTES;
 const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 const BLOCK_GUESS_BYTES: u64 = 4 * 1024;
 const GROUP_GAP_BYTES: u64 = 64 * 1024;
@@ -357,9 +361,19 @@ fn header_length(data: Option<Bytes>) -> Option<u64> {
     Some(length as u64)
 }
 
-fn guess(fetch: &mut Fetch<'_>, cues: &mut [Entry], size: u64) -> Result<bool, Error> {
+struct Spread {
+    earlier: u64,
+    later: u64,
+}
+
+const EXACT: Spread = Spread {
+    earlier: 0,
+    later: 0,
+};
+
+fn guess(fetch: &mut Fetch<'_>, cues: &mut [Entry], size: u64) -> Result<Option<Spread>, Error> {
     let (Some(first), Some(last)) = (cues.first(), cues.last()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let ends = [first.cluster, last.cluster];
     let ranges = groups(ends.iter().copied(), ELEMENT_HEADER_BYTES, 0, size);
@@ -367,15 +381,18 @@ fn guess(fetch: &mut Fetch<'_>, cues: &mut [Entry], size: u64) -> Result<bool, E
     let [Some(first), Some(last)] =
         ends.map(|cluster| header_length(slice_at(&ranges, &fetched, cluster)))
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    if first != last {
-        return Ok(false);
+    if first != last || !(SHORTEST_CLUSTER_HEADER..=LONGEST_CLUSTER_HEADER).contains(&first) {
+        return Ok(None);
     }
     for cue in cues.iter_mut() {
         cue.position = cue.cluster + first + cue.relative;
     }
-    Ok(true)
+    Ok(Some(Spread {
+        earlier: first - SHORTEST_CLUSTER_HEADER,
+        later: LONGEST_CLUSTER_HEADER - first,
+    }))
 }
 
 fn locate(fetch: &mut Fetch<'_>, cues: &mut [Entry], size: u64) -> Result<bool, Error> {
@@ -462,15 +479,20 @@ fn missing_answer() -> Error {
     Error::Io("a missing answer to a range request".to_owned())
 }
 
+fn plausible(data: &Bytes, position: u64, number: u64, size: u64) -> bool {
+    block(data, number).is_ok() || whole_block(data, position, size).is_some()
+}
+
 fn read_blocks(
     fetch: &mut Fetch<'_>,
     positions: &[u64],
+    spread: &Spread,
     number: u64,
     size: u64,
 ) -> Result<Result<Vec<Parsed>, &'static str>, Error> {
     let ranges = groups(
-        positions.iter().copied(),
-        BLOCK_GUESS_BYTES,
+        positions.iter().map(|position| position - spread.earlier),
+        BLOCK_GUESS_BYTES + spread.earlier + spread.later,
         GROUP_GAP_BYTES,
         size,
     );
@@ -485,6 +507,16 @@ fn read_blocks(
     let mut again = Vec::new();
     let mut slots = Vec::new();
     for &position in positions {
+        let ambiguous = (position - spread.earlier..=position + spread.later)
+            .filter(|&other| other != position)
+            .any(|other| {
+                let data = slice_at(&ranges, &fetched, other).unwrap_or_default();
+                plausible(&data, other, number, size)
+            });
+        if ambiguous {
+            parsed.push(Err(()));
+            continue;
+        }
         let data = slice_at(&ranges, &fetched, position).unwrap_or_default();
         let read = block(&data, number);
         if read.is_err()
@@ -598,12 +630,14 @@ pub fn read_text_indexed(
     if listed.is_some_and(|frames| frames != cues.len()) {
         return Ok(Indexed::Unusable("the cues do not list every subtitle"));
     }
-    let guessed = guess(fetch, &mut cues, size)?;
+    let spread = guess(fetch, &mut cues, size)?;
+    let guessed = spread.is_some();
     if !guessed && !locate(fetch, &mut cues, size)? {
         return Ok(Indexed::Unusable("a cluster cannot be found"));
     }
+    let spread = spread.unwrap_or(EXACT);
     let positions: Vec<u64> = cues.iter().map(|cue| cue.position).collect();
-    let mut parsed = match read_blocks(fetch, &positions, track.number, size)? {
+    let mut parsed = match read_blocks(fetch, &positions, &spread, track.number, size)? {
         Ok(parsed) => parsed,
         Err(reason) => return Ok(Indexed::Unusable(reason)),
     };
@@ -616,7 +650,7 @@ pub fn read_text_indexed(
             return Ok(Indexed::Unusable("a cluster cannot be found"));
         }
         let positions: Vec<u64> = lost.iter().map(|cue| cue.position).collect();
-        let found = match read_blocks(fetch, &positions, track.number, size)? {
+        let found = match read_blocks(fetch, &positions, &EXACT, track.number, size)? {
             Ok(found) => found,
             Err(reason) => return Ok(Indexed::Unusable(reason)),
         };

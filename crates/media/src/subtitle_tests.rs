@@ -31,6 +31,17 @@ const EVENT_SPACING_MS: i64 = 1000;
 const EVENT_LENGTH_MS: i64 = 500;
 const INDEX_REQUESTS: usize = 5;
 const BLOCK_ROUND: usize = 5;
+const CLUSTER_ID: [u8; 4] = [0x1F, 0x43, 0xB6, 0x75];
+const SEGMENT_ID: [u8; 4] = [0x18, 0x53, 0x80, 0x67];
+const SIMPLE_BLOCK_ID: u8 = 0xA3;
+const BLOCK_GROUP_ID: u8 = 0xA0;
+const BLOCK_ID: u8 = 0xA1;
+const UNKNOWN_SIZE: u8 = 0xFF;
+const WIDEST_SIZE_BYTES: usize = 8;
+const VINT_MARKER: u8 = 0x80;
+const KEYFRAME_FLAGS: u8 = 0x80;
+const FAKE_TEXT: u8 = b'X';
+const SCRIPT_INDEX: usize = 3;
 const EBML_EIGHT_BYTE_SIZE: u8 = 0x01;
 const WHITE_LUMA: f64 = 235.0;
 const LUMA_TOLERANCE: f64 = 5.0;
@@ -682,4 +693,148 @@ fn an_indexed_read_finds_blocks_that_are_not_where_it_guessed() {
     };
     assert_eq!(indexed.cues, full.cues);
     assert_eq!(indexed.cues.len(), events.len());
+    assert!(
+        calls > BLOCK_ROUND,
+        "the guessed blocks were never read again"
+    );
+}
+
+fn vint(data: &[u8], at: usize) -> (u64, usize) {
+    let length = data[at].leading_zeros() as usize + 1;
+    let first = u64::from(
+        data[at]
+            & u8::MAX
+                .checked_shr(u32::try_from(length).unwrap_or(u32::MAX))
+                .unwrap_or(0),
+    );
+    let value = data[at + 1..at + length]
+        .iter()
+        .fold(first, |value, byte| (value << 8) | u64::from(*byte));
+    (value, length)
+}
+
+fn element(data: &[u8], at: usize) -> (&[u8], usize, usize) {
+    let id_length = data[at].leading_zeros() as usize + 1;
+    let (size, size_length) = vint(data, at + id_length);
+    let header = id_length + size_length;
+    let body = usize::try_from(size).unwrap_or(usize::MAX);
+    (&data[at..at + id_length], header, body)
+}
+
+struct Cluster {
+    at: usize,
+    header: usize,
+    body: usize,
+    block: usize,
+}
+
+fn script_clusters(file: &[u8], track: u64) -> Vec<Cluster> {
+    let (_, header, body) = element(file, 0);
+    let segment = header + body;
+    let (id, header, _) = element(file, segment);
+    assert_eq!(id, SEGMENT_ID);
+    let mut at = segment + header;
+    let mut found = Vec::new();
+    while at < file.len() {
+        let (id, header, body) = element(file, at);
+        if id == CLUSTER_ID {
+            let content = at + header;
+            let mut child = content;
+            while child < content + body {
+                let (child_id, child_header, child_body) = element(file, child);
+                let block = match child_id {
+                    [SIMPLE_BLOCK_ID] => Some(child + child_header),
+                    [BLOCK_GROUP_ID] => {
+                        let inner = child + child_header;
+                        let (inner_id, inner_header, _) = element(file, inner);
+                        (inner_id == [BLOCK_ID]).then_some(inner + inner_header)
+                    }
+                    _ => None,
+                };
+                if block.is_some_and(|block| vint(file, block).0 == track) {
+                    found.push(Cluster {
+                        at,
+                        header,
+                        body,
+                        block: child - content,
+                    });
+                    break;
+                }
+                child += child_header + child_body;
+            }
+        }
+        at += header + body;
+    }
+    found
+}
+
+fn reheader(file: &mut [u8], cluster: &Cluster, size_bytes: usize) {
+    let total = cluster.header + cluster.body;
+    let header = CLUSTER_ID.len() + size_bytes;
+    let kept = total - header;
+    let mut rebuilt = CLUSTER_ID.to_vec();
+    if size_bytes == 1 {
+        rebuilt.push(UNKNOWN_SIZE);
+    } else {
+        let size = u64::try_from(kept).expect("a size").to_be_bytes();
+        let mut size = size[size.len() - size_bytes..].to_vec();
+        size[0] |= VINT_MARKER >> (size_bytes - 1);
+        rebuilt.extend_from_slice(&size);
+    }
+    let content = &file[cluster.at + cluster.header..cluster.at + total];
+    rebuilt.extend_from_slice(&content[..kept.min(content.len())]);
+    rebuilt.resize(total, 0);
+    file[cluster.at..cluster.at + total].copy_from_slice(&rebuilt);
+}
+
+#[test]
+fn an_indexed_read_ignores_a_block_that_only_seems_to_be_at_the_guessed_place() {
+    let events = spaced_events();
+    let original = spaced_file(&events);
+    let size = u64::try_from(original.len()).expect("a size");
+    let track = u64::try_from(SCRIPT_INDEX + 1).expect("a track number");
+    let clusters = script_clusters(&original, track);
+    assert!(clusters.len() >= 3, "{} clusters", clusters.len());
+    let (first, rest) = clusters.split_first().expect("a first cluster");
+    let (last, middle) = rest.split_last().expect("a last cluster");
+    let widened = &middle[0];
+    let shortest = CLUSTER_ID.len() + 1;
+    let widest = CLUSTER_ID.len() + WIDEST_SIZE_BYTES;
+    let shift = widest - shortest;
+    assert!(widened.block >= shift);
+    assert!(widened.block + widest - widened.header < widened.body);
+    let mut file = original.to_vec();
+    reheader(&mut file, first, 1);
+    reheader(&mut file, last, 1);
+    reheader(&mut file, widened, WIDEST_SIZE_BYTES);
+    let guessed = widened.at + shortest + widened.block;
+    let fake_size = u8::try_from(shift - 2).expect("a small size");
+    let fake = [
+        SIMPLE_BLOCK_ID,
+        VINT_MARKER | fake_size,
+        VINT_MARKER | u8::try_from(track).expect("a small track"),
+        0,
+        0,
+        KEYFRAME_FLAGS,
+        FAKE_TEXT,
+    ];
+    assert_eq!(fake.len(), shift);
+    file[guessed..guessed + shift].copy_from_slice(&fake);
+    let file = bytes::Bytes::from(file);
+    let full =
+        read_text(&mut demuxer(original.to_vec()), SCRIPT_INDEX, &NO_STOP).expect("a full read");
+    let mut requested = Vec::new();
+    let mut fetch = |ranges: &[Range<u64>]| Ok(served(&file, &mut requested, ranges));
+    let indexed = read_text_indexed(
+        &mut demuxer(original.to_vec()),
+        SCRIPT_INDEX,
+        size,
+        &mut fetch,
+        &NO_STOP,
+    )
+    .expect("an indexed read");
+    let Indexed::Read(indexed) = indexed else {
+        panic!("a usable index");
+    };
+    assert_eq!(indexed.cues, full.cues);
 }
