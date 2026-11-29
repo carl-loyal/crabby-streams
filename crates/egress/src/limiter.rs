@@ -12,7 +12,7 @@ use crate::client::{Error, Request, Response};
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 pub(crate) const BACKOFF_WITHOUT_RETRY_AFTER: Duration = Duration::from_secs(5);
-const SHORTEST_RETRY_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const SHORTEST_RETRY_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(30);
 const ATTEMPTS_WHEN_LIMITED: usize = 3;
 const LONGEST_BLOCK: Duration = Duration::from_secs(86_400);
@@ -77,6 +77,19 @@ impl RateLimiter {
 
     pub async fn acquire(&self) {
         acquire_all(&[self]).await;
+    }
+
+    pub fn paused_for(&self) -> Duration {
+        let mut state = self.state();
+        let now = Instant::now();
+        match state.blocked_until {
+            Some(until) if until > now => until - now,
+            Some(_) => {
+                state.blocked_until = None;
+                Duration::ZERO
+            }
+            None => Duration::ZERO,
+        }
     }
 
     pub fn block_for(&self, duration: Duration) {

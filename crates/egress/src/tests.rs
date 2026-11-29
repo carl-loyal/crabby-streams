@@ -45,6 +45,8 @@ const TIMER_SLACK: Duration = Duration::from_millis(50);
 const REFUSAL_BODY: &str = "{\"error\":\"RATE_LIMIT_EXCEEDED\"}";
 const BODY_PAUSE: Duration = Duration::from_millis(200);
 const PIECES_AFTER_A_PAUSE: usize = 2;
+const PLAYBACK_START_WAIT: Duration = Duration::from_secs(5);
+const SHORTEST_REFUSAL_PAUSE: Duration = Duration::from_secs(1);
 const LONG_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
 const LONG_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -1285,6 +1287,7 @@ struct Sockets {
     answer_bytes: AtomicU64,
     file_bytes: AtomicU64,
     pause_in_body: AtomicBool,
+    chunked_refusal: AtomicBool,
 }
 
 impl Sockets {
@@ -1300,7 +1303,7 @@ fn test_lanes(count: usize) -> Lanes {
     Lanes::for_plain_http_tests(Persona::Browser, count, pace).expect("make the lanes")
 }
 
-fn refusal(sockets: &Sockets) -> Option<String> {
+fn refusal(sockets: &Sockets) -> Option<(String, String)> {
     sockets
         .refusals
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
@@ -1309,8 +1312,19 @@ fn refusal(sockets: &Sockets) -> Option<String> {
         .ok()?;
     let seconds = sockets.retry_after_seconds.load(Ordering::SeqCst);
     let length = REFUSAL_BODY.len();
-    Some(format!(
-        "HTTP/1.1 429 Too Many Requests\r\nretry-after: {seconds}\r\ncontent-length: {length}\r\n\r\n"
+    if sockets.chunked_refusal.load(Ordering::SeqCst) {
+        return Some((
+            format!(
+                "HTTP/1.1 429 Too Many Requests\r\nretry-after: {seconds}\r\ntransfer-encoding: chunked\r\n\r\n"
+            ),
+            format!("{length:x}\r\n{REFUSAL_BODY}\r\n0\r\n\r\n"),
+        ));
+    }
+    Some((
+        format!(
+            "HTTP/1.1 429 Too Many Requests\r\nretry-after: {seconds}\r\ncontent-length: {length}\r\n\r\n"
+        ),
+        REFUSAL_BODY.to_owned(),
     ))
 }
 
@@ -1335,12 +1349,12 @@ fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
                     head.clear();
                     sockets.requests.fetch_add(1, Ordering::SeqCst);
                     tokio::time::sleep(ANSWER_DELAY).await;
-                    if let Some(answer) = refusal(&sockets) {
+                    if let Some((answer, refusal_body)) = refusal(&sockets) {
                         if stream.write_all(answer.as_bytes()).await.is_err() {
                             break;
                         }
                         tokio::time::sleep(ANSWER_DELAY).await;
-                        if stream.write_all(REFUSAL_BODY.as_bytes()).await.is_err() {
+                        if stream.write_all(refusal_body.as_bytes()).await.is_err() {
                             break;
                         }
                         continue;
@@ -1623,11 +1637,61 @@ async fn background_requests_leave_request_starts_for_playback() {
         "background requests used more than half of the request starts"
     );
     tokio::time::timeout(
-        LANE_WAIT,
+        PLAYBACK_START_WAIT,
         range_on_a_new_lane(&lanes, &url, Priority::Playback),
     )
     .await
     .expect("a playback request started");
+}
+
+async fn refused_then_reused(sockets: &Sockets, url: &str) {
+    let lanes = test_lanes(SINGLE_LANE);
+    let refused = lanes
+        .take(url, Priority::Playback)
+        .await
+        .expect("a lane")
+        .range(url, 0, RANGE_BYTES, FILE_BYTES)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::RateLimited(wait)) if wait >= SHORTEST_REFUSAL_PAUSE),
+        "the refusal was not seen with a pause: {refused:?}"
+    );
+    let lane = lanes.take(url, Priority::Playback).await.expect("a lane");
+    let body = lane
+        .range(url, 0, RANGE_BYTES, FILE_BYTES)
+        .await
+        .expect("a range");
+    read_body(body).await.expect("the body");
+    let opened = sockets.opened.load(Ordering::SeqCst);
+    assert_eq!(opened, 1, "{opened} sockets were opened for one lane");
+}
+
+#[tokio::test]
+async fn a_chunked_refusal_keeps_the_socket_and_pauses_the_lanes() {
+    let (sockets, url) = serve_refusing(1, Duration::ZERO).await;
+    sockets.chunked_refusal.store(true, Ordering::SeqCst);
+    refused_then_reused(&sockets, &url).await;
+}
+
+#[tokio::test]
+async fn a_pause_longer_than_callers_wait_fails_at_once() {
+    let (_sockets, url) = serve_refusing(1, LONG_RETRY_AFTER).await;
+    let lanes = Arc::new(test_lanes(LANE_COUNT));
+    let refused = lanes
+        .take(&url, Priority::Playback)
+        .await
+        .expect("a lane")
+        .range(&url, 0, RANGE_BYTES, FILE_BYTES)
+        .await;
+    assert!(matches!(refused, Err(Error::RateLimited(_))), "{refused:?}");
+    let mut received = lanes.stream(&url, (0, RANGE_BYTES), FILE_BYTES, Priority::Playback);
+    let answer = tokio::time::timeout(LANE_WAIT, received.recv())
+        .await
+        .expect("an answer at once");
+    assert!(
+        matches!(answer, Some(Err(Error::RateLimited(_)))),
+        "{answer:?}"
+    );
 }
 
 async fn pausing_server(length: u64, file: u64) -> (Arc<Sockets>, String) {

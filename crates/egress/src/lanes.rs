@@ -14,6 +14,7 @@ const CDN_REQUESTS_PER_WINDOW: NonZeroU32 = NonZeroU32::new(4).unwrap();
 const CDN_REQUEST_WINDOW: Duration = Duration::from_secs(1);
 const BACKGROUND_REQUEST_SHARE_DIVISOR: u32 = 2;
 const LONGEST_DRAINED_REST: u64 = 2 * 1024 * 1024;
+const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -125,6 +126,10 @@ impl Lanes {
 
     pub(crate) async fn take(&self, url: &str, priority: Priority) -> Result<Lane<'_>, Error> {
         let origin = origin(url)?;
+        let paused = self.limiter.paused_for();
+        if paused > LONGEST_SHARED_PAUSE_WAIT {
+            return Err(Error::RateLimited(paused));
+        }
         let background = match priority {
             Priority::Playback => None,
             Priority::Background => {

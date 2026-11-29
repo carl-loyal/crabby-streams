@@ -28,6 +28,7 @@ const ANONYMOUS_REDIRECTS: usize = 5;
 const LANE_IDLE_CONNECTIONS: usize = 1;
 const LANE_POOLED_HOSTS: usize = 1;
 const LONGEST_KEPT_REFUSAL_BYTES: u64 = 64 * 1024;
+const REFUSAL_BODY_WAIT: Duration = Duration::from_secs(2);
 const SCHEME_PORT: u16 = 0;
 const HAPPY_EYEBALLS_FALLBACK: Duration = Duration::from_millis(300);
 const PROGRAM_USER_AGENT: &str = concat!("crabby-streams/", env!("CARGO_PKG_VERSION"));
@@ -807,13 +808,10 @@ impl Anonymous {
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
             let wait =
                 crate::limiter::retry_after(response.headers(), std::time::SystemTime::now())
-                    .unwrap_or(crate::limiter::BACKOFF_WITHOUT_RETRY_AFTER);
-            if response
-                .content_length()
-                .is_some_and(|length| length <= LONGEST_KEPT_REFUSAL_BYTES)
-            {
-                let _ = response.0.bytes().await;
-            }
+                    .unwrap_or(crate::limiter::BACKOFF_WITHOUT_RETRY_AFTER)
+                    .max(crate::limiter::SHORTEST_RETRY_WAIT);
+            let refusal = response.bytes_limited(LONGEST_KEPT_REFUSAL_BYTES);
+            let _ = tokio::time::timeout(REFUSAL_BODY_WAIT, refusal).await;
             return Err(Error::RateLimited(wait));
         }
         if response.status() != StatusCode::PARTIAL_CONTENT {
