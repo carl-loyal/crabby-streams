@@ -1297,6 +1297,45 @@ async fn the_episode_list_shows_the_progress_against_the_played_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reports_without_a_session_use_the_stored_file_runtime() {
+    let client = Client::new().await;
+    let first = ItemKey::Episode {
+        show: COASTLINE,
+        season: 1,
+        episode: 1,
+    };
+    let (session, _) = client.session(first, &json!({})).await;
+    let middle = CLIP_SECONDS / 2 * TICKS_PER_SECOND;
+    let report = json!({"ItemId": id(first), "PlaySessionId": session, "PositionTicks": middle});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &report).await,
+        StatusCode::NO_CONTENT
+    );
+    let file_runtime = client
+        .watch_state(first)
+        .and_then(|state| state.runtime_ticks)
+        .expect("the file runtime");
+    assert!(client.harness.play.end(&session, client.harness.user.id));
+    let alone = json!({"ItemId": id(first), "PositionTicks": middle});
+    assert_eq!(
+        client.report("/Sessions/Playing/Progress", &alone).await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(first).expect("a state");
+    assert_eq!(state.position_ticks, middle);
+    assert_eq!(state.runtime_ticks, Some(file_runtime));
+    let near_end = file_runtime * NEAR_END_TENTHS / TENTHS;
+    let stopped = json!({"ItemId": id(first), "PositionTicks": near_end});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &stopped).await,
+        StatusCode::NO_CONTENT
+    );
+    let state = client.watch_state(first).expect("a state");
+    assert!(state.played);
+    assert_eq!(state.runtime_ticks, Some(file_runtime));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_direct_play_report_without_a_session_preloads_the_next_episode() {
     let client = Client::new().await;
     let first = ItemKey::Episode {

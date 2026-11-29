@@ -100,16 +100,32 @@ fn late(previous: Option<&WatchState>, moment: Moment, now: i64) -> bool {
         })
 }
 
+#[derive(Clone, Copy)]
+struct Runtimes {
+    file: Option<i64>,
+    listed: Option<i64>,
+}
+
+impl Runtimes {
+    fn best(self) -> Option<i64> {
+        self.file.or(self.listed)
+    }
+}
+
+fn positive(runtime: Option<i64>) -> Option<i64> {
+    runtime.filter(|runtime| *runtime > 0)
+}
+
 fn next_state(
     previous: Option<WatchState>,
     position: Option<i64>,
-    runtime: Option<i64>,
+    runtimes: Runtimes,
     moment: Moment,
     now: i64,
 ) -> WatchState {
     let previous = previous.unwrap_or_default();
-    let runtime = runtime.filter(|runtime| *runtime > 0);
-    let runtime_ticks = runtime.or(previous.runtime_ticks);
+    let runtime_ticks = positive(runtimes.file).or(positive(previous.runtime_ticks));
+    let runtime = runtime_ticks.or(positive(runtimes.listed));
     let finished = match position {
         Some(position) => runtime.is_some_and(|runtime| share(position, runtime, PLAYED_PERCENT)),
         None => true,
@@ -192,9 +208,15 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
     if play.is_none() && !crate::stream::visible(app, viewer, report.key, now).await {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let runtime = match play.as_ref().and_then(|play| play.opened.info.duration) {
-        Some(duration) => Some(ticks(duration)),
-        None => known_runtime(app, viewer, report.key, now).await,
+    let runtimes = match play.as_ref().and_then(|play| play.active().info.duration) {
+        Some(duration) => Runtimes {
+            file: Some(ticks(duration)),
+            listed: None,
+        },
+        None => Runtimes {
+            file: None,
+            listed: known_runtime(app, viewer, report.key, now).await,
+        },
     };
     let recorded = report.position.is_some() || moment == Moment::Stop;
     let stored = {
@@ -207,7 +229,7 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
             return StatusCode::NO_CONTENT.into_response();
         }
         let stored = if recorded && !report.failed {
-            record(app, viewer, &report, runtime, moment, now)
+            record(app, viewer, &report, runtimes, moment, now)
         } else {
             Ok(())
         };
@@ -223,7 +245,8 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if moment != Moment::Stop
-        && let (Some(play), Some(runtime), Some(position)) = (&play, runtime, report.position)
+        && let (Some(play), Some(runtime), Some(position)) =
+            (&play, runtimes.best(), report.position)
         && near_end(position, runtime)
         && let ItemKey::Episode {
             show,
@@ -248,7 +271,7 @@ fn record<B: Backend>(
     app: &App<B>,
     viewer: &Viewer,
     report: &Report,
-    runtime: Option<i64>,
+    runtimes: Runtimes,
     moment: Moment,
     now: i64,
 ) -> Result<(), crabby_store::Error> {
@@ -258,7 +281,7 @@ fn record<B: Backend>(
     if late(previous.as_ref(), moment, now) {
         return Ok(());
     }
-    let state = next_state(previous, report.position, runtime, moment, now);
+    let state = next_state(previous, report.position, runtimes, moment, now);
     store.set_watch_state(viewer.user.id, &id, state)
 }
 
