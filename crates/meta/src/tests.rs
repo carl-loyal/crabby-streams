@@ -1307,6 +1307,28 @@ async fn filled_meta() -> Meta<Arc<Mock>> {
 }
 
 #[tokio::test]
+async fn a_restored_cache_folds_the_sort_names_again() {
+    let path = snapshot_path("sort-names");
+    filled_meta()
+        .await
+        .save(&path, NOW)
+        .expect("the saved cache");
+    let written = std::fs::read_to_string(&path).expect("the cache file");
+    let fresh = format!("\"sort_name\":\"{}\"", sort_name("The Matrix"));
+    assert!(written.contains(&fresh), "{written}");
+    std::fs::write(&path, written.replace(&fresh, "\"sort_name\":\"stale\""))
+        .expect("a stale cache");
+    let restarted = Meta::new(Mock::new(|_, _| None));
+    restarted.load(&path, NOW + 1).expect("the loaded cache");
+    let details = restarted
+        .details(MATRIX, Language::En, NOW + 1)
+        .await
+        .expect("the cached details");
+    assert_eq!(details.summary.sort_name, sort_name("The Matrix"));
+    std::fs::remove_file(&path).expect("the removed cache");
+}
+
+#[tokio::test]
 async fn a_saved_cache_answers_after_a_restart_without_requests() {
     let path = snapshot_path("restart");
     let saved = filled_meta()

@@ -159,6 +159,11 @@ impl<S: Source> Meta<S> {
         restored_entries += self.details.restore(
             restored(snapshot.details, |(key, code)| {
                 Some((key, language(&code)?))
+            })
+            .map(|(key, mut details, stored)| {
+                let named = Arc::make_mut(&mut details);
+                named.summary.sort_name = crate::library::sort_name(&named.summary.title);
+                (key, details, stored)
             }),
             now,
         );
