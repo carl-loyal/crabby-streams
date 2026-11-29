@@ -274,7 +274,11 @@ fn number<T: TryFrom<u64>>(value: &Value, name: &str) -> Option<T> {
 }
 
 fn float(value: &Value, name: &str) -> Option<f32> {
-    value.get(name)?.as_f64().map(|number| number as f32)
+    value
+        .get(name)?
+        .as_f64()
+        .map(|number| number as f32)
+        .filter(|number| number.is_finite())
 }
 
 fn items<'a>(value: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {

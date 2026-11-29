@@ -1,6 +1,6 @@
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufWriter};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -151,8 +151,7 @@ impl<S: Source> Meta<S> {
     }
 
     pub fn load(&self, path: &Path, now: i64) -> Result<usize, SnapshotError> {
-        let file = File::open(path)?;
-        let snapshot: Snapshot = serde_json::from_reader(BufReader::new(file))?;
+        let snapshot: Snapshot = serde_json::from_slice(&fs::read(path)?)?;
         if snapshot.format != SNAPSHOT_FORMAT {
             return Err(SnapshotError::Version(snapshot.format));
         }

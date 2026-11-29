@@ -1220,6 +1220,7 @@ fn cached(path: &str, query: &HashMap<String, String>) -> Option<Value> {
         "movie/603" => Some(json!({
             "id": 603,
             "title": "The Matrix",
+            "popularity": 1e39,
             "release_date": "1999-03-31",
             "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [
                 {"type": 4, "release_date": "1999-09-21T00:00:00.000Z"},
@@ -1493,6 +1494,18 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
         [ItemKey::Movie(3), ItemKey::Movie(5), ItemKey::Movie(4)]
     );
     assert_eq!(meta.warm_releases(NOW + 1).await, 5);
+    assert_eq!(movie_lookups(&mock) - before, 5);
+    let late_refresh = NOW + lifetime() + 30;
+    let latest: Vec<ItemKey> = meta
+        .latest(&[LibraryKind::Movies], Language::De, &query, late_refresh)
+        .await
+        .into_iter()
+        .map(|summary| summary.key)
+        .collect();
+    assert_eq!(
+        latest,
+        [ItemKey::Movie(3), ItemKey::Movie(5), ItemKey::Movie(4)]
+    );
     assert_eq!(movie_lookups(&mock) - before, 5);
     let next_refresh = NOW + lifetime() + 60;
     assert_eq!(meta.warm_releases(next_refresh).await, 5);

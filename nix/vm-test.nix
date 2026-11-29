@@ -155,7 +155,9 @@ in
     machine.wait_for_open_port(8096)
     cache = "/var/lib/private/crabby-streams/metadata-cache.json"
     machine.succeed(f"test $(stat -c %a {cache}) = 600")
-    machine.succeed("journalctl -u crabby-streams | grep -q 'saved [0-9]* cached metadata entries'")
+    machine.wait_until_succeeds(
+        "journalctl -u crabby-streams | grep -q 'saved [0-9]* cached metadata entries'"
+    )
     machine.wait_until_succeeds(
         "journalctl -u crabby-streams | grep -q 'loaded [0-9]* cached metadata entries'"
     )
