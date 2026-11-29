@@ -37,6 +37,15 @@ const SIMPLE_BLOCK: u32 = 0xA3;
 const BLOCK_GROUP: u32 = 0xA0;
 const BLOCK: u32 = 0xA1;
 const BLOCK_DURATION: u32 = 0x9B;
+const TRACK_UID: u32 = 0x73C5;
+const TAGS: u32 = 0x1254_C367;
+pub(crate) const TAG: u32 = 0x7373;
+pub(crate) const TARGETS: u32 = 0x63C0;
+pub(crate) const TAG_TRACK_UID: u32 = 0x63C5;
+pub(crate) const SIMPLE_TAG: u32 = 0x67C8;
+pub(crate) const TAG_NAME: u32 = 0x45A3;
+pub(crate) const TAG_STRING: u32 = 0x4487;
+pub(crate) const FRAMES_TAG: &[u8] = b"NUMBER_OF_FRAMES";
 
 const MATROSKA_FORMAT: &str = "matroska";
 const HEAD_BYTES: u64 = 256 * 1024;
@@ -44,6 +53,9 @@ const ELEMENT_HEADER_BYTES: u64 = 12;
 const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 const BLOCK_GUESS_BYTES: u64 = 4 * 1024;
 const GROUP_GAP_BYTES: u64 = 64 * 1024;
+const MAX_RANGE_BYTES: u64 = 1024 * 1024;
+const MAX_PLANNED_BYTES: u64 = 32 * 1024 * 1024;
+const VINT_BITS_PER_BYTE: usize = 7;
 const MAX_ID_BYTES: usize = 4;
 const MAX_SIZE_BYTES: usize = 8;
 const MAX_UINT_BYTES: usize = 8;
@@ -53,6 +65,11 @@ const BLOCK_HEADER_BYTES: usize = 3;
 const LACING_FLAGS: u8 = 0x06;
 
 pub type Fetch<'a> = dyn FnMut(&[Range<u64>]) -> Result<Vec<Bytes>, Error> + 'a;
+
+pub enum Indexed {
+    Read(Script),
+    Unusable(&'static str),
+}
 
 struct Element {
     id: u32,
@@ -66,7 +83,7 @@ fn vint(data: &[u8], at: usize, max: usize, keep_marker: bool) -> Option<(u64, u
         return None;
     }
     let bytes = data.get(at..at + length)?;
-    let marker = 1u64 << (7 * length);
+    let marker = 1u64 << (VINT_BITS_PER_BYTE * length);
     let mut value = 0u64;
     for byte in bytes {
         value = (value << 8) | u64::from(*byte);
@@ -123,6 +140,7 @@ struct Layout {
     positions: BTreeMap<u32, u64>,
     info: Option<Bytes>,
     tracks: Option<Bytes>,
+    tags: Option<Bytes>,
 }
 
 fn layout(head: &Bytes) -> Option<Layout> {
@@ -171,6 +189,7 @@ fn layout(head: &Bytes) -> Option<Layout> {
             }
             INFO => found.info = Some(body),
             TRACKS => found.tracks = Some(body),
+            TAGS => found.tags = Some(body),
             _ => {}
         }
         at = end;
@@ -206,7 +225,12 @@ fn element_at(
     fetch_one(fetch, start..end).map(Some)
 }
 
-fn subtitle_track(tracks: &[u8], position: usize, streams: usize) -> Option<u64> {
+struct Track {
+    number: u64,
+    uid: Option<u64>,
+}
+
+fn subtitle_track(tracks: &[u8], position: usize, streams: usize) -> Option<Track> {
     let entries: Vec<&[u8]> = children(tracks)
         .filter(|element| element.id == TRACK_ENTRY)
         .map(|element| &tracks[element.body])
@@ -220,7 +244,39 @@ fn subtitle_track(tracks: &[u8], position: usize, streams: usize) -> Option<u64>
     {
         return None;
     }
-    child_uint(entry, TRACK_NUMBER)
+    Some(Track {
+        number: child_uint(entry, TRACK_NUMBER)?,
+        uid: child_uint(entry, TRACK_UID),
+    })
+}
+
+pub(crate) fn listed_frames(tags: &[u8], uid: u64) -> Option<usize> {
+    children(tags)
+        .filter(|element| element.id == TAG)
+        .map(|element| &tags[element.body])
+        .find_map(|tag| {
+            let targets = children(tag).find(|element| element.id == TARGETS)?;
+            if child_uint(&tag[targets.body], TAG_TRACK_UID) != Some(uid) {
+                return None;
+            }
+            children(tag)
+                .filter(|element| element.id == SIMPLE_TAG)
+                .map(|element| &tag[element.body])
+                .find_map(|simple| {
+                    let name = children(simple).find(|element| element.id == TAG_NAME)?;
+                    let name = &simple[name.body];
+                    if name.strip_suffix(&[0]).unwrap_or(name) != FRAMES_TAG {
+                        return None;
+                    }
+                    let value = children(simple).find(|element| element.id == TAG_STRING)?;
+                    std::str::from_utf8(&simple[value.body])
+                        .ok()?
+                        .trim_end_matches('\0')
+                        .trim()
+                        .parse()
+                        .ok()
+                })
+        })
 }
 
 struct Entry {
@@ -269,11 +325,20 @@ fn groups(
     for position in positions {
         let end = (position + length).min(size);
         match ranges.last_mut() {
-            Some(last) if position <= last.end + gap => last.end = last.end.max(end),
+            Some(last)
+                if position <= last.end + gap
+                    && end.saturating_sub(last.start) <= MAX_RANGE_BYTES =>
+            {
+                last.end = last.end.max(end);
+            }
             _ => ranges.push(position..end),
         }
     }
     ranges
+}
+
+fn planned(ranges: &[Range<u64>]) -> u64 {
+    ranges.iter().map(|range| range.end - range.start).sum()
 }
 
 fn slice_at(ranges: &[Range<u64>], fetched: &[Bytes], position: u64) -> Option<Bytes> {
@@ -349,13 +414,32 @@ fn block(data: &Bytes, number: u64) -> Result<Option<Block>, ()> {
     }))
 }
 
+fn whole_block(data: &Bytes, position: u64, size: u64) -> Option<Range<u64>> {
+    let (_, length, body) = header(data, 0)?;
+    let end = position
+        .checked_add(length as u64)?
+        .checked_add(body?)?
+        .min(size);
+    Some(position..end)
+}
+
+fn text_codec(id: ffmpeg::codec::Id) -> bool {
+    matches!(
+        id,
+        ffmpeg::codec::Id::ASS
+            | ffmpeg::codec::Id::SSA
+            | ffmpeg::codec::Id::SUBRIP
+            | ffmpeg::codec::Id::TEXT
+    )
+}
+
 pub fn read_text_indexed(
     demuxer: &mut Demuxer,
     index: usize,
     size: u64,
     fetch: &mut Fetch<'_>,
     cancel: &AtomicBool,
-) -> Result<Option<Script>, Error> {
+) -> Result<Indexed, Error> {
     let input = demuxer.input();
     if !input
         .format()
@@ -363,13 +447,16 @@ pub fn read_text_indexed(
         .split(',')
         .any(|name| name == MATROSKA_FORMAT)
     {
-        return Ok(None);
+        return Ok(Indexed::Unusable("the file is not Matroska"));
     }
     let offset = crate::ffi::start_time(input).unwrap_or(0);
     let stream = input
         .stream(index)
         .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Subtitle)
         .ok_or(Error::NoStreams)?;
+    if !text_codec(stream.parameters().id()) {
+        return Ok(Indexed::Unusable("the subtitle is not ASS or SubRip"));
+    }
     let base = stream.time_base();
     let mut reader = TextReader::open(&stream, offset)?;
     let streams = input
@@ -378,24 +465,25 @@ pub fn read_text_indexed(
         .count();
     let head = fetch_one(fetch, 0..HEAD_BYTES.min(size))?;
     let Some(mut found) = layout(&head) else {
-        return Ok(None);
+        return Ok(Indexed::Unusable("the file layout is not known"));
     };
-    if found.info.is_none()
-        && let Some(position) = found.positions.get(&INFO).copied()
-    {
-        found.info = element_at(fetch, size, found.segment + position, INFO)?;
+    for (id, slot) in [
+        (INFO, &mut found.info),
+        (TRACKS, &mut found.tracks),
+        (TAGS, &mut found.tags),
+    ] {
+        if slot.is_none()
+            && let Some(position) = found.positions.get(&id).copied()
+        {
+            *slot = element_at(fetch, size, found.segment + position, id)?;
+        }
     }
-    if found.tracks.is_none()
-        && let Some(position) = found.positions.get(&TRACKS).copied()
-    {
-        found.tracks = element_at(fetch, size, found.segment + position, TRACKS)?;
-    }
-    let Some(number) = found
+    let Some(track) = found
         .tracks
         .as_ref()
         .and_then(|tracks| subtitle_track(tracks, index, streams))
     else {
-        return Ok(None);
+        return Ok(Indexed::Unusable("the track is compressed or not found"));
     };
     let scale = found
         .info
@@ -403,20 +491,28 @@ pub fn read_text_indexed(
         .and_then(|info| child_uint(info, TIMESTAMP_SCALE))
         .unwrap_or(DEFAULT_TIMESTAMP_SCALE);
     let Ok(scale) = i32::try_from(scale) else {
-        return Ok(None);
+        return Ok(Indexed::Unusable("the timestamp scale is too large"));
     };
     let ticks = Rational(scale, NANOSECONDS);
     let Some(position) = found.positions.get(&CUES) else {
-        return Ok(None);
+        return Ok(Indexed::Unusable("the file has no cues"));
     };
     let Some(cues) = element_at(fetch, size, found.segment + position, CUES)? else {
-        return Ok(None);
+        return Ok(Indexed::Unusable("the cues cannot be read"));
     };
-    let Some(mut cues) = cues_for(&cues, number, found.segment) else {
-        return Ok(None);
+    let Some(mut cues) = cues_for(&cues, track.number, found.segment) else {
+        return Ok(Indexed::Unusable("the cues do not list the subtitle"));
     };
+    let listed = found
+        .tags
+        .as_ref()
+        .zip(track.uid)
+        .and_then(|(tags, uid)| listed_frames(tags, uid));
+    if listed.is_some_and(|frames| frames != cues.len()) {
+        return Ok(Indexed::Unusable("the cues do not list every subtitle"));
+    }
     if !locate(fetch, &mut cues, size)? {
-        return Ok(None);
+        return Ok(Indexed::Unusable("a cluster cannot be found"));
     }
     let ranges = groups(
         cues.iter().map(|cue| cue.position),
@@ -424,36 +520,58 @@ pub fn read_text_indexed(
         GROUP_GAP_BYTES,
         size,
     );
+    if planned(&ranges) > MAX_PLANNED_BYTES {
+        return Ok(Indexed::Unusable(
+            "the subtitle blocks are too close together",
+        ));
+    }
     let fetched = fetch(&ranges)?;
     if fetched.len() != ranges.len() {
         return Err(Error::Io("a missing answer to a range request".to_owned()));
     }
-    let mut events = Vec::new();
+    let mut blocks = Vec::with_capacity(cues.len());
+    let mut again = Vec::new();
     for cue in &cues {
+        let data = slice_at(&ranges, &fetched, cue.position).unwrap_or_default();
+        match block(&data, track.number) {
+            Ok(parsed) => blocks.push(Some(parsed)),
+            Err(()) => {
+                let Some(range) = whole_block(&data, cue.position, size) else {
+                    return Ok(Indexed::Unusable("a subtitle block cannot be read"));
+                };
+                again.push(range);
+                blocks.push(None);
+            }
+        }
+    }
+    if planned(&again) > MAX_PLANNED_BYTES {
+        return Ok(Indexed::Unusable("the subtitle blocks are too large"));
+    }
+    let mut refetched = if again.is_empty() {
+        Vec::new()
+    } else {
+        fetch(&again)?
+    }
+    .into_iter();
+    let mut events = Vec::new();
+    for (cue, parsed) in cues.iter().zip(blocks) {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let data = slice_at(&ranges, &fetched, cue.position).unwrap_or_default();
-        let parsed = match block(&data, number) {
-            Ok(parsed) => parsed,
-            Err(()) => {
-                let head = fetch_one(
-                    fetch,
-                    cue.position..(cue.position + ELEMENT_HEADER_BYTES).min(size),
-                )?;
-                let Some((_, length, Some(body))) = header(&head, 0) else {
-                    return Ok(None);
+        let parsed = match parsed {
+            Some(parsed) => parsed,
+            None => {
+                let whole = refetched
+                    .next()
+                    .ok_or(Error::Io("a missing answer to a range request".to_owned()))?;
+                let Ok(parsed) = block(&whole, track.number) else {
+                    return Ok(Indexed::Unusable("a subtitle block cannot be read"));
                 };
-                let end = (cue.position + length as u64 + body).min(size);
-                let whole = fetch_one(fetch, cue.position..end)?;
-                match block(&whole, number) {
-                    Ok(parsed) => parsed,
-                    Err(()) => return Ok(None),
-                }
+                parsed
             }
         };
         let Some(parsed) = parsed else {
-            return Ok(None);
+            return Ok(Indexed::Unusable("a subtitle block is laced"));
         };
         let mut packet = Packet::copy(&parsed.data);
         let time = i64::try_from(cue.time).unwrap_or(i64::MAX);
@@ -467,7 +585,7 @@ pub fn read_text_indexed(
         reader.read(&packet, &mut events)?;
     }
     events.sort_by_key(|event| event.start);
-    Ok(Some(Script {
+    Ok(Indexed::Read(Script {
         header: reader.header(),
         cues: events,
     }))

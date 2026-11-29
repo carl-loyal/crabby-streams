@@ -26,6 +26,7 @@ const INNER: [usize; 4] = [120, 100, 80, 40];
 const SAMPLED_FRAME: usize = 20;
 const LONG_CLIP_FRAMES: i64 = 150;
 const INDEXED_READ_LIMIT: u64 = 16 * 1024;
+const EBML_EIGHT_BYTE_SIZE: u8 = 0x01;
 const WHITE_LUMA: f64 = 235.0;
 const LUMA_TOLERANCE: f64 = 5.0;
 static NO_STOP: AtomicBool = AtomicBool::new(false);
@@ -545,8 +546,10 @@ fn an_indexed_read_gives_the_same_script_as_a_full_read() {
             &mut fetch,
             &NO_STOP,
         )
-        .expect("an indexed read")
-        .expect("a usable index");
+        .expect("an indexed read");
+        let Indexed::Read(indexed) = indexed else {
+            panic!("a usable index for {index}");
+        };
         assert_eq!(indexed.header, full.header, "{index}");
         assert_eq!(indexed.cues, full.cues, "{index}");
         assert!(!indexed.cues.is_empty(), "{index}");
@@ -555,4 +558,38 @@ fn an_indexed_read_gives_the_same_script_as_a_full_read() {
         let later: u64 = rest.iter().map(|range| range.end - range.start).sum();
         assert!(later < INDEXED_READ_LIMIT, "{index} {requested:?}");
     }
+}
+
+fn ebml(id: u32, body: &[u8]) -> Vec<u8> {
+    let id = id.to_be_bytes();
+    let first = id
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(id.len() - 1);
+    let mut element = id[first..].to_vec();
+    element.push(EBML_EIGHT_BYTE_SIZE);
+    element.extend_from_slice(&u64::try_from(body.len()).expect("a size").to_be_bytes()[1..]);
+    element.extend_from_slice(body);
+    element
+}
+
+fn frames_tag(uid: u8, frames: &str) -> Vec<u8> {
+    use crate::indexed::{
+        FRAMES_TAG, SIMPLE_TAG, TAG, TAG_NAME, TAG_STRING, TAG_TRACK_UID, TARGETS,
+    };
+    let targets = ebml(TARGETS, &ebml(TAG_TRACK_UID, &[uid]));
+    let simple = [
+        ebml(TAG_NAME, FRAMES_TAG),
+        ebml(TAG_STRING, frames.as_bytes()),
+    ]
+    .concat();
+    ebml(TAG, &[targets, ebml(SIMPLE_TAG, &simple)].concat())
+}
+
+#[test]
+fn the_listed_frame_count_belongs_to_the_track() {
+    let tags = [frames_tag(1, "500"), frames_tag(2, "240")].concat();
+    assert_eq!(crate::indexed::listed_frames(&tags, 2), Some(240));
+    assert_eq!(crate::indexed::listed_frames(&tags, 1), Some(500));
+    assert_eq!(crate::indexed::listed_frames(&tags, 3), None);
 }

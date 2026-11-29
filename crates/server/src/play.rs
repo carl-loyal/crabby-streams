@@ -54,6 +54,7 @@ const SPECIALS_SEASON: u16 = 0;
 const MAX_SCRIPTS: usize = 8;
 const SCRIPT_LIMIT: Duration = Duration::from_secs(300);
 const PARALLEL_RANGES: usize = 8;
+const CANCEL_CHECK: Duration = Duration::from_millis(100);
 const ATTACHMENT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_RESTARTS: usize = 2;
 const FONT_DIRECTORY_PREFIX: &str = "crabby-fonts-";
@@ -731,13 +732,16 @@ fn joined(parts: Vec<Bytes>) -> Bytes {
 
 async fn ranges<U: Upstream>(
     upstream: Arc<U>,
+    spans: Arc<Spans>,
     wanted: Vec<Range<u64>>,
+    cancel: &AtomicBool,
 ) -> Result<Vec<Bytes>, crabby_media::Error> {
     let permits = Arc::new(Semaphore::new(PARALLEL_RANGES));
     let mut tasks = JoinSet::new();
     let count = wanted.len();
     for (position, range) in wanted.into_iter().enumerate() {
         let upstream = Arc::clone(&upstream);
+        let spans = Arc::clone(&spans);
         let permits = Arc::clone(&permits);
         tasks.spawn(async move {
             let _permit = permits
@@ -745,7 +749,7 @@ async fn ranges<U: Upstream>(
                 .await
                 .map_err(|_| crabby_pipeline::Error::Stopped)?;
             let length = range.end.saturating_sub(range.start);
-            let mut feed = Feed::start(upstream, None, range.start, range.end, length);
+            let mut feed = Feed::start(upstream, Some(spans), range.start, range.end, length);
             let mut parts = Vec::new();
             while let Some(chunk) = feed.recv().await {
                 parts.push(chunk?.data);
@@ -754,35 +758,55 @@ async fn ranges<U: Upstream>(
         });
     }
     let mut found = vec![Bytes::new(); count];
-    while let Some(done) = tasks.join_next().await {
-        let (position, data) = done
-            .map_err(|error| crabby_media::Error::Io(error.to_string()))?
-            .map_err(|error| crabby_media::Error::Io(error.to_string()))?;
-        found[position] = data;
+    let mut check = tokio::time::interval(CANCEL_CHECK);
+    loop {
+        tokio::select! {
+            done = tasks.join_next() => {
+                let Some(done) = done else {
+                    return Ok(found);
+                };
+                let (position, data) = done
+                    .map_err(|error| crabby_media::Error::Io(error.to_string()))?
+                    .map_err(|error| crabby_media::Error::Io(error.to_string()))?;
+                found[position] = data;
+            }
+            _ = check.tick() => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(crabby_media::Error::Cancelled);
+                }
+            }
+        }
     }
-    Ok(found)
 }
 
 fn read_script<U: Upstream>(
     demuxer: &mut Demuxer,
     index: usize,
-    upstream: &Arc<U>,
+    source: (&Arc<U>, &Arc<Spans>),
     runtime: &Handle,
     cancel: &AtomicBool,
 ) -> Result<Script, crabby_media::Error> {
+    let (upstream, spans) = source;
     let size = upstream.size();
-    let mut fetch =
-        |wanted: &[Range<u64>]| runtime.block_on(ranges(Arc::clone(upstream), wanted.to_vec()));
-    match crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel)? {
-        Some(script) => Ok(script),
-        None => {
-            eprintln!(
-                "{}: the subtitle {index} has no usable index, so the whole file is read",
-                crate::NAME
-            );
-            crabby_media::read_text(demuxer, index, cancel)
-        }
-    }
+    let mut fetch = |wanted: &[Range<u64>]| {
+        runtime.block_on(ranges(
+            Arc::clone(upstream),
+            Arc::clone(spans),
+            wanted.to_vec(),
+            cancel,
+        ))
+    };
+    let reason = match crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel) {
+        Ok(crabby_media::Indexed::Read(script)) => return Ok(script),
+        Ok(crabby_media::Indexed::Unusable(reason)) => reason.to_owned(),
+        Err(crabby_media::Error::Io(error)) => format!("a range read failed: {error}"),
+        Err(error) => return Err(error),
+    };
+    eprintln!(
+        "{}: the subtitle {index} cannot be read by index ({reason}), so the whole file is read",
+        crate::NAME
+    );
+    crabby_media::read_text(demuxer, index, cancel)
 }
 
 struct Work<M> {
@@ -1914,10 +1938,11 @@ impl<R: Releases> Playback<R> {
         }
         let shared = Arc::clone(opened);
         let upstream = Arc::clone(&opened.upstream);
+        let spans = Arc::clone(&opened.spans);
         let runtime = Handle::current();
         let mut flight = opened.scripts.start(index, async move {
             blocking(shared, SCRIPT_LIMIT, move |demuxer, cancel| {
-                read_script(demuxer, index, &upstream, &runtime, cancel)
+                read_script(demuxer, index, (&upstream, &spans), &runtime, cancel)
                     .map(Arc::new)
                     .map_err(|error| error.to_string())
             })
