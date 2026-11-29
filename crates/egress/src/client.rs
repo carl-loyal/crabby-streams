@@ -25,6 +25,7 @@ include!(concat!(env!("OUT_DIR"), "/profile.rs"));
 
 const ANONYMOUS_REDIRECTS: usize = 5;
 const LANE_IDLE_CONNECTIONS: usize = 1;
+const LANE_POOLED_HOSTS: usize = 1;
 const HAPPY_EYEBALLS_FALLBACK: Duration = Duration::from_millis(300);
 const PROGRAM_USER_AGENT: &str = concat!("crabby-streams/", env!("CARGO_PKG_VERSION"));
 const INDEXER_KEY_PARAMETER: &str = "apikey";
@@ -289,6 +290,13 @@ fn indexer_builder(indexer: &Indexer) -> wreq::ClientBuilder {
     connecting(Persona::indexer(indexer), AddressOrder::indexer(indexer))
 }
 
+fn lane_builder(persona: Persona) -> wreq::ClientBuilder {
+    builder(persona)
+        .redirect(Policy::custom(follow_public_https))
+        .pool_max_idle_per_host(LANE_IDLE_CONNECTIONS)
+        .pool_max_size(LANE_POOLED_HOSTS)
+}
+
 fn builder(persona: Persona) -> wreq::ClientBuilder {
     let builder = match persona {
         Persona::Browser => {
@@ -353,7 +361,7 @@ fn build(builder: wreq::ClientBuilder) -> Result<wreq::Client, Error> {
         .map_err(|error| Error::Build(error.without_uri().to_string()))
 }
 
-fn parse(url: &str) -> Result<Url, Error> {
+pub(crate) fn parse(url: &str) -> Result<Url, Error> {
     let url = Url::parse(url).map_err(|error| Error::InvalidUrl(error.to_string()))?;
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::Credentials);
@@ -706,17 +714,20 @@ impl Anonymous {
         })
     }
 
-    pub fn lane(persona: Persona) -> Result<Self, Error> {
-        let client = build(
-            builder(persona)
-                .https_only(true)
-                .redirect(Policy::custom(follow_public_https))
-                .pool_max_idle_per_host(LANE_IDLE_CONNECTIONS)
-                .pool_max_size(LANE_IDLE_CONNECTIONS),
-        )?;
+    pub(crate) fn lane(persona: Persona) -> Result<Self, Error> {
+        let client = build(lane_builder(persona).https_only(true))?;
         Ok(Self {
             client,
             public_only: true,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lane_for_plain_http_tests(persona: Persona) -> Result<Self, Error> {
+        let client = build(lane_builder(persona))?;
+        Ok(Self {
+            client,
+            public_only: false,
         })
     }
 

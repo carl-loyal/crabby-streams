@@ -1,27 +1,37 @@
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crabby_config::credentials::{IndexerKey, Secret};
 use crabby_config::{Indexer, IndexerLimits, torbox};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use wreq::Method;
 use wreq::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
 use crate::{
-    AddressOrder, Anonymous, Credentialed, Error, PROFILE, Persona, Placement, RateLimiter,
+    AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, RateLimiter,
     send_limited,
 };
 
 const SECRET: &str = "secret-value-for-the-test";
 const ALLOWED_ADDRESS: &str = "127.0.0.1:0";
 const OTHER_ADDRESS: &str = "127.0.0.2:0";
+const THIRD_ADDRESS: &str = "127.0.0.3:0";
 const NO_CONNECTION_WAIT: Duration = Duration::from_millis(300);
 const REQUEST_HEAD_LIMIT: usize = 16 * 1024;
 const LONG_RETRY_AFTER: Duration = Duration::from_secs(3600);
+const LANE_COUNT: usize = 2;
+const SOCKETS_PER_LANE: usize = 2;
+const RANGE_REQUESTS: usize = 40;
+const RANGE_BYTES: u64 = 4096;
+const FILE_BYTES: u64 = 1 << 20;
+const ANSWER_DELAY: Duration = Duration::from_millis(5);
+const CLOSE_SETTLE: Duration = Duration::from_millis(300);
 
 fn chrome_version(profile: Profile) -> Option<u32> {
     format!("{profile:?}").strip_prefix("Chrome")?.parse().ok()
@@ -1247,4 +1257,140 @@ fn each_service_uses_the_persona_of_its_usual_client() {
         oidc.persona(crabby_config::oidc::ISSUER),
         Some(Persona::MediaServer)
     );
+}
+
+#[derive(Default)]
+struct Sockets {
+    open: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let open = sockets.open.fetch_add(1, Ordering::SeqCst) + 1;
+            sockets.peak.fetch_max(open, Ordering::SeqCst);
+            let sockets = Arc::clone(&sockets);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while let Ok(count) = stream.read(&mut buffer).await {
+                    if count == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&buffer[..count]);
+                    if !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                        continue;
+                    }
+                    head.clear();
+                    tokio::time::sleep(ANSWER_DELAY).await;
+                    let last = RANGE_BYTES - 1;
+                    let answer = format!(
+                        "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{last}/{FILE_BYTES}\r\ncontent-length: {RANGE_BYTES}\r\n\r\n"
+                    );
+                    let body = vec![0_u8; usize::try_from(RANGE_BYTES).expect("a small range")];
+                    if stream.write_all(answer.as_bytes()).await.is_err()
+                        || stream.write_all(&body).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                sockets.open.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+}
+
+#[tokio::test]
+async fn cdn_lanes_hold_at_most_two_sockets_each_across_hosts() {
+    let sockets = Arc::new(Sockets::default());
+    let (first, first_address) = listen(ALLOWED_ADDRESS).await;
+    let (second, second_address) = listen(OTHER_ADDRESS).await;
+    serve_ranges(first, Arc::clone(&sockets));
+    serve_ranges(second, Arc::clone(&sockets));
+    let (third, third_address) = listen(THIRD_ADDRESS).await;
+    serve_ranges(third, Arc::clone(&sockets));
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT).expect("make the lanes"),
+    );
+    let urls = [
+        format!("http://{first_address}/file"),
+        format!("http://{second_address}/file"),
+        format!("http://{third_address}/file"),
+    ];
+    let mut requests = JoinSet::new();
+    for request in 0..RANGE_REQUESTS {
+        let lanes = Arc::clone(&lanes);
+        let url = urls[request % urls.len()].clone();
+        requests.spawn(async move {
+            let lane = lanes.take(&url).await.expect("a lane");
+            let mut body = lane
+                .range(&url, 0, RANGE_BYTES, FILE_BYTES)
+                .await
+                .expect("a range");
+            let mut received = 0;
+            while let Some(chunk) = body.next().await {
+                received += chunk.expect("a chunk").len() as u64;
+            }
+            assert_eq!(received, RANGE_BYTES);
+        });
+    }
+    while let Some(done) = requests.join_next().await {
+        done.expect("a finished request");
+    }
+    tokio::time::sleep(CLOSE_SETTLE).await;
+    let peak = sockets.peak.load(Ordering::SeqCst);
+    assert!(
+        peak <= LANE_COUNT * SOCKETS_PER_LANE,
+        "{peak} sockets were open at once"
+    );
+    let open = sockets.open.load(Ordering::SeqCst);
+    assert!(open <= LANE_COUNT, "{open} idle sockets stayed open");
+}
+
+#[tokio::test]
+async fn a_lane_only_serves_the_host_it_was_taken_for() {
+    let (_, first_address) = listen(ALLOWED_ADDRESS).await;
+    let (_, second_address) = listen(OTHER_ADDRESS).await;
+    let lanes = Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT).expect("make the lanes");
+    let lane = lanes
+        .take(&format!("http://{first_address}/file"))
+        .await
+        .expect("a lane");
+    let refused = lane
+        .range(
+            &format!("http://{second_address}/file?token=secret"),
+            0,
+            RANGE_BYTES,
+            FILE_BYTES,
+        )
+        .await;
+    let Err(Error::ForbiddenHost(origin)) = refused else {
+        panic!("a lane served another host");
+    };
+    assert!(!origin.contains("secret"), "{origin}");
+}
+
+#[tokio::test]
+async fn a_lane_closes_its_socket_to_the_old_host_before_it_serves_a_new_one() {
+    let sockets = Arc::new(Sockets::default());
+    let (first, first_address) = listen(ALLOWED_ADDRESS).await;
+    let (second, second_address) = listen(OTHER_ADDRESS).await;
+    serve_ranges(first, Arc::clone(&sockets));
+    serve_ranges(second, Arc::clone(&sockets));
+    let lanes = Lanes::for_plain_http_tests(Persona::Browser, 1).expect("make the lanes");
+    for address in [first_address, second_address] {
+        let url = format!("http://{address}/file");
+        let lane = lanes.take(&url).await.expect("a lane");
+        let mut body = lane
+            .range(&url, 0, RANGE_BYTES, FILE_BYTES)
+            .await
+            .expect("a range");
+        tokio::time::sleep(CLOSE_SETTLE).await;
+        let open = sockets.open.load(Ordering::SeqCst);
+        assert_eq!(open, 1, "{open} sockets were open for one lane");
+        while let Some(chunk) = body.next().await {
+            chunk.expect("a chunk");
+        }
+    }
 }
