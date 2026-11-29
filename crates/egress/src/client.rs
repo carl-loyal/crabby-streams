@@ -27,6 +27,7 @@ include!(concat!(env!("OUT_DIR"), "/profile.rs"));
 const ANONYMOUS_REDIRECTS: usize = 5;
 const LANE_IDLE_CONNECTIONS: usize = 1;
 const LANE_POOLED_HOSTS: usize = 1;
+const LONGEST_KEPT_REFUSAL_BYTES: u64 = 64 * 1024;
 const SCHEME_PORT: u16 = 0;
 const HAPPY_EYEBALLS_FALLBACK: Duration = Duration::from_millis(300);
 const PROGRAM_USER_AGENT: &str = concat!("crabby-streams/", env!("CARGO_PKG_VERSION"));
@@ -807,6 +808,12 @@ impl Anonymous {
             let wait =
                 crate::limiter::retry_after(response.headers(), std::time::SystemTime::now())
                     .unwrap_or(crate::limiter::BACKOFF_WITHOUT_RETRY_AFTER);
+            if response
+                .content_length()
+                .is_some_and(|length| length <= LONGEST_KEPT_REFUSAL_BYTES)
+            {
+                let _ = response.0.bytes().await;
+            }
             return Err(Error::RateLimited(wait));
         }
         if response.status() != StatusCode::PARTIAL_CONTENT {

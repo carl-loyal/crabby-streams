@@ -1,11 +1,17 @@
+use std::num::NonZeroU32;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
+use crate::limiter::{RateLimiter, acquire_all};
 
 const BACKGROUND_SHARE_DIVISOR: usize = 2;
 const MIN_BACKGROUND_LANES: usize = 1;
+const CDN_REQUESTS_PER_WINDOW: NonZeroU32 = NonZeroU32::new(4).unwrap();
+const CDN_REQUEST_WINDOW: Duration = Duration::from_secs(1);
+const BACKGROUND_REQUEST_SHARE_DIVISOR: u32 = 2;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -27,13 +33,15 @@ pub struct Lanes {
     free: Mutex<Vec<Slot>>,
     permits: Semaphore,
     background: Semaphore,
+    limiter: RateLimiter,
+    background_limiter: RateLimiter,
 }
 
 pub struct Lane<'a> {
     lanes: &'a Lanes,
     slot: Option<Slot>,
     _permit: SemaphorePermit<'a>,
-    _background: Option<SemaphorePermit<'a>>,
+    background: Option<SemaphorePermit<'a>>,
 }
 
 impl std::fmt::Debug for Lanes {
@@ -60,15 +68,25 @@ fn origin(url: &str) -> Result<String, Error> {
 
 impl Lanes {
     pub fn new(persona: Persona, count: usize) -> Result<Self, Error> {
-        Self::with(persona, count, Anonymous::lane)
+        let pace = (CDN_REQUESTS_PER_WINDOW, CDN_REQUEST_WINDOW);
+        Self::with(persona, count, Anonymous::lane, pace)
     }
 
     #[cfg(test)]
-    pub(crate) fn for_plain_http_tests(persona: Persona, count: usize) -> Result<Self, Error> {
-        Self::with(persona, count, Anonymous::lane_for_plain_http_tests)
+    pub(crate) fn for_plain_http_tests(
+        persona: Persona,
+        count: usize,
+        pace: (NonZeroU32, Duration),
+    ) -> Result<Self, Error> {
+        Self::with(persona, count, Anonymous::lane_for_plain_http_tests, pace)
     }
 
-    fn with(persona: Persona, count: usize, make: Make) -> Result<Self, Error> {
+    fn with(
+        persona: Persona,
+        count: usize,
+        make: Make,
+        (requests, window): (NonZeroU32, Duration),
+    ) -> Result<Self, Error> {
         let free = (0..count)
             .map(|_| {
                 Ok(Slot {
@@ -78,6 +96,9 @@ impl Lanes {
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let background = (count / BACKGROUND_SHARE_DIVISOR).max(MIN_BACKGROUND_LANES);
+        let background_requests =
+            NonZeroU32::new(requests.get() / BACKGROUND_REQUEST_SHARE_DIVISOR)
+                .unwrap_or(NonZeroU32::MIN);
         Ok(Self {
             persona,
             make,
@@ -85,6 +106,8 @@ impl Lanes {
             free: Mutex::new(free),
             permits: Semaphore::new(count),
             background: Semaphore::new(background),
+            limiter: RateLimiter::new(requests, window),
+            background_limiter: RateLimiter::new(background_requests, window),
         })
     }
 
@@ -119,7 +142,7 @@ impl Lanes {
             lanes: self,
             slot: Some(slot),
             _permit: permit,
-            _background: background,
+            background,
         };
         if let Some(slot) = lane.slot.as_mut()
             && slot.origin.as_deref() != Some(origin.as_str())
@@ -138,7 +161,16 @@ impl Lane<'_> {
         if slot.origin.as_deref() != Some(wanted.as_str()) {
             return Err(Error::ForbiddenHost(wanted));
         }
-        slot.client.range(url, start, end, size).await
+        if self.background.is_some() {
+            acquire_all(&[&self.lanes.background_limiter, &self.lanes.limiter]).await;
+        } else {
+            self.lanes.limiter.acquire().await;
+        }
+        let result = slot.client.range(url, start, end, size).await;
+        if let Err(Error::RateLimited(wait)) = &result {
+            self.lanes.limiter.block_for(*wait);
+        }
+        result
     }
 }
 

@@ -36,6 +36,13 @@ const RANGE_BYTES: u64 = 4096;
 const FILE_BYTES: u64 = 1 << 20;
 const ANSWER_DELAY: Duration = Duration::from_millis(5);
 const CLOSE_SETTLE: Duration = Duration::from_millis(300);
+const UNHINDERED_REQUESTS: NonZeroU32 = NonZeroU32::new(1000).unwrap();
+const LIMITER_WINDOW: Duration = Duration::from_millis(300);
+const PACED_REQUESTS: NonZeroU32 = NonZeroU32::new(2).unwrap();
+const PACED_ROUNDS: u32 = 3;
+const REFUSAL_PAUSE: Duration = Duration::from_secs(1);
+const TIMER_SLACK: Duration = Duration::from_millis(50);
+const REFUSAL_BODY: &str = "{\"error\":\"RATE_LIMIT_EXCEEDED\"}";
 
 fn chrome_version(profile: Profile) -> Option<u32> {
     format!("{profile:?}").strip_prefix("Chrome")?.parse().ok()
@@ -1268,6 +1275,27 @@ struct Sockets {
     open: AtomicUsize,
     peak: AtomicUsize,
     opened: AtomicUsize,
+    refusals: AtomicUsize,
+    retry_after_seconds: AtomicUsize,
+}
+
+fn test_lanes(count: usize) -> Lanes {
+    let pace = (UNHINDERED_REQUESTS, LIMITER_WINDOW);
+    Lanes::for_plain_http_tests(Persona::Browser, count, pace).expect("make the lanes")
+}
+
+fn refusal(sockets: &Sockets) -> Option<String> {
+    sockets
+        .refusals
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
+        .ok()?;
+    let seconds = sockets.retry_after_seconds.load(Ordering::SeqCst);
+    let length = REFUSAL_BODY.len();
+    Some(format!(
+        "HTTP/1.1 429 Too Many Requests\r\nretry-after: {seconds}\r\ncontent-length: {length}\r\n\r\n"
+    ))
 }
 
 fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
@@ -1290,6 +1318,16 @@ fn serve_ranges(listener: TcpListener, sockets: Arc<Sockets>) {
                     }
                     head.clear();
                     tokio::time::sleep(ANSWER_DELAY).await;
+                    if let Some(answer) = refusal(&sockets) {
+                        if stream.write_all(answer.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        tokio::time::sleep(ANSWER_DELAY).await;
+                        if stream.write_all(REFUSAL_BODY.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     let last = RANGE_BYTES - 1;
                     let answer = format!(
                         "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{last}/{FILE_BYTES}\r\ncontent-length: {RANGE_BYTES}\r\n\r\n"
@@ -1345,9 +1383,7 @@ async fn cdn_lanes_hold_at_most_two_sockets_each_across_hosts() {
         serve_ranges(listener, Arc::clone(&sockets));
         urls.push(format!("http://{address}/file"));
     }
-    let lanes = Arc::new(
-        Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT).expect("make the lanes"),
-    );
+    let lanes = Arc::new(test_lanes(LANE_COUNT));
     ranges_through_lanes(&lanes, &urls).await;
     let peak = sockets.peak.load(Ordering::SeqCst);
     assert!(
@@ -1364,9 +1400,7 @@ async fn cdn_lanes_keep_their_sockets_for_the_next_request() {
     let (listener, address) = listen(ALLOWED_ADDRESS).await;
     serve_ranges(listener, Arc::clone(&sockets));
     let urls = [format!("http://{address}/file")];
-    let lanes = Arc::new(
-        Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT).expect("make the lanes"),
-    );
+    let lanes = Arc::new(test_lanes(LANE_COUNT));
     ranges_through_lanes(&lanes, &urls).await;
     let opened = sockets.opened.load(Ordering::SeqCst);
     assert!(
@@ -1379,7 +1413,7 @@ async fn cdn_lanes_keep_their_sockets_for_the_next_request() {
 async fn a_lane_only_serves_the_host_it_was_taken_for() {
     let (_, first_address) = listen(ALLOWED_ADDRESS).await;
     let (_, second_address) = listen(OTHER_ADDRESS).await;
-    let lanes = Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT).expect("make the lanes");
+    let lanes = test_lanes(LANE_COUNT);
     let lane = lanes
         .take(&format!("http://{first_address}/file"), Priority::Playback)
         .await
@@ -1405,7 +1439,7 @@ async fn a_lane_closes_its_socket_to_the_old_host_before_it_serves_a_new_one() {
     let (second, second_address) = listen(OTHER_ADDRESS).await;
     serve_ranges(first, Arc::clone(&sockets));
     serve_ranges(second, Arc::clone(&sockets));
-    let lanes = Lanes::for_plain_http_tests(Persona::Browser, SINGLE_LANE).expect("make the lanes");
+    let lanes = test_lanes(SINGLE_LANE);
     for address in [first_address, second_address] {
         let url = format!("http://{address}/file");
         let lane = lanes.take(&url, Priority::Playback).await.expect("a lane");
@@ -1424,8 +1458,7 @@ async fn a_lane_closes_its_socket_to_the_old_host_before_it_serves_a_new_one() {
 
 #[tokio::test]
 async fn background_requests_leave_lanes_for_playback() {
-    let lanes =
-        Lanes::for_plain_http_tests(Persona::Browser, PRIORITY_LANES).expect("make the lanes");
+    let lanes = test_lanes(PRIORITY_LANES);
     let url = UNUSED_LANE_URL;
     let first = lanes.take(url, Priority::Background).await.expect("a lane");
     let _second = lanes.take(url, Priority::Background).await.expect("a lane");
@@ -1448,6 +1481,121 @@ async fn background_requests_leave_lanes_for_playback() {
         .await
         .expect("a free background lane")
         .expect("a lane");
+}
+
+async fn serve_refusing(refusals: usize, retry_after: Duration) -> (Arc<Sockets>, String) {
+    let sockets = Arc::new(Sockets::default());
+    sockets.refusals.store(refusals, Ordering::SeqCst);
+    let seconds = usize::try_from(retry_after.as_secs()).expect("a short pause");
+    sockets.retry_after_seconds.store(seconds, Ordering::SeqCst);
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    serve_ranges(listener, Arc::clone(&sockets));
+    (sockets, format!("http://{address}/file"))
+}
+
+#[tokio::test]
+async fn a_refused_range_keeps_the_socket_of_its_lane() {
+    let (sockets, url) = serve_refusing(1, Duration::ZERO).await;
+    let lanes = test_lanes(SINGLE_LANE);
+    let refused = lanes
+        .take(&url, Priority::Playback)
+        .await
+        .expect("a lane")
+        .range(&url, 0, RANGE_BYTES, FILE_BYTES)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::RateLimited(_))),
+        "the refusal was not seen"
+    );
+    let lane = lanes.take(&url, Priority::Playback).await.expect("a lane");
+    let body = lane
+        .range(&url, 0, RANGE_BYTES, FILE_BYTES)
+        .await
+        .expect("a range");
+    read_body(body).await.expect("the body");
+    let opened = sockets.opened.load(Ordering::SeqCst);
+    assert_eq!(opened, 1, "{opened} sockets were opened for one lane");
+}
+
+#[tokio::test]
+async fn a_refusal_pauses_every_lane() {
+    let (_sockets, url) = serve_refusing(1, REFUSAL_PAUSE).await;
+    let lanes = test_lanes(LANE_COUNT);
+    let first = lanes.take(&url, Priority::Playback).await.expect("a lane");
+    let refused = first.range(&url, 0, RANGE_BYTES, FILE_BYTES).await;
+    let refused_at = tokio::time::Instant::now();
+    assert!(
+        matches!(refused, Err(Error::RateLimited(wait)) if wait == REFUSAL_PAUSE),
+        "the refusal was not seen"
+    );
+    let second = lanes.take(&url, Priority::Playback).await.expect("a lane");
+    let body = second
+        .range(&url, 0, RANGE_BYTES, FILE_BYTES)
+        .await
+        .expect("a range");
+    read_body(body).await.expect("the body");
+    let waited = refused_at.elapsed();
+    assert!(
+        waited + TIMER_SLACK >= REFUSAL_PAUSE,
+        "another lane sent a request {waited:?} after the refusal"
+    );
+}
+
+#[tokio::test]
+async fn cdn_lanes_start_only_the_allowed_number_of_requests_in_each_window() {
+    let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
+    let pace = (PACED_REQUESTS, LIMITER_WINDOW);
+    let lanes =
+        Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT, pace).expect("make the lanes");
+    let started = tokio::time::Instant::now();
+    let total = PACED_REQUESTS.get() * PACED_ROUNDS;
+    for _ in 0..total {
+        let lane = lanes.take(&url, Priority::Playback).await.expect("a lane");
+        let body = lane
+            .range(&url, 0, RANGE_BYTES, FILE_BYTES)
+            .await
+            .expect("a range");
+        read_body(body).await.expect("the body");
+    }
+    let spent = started.elapsed();
+    let least = LIMITER_WINDOW * (PACED_ROUNDS - 1);
+    assert!(
+        spent + TIMER_SLACK >= least,
+        "{total} requests took only {spent:?}"
+    );
+}
+
+async fn range_on_a_new_lane(lanes: &Lanes, url: &str, priority: Priority) {
+    let lane = lanes.take(url, priority).await.expect("a lane");
+    let body = lane
+        .range(url, 0, RANGE_BYTES, FILE_BYTES)
+        .await
+        .expect("a range");
+    read_body(body).await.expect("the body");
+}
+
+#[tokio::test]
+async fn background_requests_leave_request_starts_for_playback() {
+    let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
+    let pace = (PACED_REQUESTS, LONG_RETRY_AFTER);
+    let lanes =
+        Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT, pace).expect("make the lanes");
+    range_on_a_new_lane(&lanes, &url, Priority::Background).await;
+    assert!(
+        tokio::time::timeout(
+            LANE_WAIT,
+            range_on_a_new_lane(&lanes, &url, Priority::Background)
+        )
+        .await
+        .is_err(),
+        "background requests used more than half of the request starts"
+    );
+    tokio::time::timeout(
+        LANE_WAIT,
+        range_on_a_new_lane(&lanes, &url, Priority::Playback),
+    )
+    .await
+    .expect("a playback request started");
 }
 
 #[test]
