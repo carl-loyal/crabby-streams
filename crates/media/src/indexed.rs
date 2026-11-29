@@ -279,6 +279,7 @@ pub(crate) fn listed_frames(tags: &[u8], uid: u64) -> Option<usize> {
         })
 }
 
+#[derive(Clone, Copy)]
 struct Entry {
     time: u64,
     duration: Option<u64>,
@@ -349,6 +350,34 @@ fn slice_at(ranges: &[Range<u64>], fetched: &[Bytes], position: u64) -> Option<B
     (start < data.len()).then(|| data.slice(start..))
 }
 
+fn header_length(data: Option<Bytes>) -> Option<u64> {
+    let (CLUSTER, length, _) = header(&data?, 0)? else {
+        return None;
+    };
+    Some(length as u64)
+}
+
+fn guess(fetch: &mut Fetch<'_>, cues: &mut [Entry], size: u64) -> Result<bool, Error> {
+    let (Some(first), Some(last)) = (cues.first(), cues.last()) else {
+        return Ok(false);
+    };
+    let ends = [first.cluster, last.cluster];
+    let ranges = groups(ends.iter().copied(), ELEMENT_HEADER_BYTES, 0, size);
+    let fetched = fetch(&ranges)?;
+    let [Some(first), Some(last)] =
+        ends.map(|cluster| header_length(slice_at(&ranges, &fetched, cluster)))
+    else {
+        return Ok(false);
+    };
+    if first != last {
+        return Ok(false);
+    }
+    for cue in cues.iter_mut() {
+        cue.position = cue.cluster + first + cue.relative;
+    }
+    Ok(true)
+}
+
 fn locate(fetch: &mut Fetch<'_>, cues: &mut [Entry], size: u64) -> Result<bool, Error> {
     let mut clusters: Vec<u64> = cues.iter().map(|cue| cue.cluster).collect();
     clusters.dedup();
@@ -415,12 +444,70 @@ fn block(data: &Bytes, number: u64) -> Result<Option<Block>, ()> {
 }
 
 fn whole_block(data: &Bytes, position: u64, size: u64) -> Option<Range<u64>> {
-    let (_, length, body) = header(data, 0)?;
+    let (id, length, body) = header(data, 0)?;
+    if id != SIMPLE_BLOCK && id != BLOCK_GROUP {
+        return None;
+    }
     let end = position
         .checked_add(length as u64)?
         .checked_add(body?)?
         .min(size);
-    Some(position..end)
+    let longer = end - position > data.len() as u64;
+    (longer && end - position <= MAX_RANGE_BYTES).then_some(position..end)
+}
+
+type Parsed = Result<Option<Block>, ()>;
+
+fn missing_answer() -> Error {
+    Error::Io("a missing answer to a range request".to_owned())
+}
+
+fn read_blocks(
+    fetch: &mut Fetch<'_>,
+    positions: &[u64],
+    number: u64,
+    size: u64,
+) -> Result<Result<Vec<Parsed>, &'static str>, Error> {
+    let ranges = groups(
+        positions.iter().copied(),
+        BLOCK_GUESS_BYTES,
+        GROUP_GAP_BYTES,
+        size,
+    );
+    if planned(&ranges) > MAX_PLANNED_BYTES {
+        return Ok(Err("the subtitle blocks are too close together"));
+    }
+    let fetched = fetch(&ranges)?;
+    if fetched.len() != ranges.len() {
+        return Err(missing_answer());
+    }
+    let mut parsed = Vec::with_capacity(positions.len());
+    let mut again = Vec::new();
+    let mut slots = Vec::new();
+    for &position in positions {
+        let data = slice_at(&ranges, &fetched, position).unwrap_or_default();
+        let read = block(&data, number);
+        if read.is_err()
+            && let Some(range) = whole_block(&data, position, size)
+        {
+            again.push(range);
+            slots.push(parsed.len());
+        }
+        parsed.push(read);
+    }
+    if planned(&again) > MAX_PLANNED_BYTES {
+        return Ok(Err("the subtitle blocks are too large"));
+    }
+    if !again.is_empty() {
+        let refetched = fetch(&again)?;
+        if refetched.len() != again.len() {
+            return Err(missing_answer());
+        }
+        for (slot, whole) in slots.into_iter().zip(refetched) {
+            parsed[slot] = block(&whole, number);
+        }
+    }
+    Ok(Ok(parsed))
 }
 
 fn text_codec(id: ffmpeg::codec::Id) -> bool {
@@ -511,64 +598,40 @@ pub fn read_text_indexed(
     if listed.is_some_and(|frames| frames != cues.len()) {
         return Ok(Indexed::Unusable("the cues do not list every subtitle"));
     }
-    if !locate(fetch, &mut cues, size)? {
+    let guessed = guess(fetch, &mut cues, size)?;
+    if !guessed && !locate(fetch, &mut cues, size)? {
         return Ok(Indexed::Unusable("a cluster cannot be found"));
     }
-    let ranges = groups(
-        cues.iter().map(|cue| cue.position),
-        BLOCK_GUESS_BYTES,
-        GROUP_GAP_BYTES,
-        size,
-    );
-    if planned(&ranges) > MAX_PLANNED_BYTES {
-        return Ok(Indexed::Unusable(
-            "the subtitle blocks are too close together",
-        ));
-    }
-    let fetched = fetch(&ranges)?;
-    if fetched.len() != ranges.len() {
-        return Err(Error::Io("a missing answer to a range request".to_owned()));
-    }
-    let mut blocks = Vec::with_capacity(cues.len());
-    let mut again = Vec::new();
-    for cue in &cues {
-        let data = slice_at(&ranges, &fetched, cue.position).unwrap_or_default();
-        match block(&data, track.number) {
-            Ok(parsed) => blocks.push(Some(parsed)),
-            Err(()) => {
-                let Some(range) = whole_block(&data, cue.position, size) else {
-                    return Ok(Indexed::Unusable("a subtitle block cannot be read"));
-                };
-                again.push(range);
-                blocks.push(None);
-            }
+    let positions: Vec<u64> = cues.iter().map(|cue| cue.position).collect();
+    let mut parsed = match read_blocks(fetch, &positions, track.number, size)? {
+        Ok(parsed) => parsed,
+        Err(reason) => return Ok(Indexed::Unusable(reason)),
+    };
+    let misplaced: Vec<usize> = (0..parsed.len())
+        .filter(|&slot| parsed[slot].is_err())
+        .collect();
+    if guessed && !misplaced.is_empty() {
+        let mut lost: Vec<Entry> = misplaced.iter().map(|&slot| cues[slot]).collect();
+        if !locate(fetch, &mut lost, size)? {
+            return Ok(Indexed::Unusable("a cluster cannot be found"));
+        }
+        let positions: Vec<u64> = lost.iter().map(|cue| cue.position).collect();
+        let found = match read_blocks(fetch, &positions, track.number, size)? {
+            Ok(found) => found,
+            Err(reason) => return Ok(Indexed::Unusable(reason)),
+        };
+        for ((slot, cue), read) in misplaced.into_iter().zip(lost).zip(found) {
+            cues[slot] = cue;
+            parsed[slot] = read;
         }
     }
-    if planned(&again) > MAX_PLANNED_BYTES {
-        return Ok(Indexed::Unusable("the subtitle blocks are too large"));
-    }
-    let mut refetched = if again.is_empty() {
-        Vec::new()
-    } else {
-        fetch(&again)?
-    }
-    .into_iter();
     let mut events = Vec::new();
-    for (cue, parsed) in cues.iter().zip(blocks) {
+    for (cue, parsed) in cues.iter().zip(parsed) {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        let parsed = match parsed {
-            Some(parsed) => parsed,
-            None => {
-                let whole = refetched
-                    .next()
-                    .ok_or(Error::Io("a missing answer to a range request".to_owned()))?;
-                let Ok(parsed) = block(&whole, track.number) else {
-                    return Ok(Indexed::Unusable("a subtitle block cannot be read"));
-                };
-                parsed
-            }
+        let Ok(parsed) = parsed else {
+            return Ok(Indexed::Unusable("a subtitle block cannot be read"));
         };
         let Some(parsed) = parsed else {
             return Ok(Indexed::Unusable("a subtitle block is laced"));

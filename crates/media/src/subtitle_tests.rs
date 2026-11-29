@@ -26,6 +26,11 @@ const INNER: [usize; 4] = [120, 100, 80, 40];
 const SAMPLED_FRAME: usize = 20;
 const LONG_CLIP_FRAMES: i64 = 150;
 const INDEXED_READ_LIMIT: u64 = 16 * 1024;
+const EVENTS_IN_CLUSTERS: i64 = 6;
+const EVENT_SPACING_MS: i64 = 1000;
+const EVENT_LENGTH_MS: i64 = 500;
+const INDEX_REQUESTS: usize = 5;
+const BLOCK_ROUND: usize = 5;
 const EBML_EIGHT_BYTE_SIZE: u8 = 0x01;
 const WHITE_LUMA: f64 = 235.0;
 const LUMA_TOLERANCE: f64 = 5.0;
@@ -592,4 +597,89 @@ fn the_listed_frame_count_belongs_to_the_track() {
     assert_eq!(crate::indexed::listed_frames(&tags, 2), Some(240));
     assert_eq!(crate::indexed::listed_frames(&tags, 1), Some(500));
     assert_eq!(crate::indexed::listed_frames(&tags, 3), None);
+}
+
+fn spaced_events() -> Vec<(i64, i64, &'static str)> {
+    (0..EVENTS_IN_CLUSTERS)
+        .map(|second| {
+            let start = second * EVENT_SPACING_MS;
+            (start, start + EVENT_LENGTH_MS, SIGN)
+        })
+        .collect()
+}
+
+fn spaced_file(events: &[(i64, i64, &'static str)]) -> bytes::Bytes {
+    let spec = long(Spec {
+        subtitles: dialogue().subtitles,
+        scripts: vec![ScriptTrack {
+            header: HEADER,
+            events: events.to_vec(),
+        }],
+        ..Spec::h264()
+    });
+    bytes::Bytes::from(build(&spec))
+}
+
+#[test]
+fn an_indexed_read_needs_about_one_request_per_event() {
+    let events = spaced_events();
+    let file = spaced_file(&events);
+    let size = u64::try_from(file.len()).expect("a size");
+    let index = 3;
+    let full = read_text(&mut demuxer(file.to_vec()), index, &NO_STOP).expect("a full read");
+    let mut requested = Vec::new();
+    let mut fetch = |ranges: &[Range<u64>]| Ok(served(&file, &mut requested, ranges));
+    let indexed = read_text_indexed(
+        &mut demuxer(file.to_vec()),
+        index,
+        size,
+        &mut fetch,
+        &NO_STOP,
+    )
+    .expect("an indexed read");
+    let Indexed::Read(indexed) = indexed else {
+        panic!("a usable index");
+    };
+    assert_eq!(indexed.cues, full.cues);
+    assert_eq!(indexed.cues.len(), events.len());
+    assert!(
+        requested.len() <= events.len() + INDEX_REQUESTS,
+        "{} requests: {requested:?}",
+        requested.len()
+    );
+}
+
+#[test]
+fn an_indexed_read_finds_blocks_that_are_not_where_it_guessed() {
+    let events = spaced_events();
+    let file = spaced_file(&events);
+    let size = u64::try_from(file.len()).expect("a size");
+    let index = 3;
+    let full = read_text(&mut demuxer(file.to_vec()), index, &NO_STOP).expect("a full read");
+    let mut requested = Vec::new();
+    let mut calls = 0;
+    let mut fetch = |ranges: &[Range<u64>]| {
+        calls += 1;
+        let answers = served(&file, &mut requested, ranges);
+        if calls != BLOCK_ROUND {
+            return Ok(answers);
+        }
+        Ok(answers
+            .iter()
+            .map(|answer| bytes::Bytes::from(vec![0_u8; answer.len()]))
+            .collect())
+    };
+    let indexed = read_text_indexed(
+        &mut demuxer(file.to_vec()),
+        index,
+        size,
+        &mut fetch,
+        &NO_STOP,
+    )
+    .expect("an indexed read");
+    let Indexed::Read(indexed) = indexed else {
+        panic!("a usable index");
+    };
+    assert_eq!(indexed.cues, full.cues);
+    assert_eq!(indexed.cues.len(), events.len());
 }
