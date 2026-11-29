@@ -411,12 +411,20 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         {
             return Ok(Usenet::Download { id, cached: false });
         }
-        let (nzb, cached) = self.grab(found, identity).await?;
+        let (nzb, cached) = match self.grab(found, identity).await {
+            Ok(grabbed) => grabbed,
+            Err(error) => {
+                return match stored {
+                    Some((id, _)) => Ok(Usenet::Download { id, cached: false }),
+                    None => Err(error),
+                };
+            }
+        };
         if !cached && let Some(pool) = &self.direct {
             let hint = found.filename.as_deref();
             match direct(pool, &nzb, wanted, hint).await {
                 Ok(direct) => return Ok(Usenet::Direct(direct)),
-                Err(error @ Error::Incomplete(_)) => return Err(error),
+                Err(error @ Error::Incomplete(_)) if stored.is_none() => return Err(error),
                 Err(_) => {}
             }
         }
@@ -505,6 +513,12 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             };
             if let Some(id) = target {
                 if self.finishing(kind, id, current.used_at, now).await {
+                    if remote_id < 0 {
+                        self.store.remove_download(kind, remote_id).await?;
+                        self.store
+                            .add_download(kind, id, &download.hash, current.used_at)
+                            .await?;
+                    }
                     continue;
                 }
                 if let Err(error) = self.delete_checked(kind, id).await {

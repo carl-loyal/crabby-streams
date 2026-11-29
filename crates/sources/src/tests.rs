@@ -1760,6 +1760,79 @@ async fn idle_removal_keeps_an_unfinished_download_for_a_day() {
 }
 
 #[tokio::test]
+async fn a_stored_nzb_download_is_used_when_the_grab_fails() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let lists = AtomicUsize::new(0);
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(404, "")
+        } else if url.ends_with("usenet/mylist") {
+            let ready = lists.fetch_add(1, Ordering::SeqCst) > 0;
+            data(
+                json!({"id": 9, "hash": "h", "download_present": ready, "files": [{"id": 1, "name": MOVIE_NAME, "size": 5}]}),
+            )
+        } else if url.ends_with("usenet/requestdl") {
+            data(json!("https://cdn.example.org/usenet"))
+        } else {
+            reply(404, "")
+        }
+    });
+    let release = movie_release();
+    store
+        .add_download(DownloadKind::Usenet, 9, &release.identity.text(), NOW)
+        .await
+        .expect("added");
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), store)
+        .with_poll(Duration::from_millis(1))
+        .with_direct(pool);
+    let link = resolver
+        .resolve(&release, Wanted::Movie, NOW)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.download, 9);
+    assert_eq!(mock.count("usenet/createusenetdownload"), 0);
+}
+
+#[tokio::test]
+async fn idle_removal_adopts_the_id_of_an_unfinished_queued_download() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            data(json!([{"id": 88, "hash": HASH, "download_present": false, "files": []}]))
+        } else if url.ends_with("torrents/mylist") {
+            data(json!({"id": 88, "hash": HASH, "download_present": false, "files": []}))
+        } else {
+            reply(404, "")
+        }
+    });
+    store
+        .add_download(DownloadKind::Torrent, -5, HASH, NOW)
+        .await
+        .expect("added");
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let idle = NOW + i64::try_from(torbox::IDLE_REMOVAL.as_secs()).expect("seconds") + 1;
+    assert_eq!(resolver.remove_idle(idle).await, Ok(0));
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, -5)
+            .expect("read")
+            .is_none()
+    );
+    let adopted = store
+        .added_download(DownloadKind::Torrent, 88)
+        .expect("read")
+        .expect("the adopted download");
+    assert_eq!(adopted.used_at, NOW);
+}
+
+#[tokio::test]
 async fn an_unready_stored_nzb_download_is_streamed_directly() {
     let directory = TestDirectory::new();
     let store = directory.store();
