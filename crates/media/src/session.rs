@@ -1117,10 +1117,6 @@ impl Session {
             packet.rescale_ts(lane.base, lane.output_base);
             if let Some(dts) = packet.dts() {
                 let (written_pts, written_dts) = monotonic(packet.pts(), dts, lane.last_dts);
-                let undecodable = written_pts.is_some_and(|written| written < written_dts);
-                if guessed && undecodable && segment.is_none() {
-                    continue;
-                }
                 packet.set_pts(written_pts);
                 packet.set_dts(Some(written_dts));
                 lane.last_dts = Some(written_dts);
