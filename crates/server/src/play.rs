@@ -58,6 +58,7 @@ const PARALLEL_RANGES: usize = 8;
 const CANCEL_CHECK: Duration = Duration::from_millis(100);
 const ATTACHMENT_LIMIT: Duration = Duration::from_secs(20);
 const ATTACHMENT_SETS: usize = 1;
+const ATTACHMENT_HOLD: Duration = Duration::from_secs(60);
 const MAX_RESTARTS: usize = 2;
 const FONT_DIRECTORY_PREFIX: &str = "crabby-fonts-";
 const MAX_PICTURES: usize = 4;
@@ -2005,11 +2006,21 @@ impl<R: Releases> Playback<R> {
         index: usize,
     ) -> Result<Option<Bytes>, String> {
         let shared = Arc::clone(opened);
+        let held = Arc::downgrade(opened);
         let mut flight = opened.attachments.start((), async move {
-            blocking(shared, ATTACHMENT_LIMIT, |demuxer, _| {
+            let read = blocking(shared, ATTACHMENT_LIMIT, |demuxer, _| {
                 Ok(Arc::new(demuxer.attachments()))
             })
-            .await
+            .await;
+            if read.is_ok() {
+                tokio::spawn(async move {
+                    tokio::time::sleep(ATTACHMENT_HOLD).await;
+                    if let Some(opened) = held.upgrade() {
+                        opened.attachments.cancel(&());
+                    }
+                });
+            }
+            read
         });
         let attachments = flight
             .wait()
