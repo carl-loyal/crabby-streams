@@ -307,7 +307,7 @@ pub async fn search<H: Http>(
     let id_count = phases.len();
     for (index, requests) in phases.into_iter().chain([text_requests(query)]).enumerate() {
         let later_id_phase = index > 0 && index < id_count;
-        if later_id_phase && started.elapsed() > id_budget {
+        if later_id_phase && started.elapsed() >= id_budget {
             continue;
         }
         let mut phase = JoinSet::new();

@@ -587,6 +587,11 @@ async fn a_slow_indexer_skips_the_second_id_search() {
     let calls = timed.calls();
     assert_eq!(calls.len(), 4);
     assert!(calls.iter().all(|call| parameter(call, "imdbid").is_none()));
+    let exact = Timed::new(id_budget(), id_budget(), id_budget(), TORZNAB_FEED);
+    torznab::search(&exact, &indexer(), &episode_query(), NOW, &sink)
+        .await
+        .expect("releases");
+    assert_eq!(exact.calls().len(), 4);
 }
 
 #[tokio::test(start_paused = true)]
