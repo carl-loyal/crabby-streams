@@ -94,6 +94,9 @@ fn a_matroska_file_gives_its_streams_chapters_and_attachments() {
     );
     assert_eq!(demuxer.attachment(4).as_deref(), Some(FONT));
     assert_eq!(demuxer.attachment(1), None);
+    let attachments = demuxer.attachments();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments.get(&4).map(|data| &data[..]), Some(FONT));
     let titles: Vec<_> = info
         .chapters
         .iter()

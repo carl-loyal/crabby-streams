@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bytes::Bytes;
 use crabby_config::media;
 use ffmpeg::format::context::{Input, StreamIo};
 use ffmpeg::format::stream::{Disposition, Stream};
@@ -183,6 +185,19 @@ impl Demuxer {
     pub fn attachment(&self, index: usize) -> Option<Vec<u8>> {
         let stream = self.input.stream(index)?;
         (stream.parameters().medium() == Type::Attachment).then(|| ffi::extradata(&stream).to_vec())
+    }
+
+    pub fn attachments(&self) -> HashMap<usize, Bytes> {
+        self.input
+            .streams()
+            .filter(|stream| stream.parameters().medium() == Type::Attachment)
+            .map(|stream| {
+                (
+                    stream.index(),
+                    Bytes::copy_from_slice(ffi::extradata(&stream)),
+                )
+            })
+            .collect()
     }
 }
 

@@ -56,6 +56,7 @@ const SCRIPT_LIMIT: Duration = Duration::from_secs(300);
 const PARALLEL_RANGES: usize = 8;
 const CANCEL_CHECK: Duration = Duration::from_millis(100);
 const ATTACHMENT_LIMIT: Duration = Duration::from_secs(20);
+const ATTACHMENT_SETS: usize = 1;
 const MAX_RESTARTS: usize = 2;
 const FONT_DIRECTORY_PREFIX: &str = "crabby-fonts-";
 const MAX_PICTURES: usize = 4;
@@ -78,6 +79,8 @@ const NOT_READY: &str = "the next release is not ready";
 const BUSY: &str = "no transcode is free";
 const FRAME_RATE_TOLERANCE: f64 = 0.01;
 const DURATION_TOLERANCE_SECONDS: f64 = 5.0;
+
+type Attachments = Arc<HashMap<usize, Bytes>>;
 
 pub trait Releases: Send + Sync + 'static {
     type Media: Upstream;
@@ -351,6 +354,7 @@ pub struct Opened<M> {
     used: AtomicI64,
     scripts: Flights<usize, Arc<Script>, String>,
     pictures: Flights<usize, Bytes, String>,
+    attachments: Flights<(), Attachments, String>,
 }
 
 impl<M> Opened<M> {
@@ -1259,6 +1263,7 @@ async fn open_release<R: Releases>(
                     used: AtomicI64::new(crate::web::now()),
                     scripts: Flights::new(MAX_SCRIPTS),
                     pictures: Flights::new(MAX_PICTURES),
+                    attachments: Flights::new(ATTACHMENT_SETS),
                 }));
             }
             Err(failure) => {
@@ -1998,9 +2003,17 @@ impl<R: Releases> Playback<R> {
         opened: &Arc<Opened<R::Media>>,
         index: usize,
     ) -> Result<Option<Bytes>, String> {
-        blocking(Arc::clone(opened), ATTACHMENT_LIMIT, move |demuxer, _| {
-            Ok(demuxer.attachment(index).map(Bytes::from))
-        })
-        .await
+        let shared = Arc::clone(opened);
+        let mut flight = opened.attachments.start((), async move {
+            blocking(shared, ATTACHMENT_LIMIT, |demuxer, _| {
+                Ok(Arc::new(demuxer.attachments()))
+            })
+            .await
+        });
+        let attachments = flight
+            .wait()
+            .await
+            .unwrap_or_else(|| Err("the attachment read stopped".to_owned()))?;
+        Ok(attachments.get(&index).cloned())
     }
 }
