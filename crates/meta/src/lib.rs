@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use crabby_config::Language;
-use crabby_config::cache::IMAGE_ENTRIES;
+use crabby_config::cache::{IMAGE_ENTRIES, METADATA_ENTRIES};
 use crabby_config::library::{ANIME, ITEM_CAP, MOVIES, REFRESH, SHOWS};
 use crabby_egress::Bytes;
 use crabby_store::WatchState;
@@ -39,11 +39,7 @@ pub use tmdb::{Live, Source};
 use cache::Cache;
 use tmdb::{image_languages, language_code};
 
-const DETAILS_CAPACITY: usize = 2048;
-const SEASONS_CAPACITY: usize = 2048;
-const PEOPLE_CAPACITY: usize = 1024;
 const GENRES_CAPACITY: usize = 16;
-const FLAGS_CAPACITY: usize = 65_536;
 const ERRORS_CAPACITY: usize = 4096;
 const MAX_CACHED_IMAGE: usize = 64 * 1024;
 const MAX_IMAGE_FETCHES: usize = 16;
@@ -228,11 +224,11 @@ impl<S: Source> Meta<S> {
             mapping: RwLock::new(Arc::new(Mapping::default())),
             libraries: RwLock::new(Arc::new(Libraries::default())),
             index: RwLock::new(Arc::new(HashMap::new())),
-            details: Cache::new(DETAILS_CAPACITY, lifetime),
-            seasons: Cache::new(SEASONS_CAPACITY, lifetime),
-            people: Cache::new(PEOPLE_CAPACITY, lifetime),
+            details: Cache::new(METADATA_ENTRIES, lifetime),
+            seasons: Cache::new(METADATA_ENTRIES, lifetime),
+            people: Cache::new(METADATA_ENTRIES, lifetime),
             genres: Cache::new(GENRES_CAPACITY, lifetime),
-            anime_flags: Cache::new(FLAGS_CAPACITY, lifetime),
+            anime_flags: Cache::new(METADATA_ENTRIES, lifetime),
             anime_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             detail_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             genre_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),

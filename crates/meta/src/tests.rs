@@ -1027,6 +1027,38 @@ fn the_cache_is_bounded_and_expires() {
 }
 
 #[test]
+fn the_metadata_caches_hold_the_configured_number_of_entries() {
+    let meta = Meta::new(Mock::new(|_, _| None));
+    let value = json!({"id": 1, "title": "Title 1"});
+    let details =
+        Arc::new(tmdb::details(&value, Kind::Movie, None, Language::En).expect("the details"));
+    let entries = u32::try_from(crabby_config::cache::METADATA_ENTRIES).expect("a small capacity");
+    for id in 0..=entries {
+        meta.details.insert(
+            (ItemKey::Movie(id), Language::En),
+            Arc::clone(&details),
+            NOW,
+        );
+        meta.anime_flags.insert(ItemKey::Movie(id), false, NOW);
+    }
+    assert_eq!(meta.details.len(), crabby_config::cache::METADATA_ENTRIES);
+    assert_eq!(
+        meta.anime_flags.len(),
+        crabby_config::cache::METADATA_ENTRIES
+    );
+    assert!(
+        meta.details
+            .get(&(ItemKey::Movie(entries), Language::En), NOW)
+            .is_some()
+    );
+    assert!(
+        meta.details
+            .get(&(ItemKey::Movie(0), Language::En), NOW)
+            .is_none()
+    );
+}
+
+#[test]
 fn dates_are_civil_dates() {
     assert_eq!(date(0), "1970-01-01");
     assert_eq!(date(1_800_000_000), "2027-01-15");
