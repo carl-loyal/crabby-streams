@@ -24,8 +24,7 @@ use wreq::{Method, StatusCode};
 include!(concat!(env!("OUT_DIR"), "/profile.rs"));
 
 const ANONYMOUS_REDIRECTS: usize = 5;
-const LANE_IDLE_CONNECTIONS: usize = 1;
-const LANE_POOLED_HOSTS: usize = 1;
+const NO_POOLED_CONNECTIONS: usize = 0;
 const HAPPY_EYEBALLS_FALLBACK: Duration = Duration::from_millis(300);
 const PROGRAM_USER_AGENT: &str = concat!("crabby-streams/", env!("CARGO_PKG_VERSION"));
 const INDEXER_KEY_PARAMETER: &str = "apikey";
@@ -103,6 +102,7 @@ pub enum Error {
     TooLarge(u64),
     Range,
     Truncated,
+    Closed,
 }
 
 impl From<wreq::Error> for Error {
@@ -138,6 +138,7 @@ impl fmt::Display for Error {
             Self::Status(status) => write!(formatter, "the server answered with {status}"),
             Self::Range => formatter.write_str("the server did not send the requested range"),
             Self::Truncated => formatter.write_str("the response ended before the requested range"),
+            Self::Closed => formatter.write_str("the connection lanes are closed"),
             Self::RateLimited(wait) => write!(
                 formatter,
                 "the server limits the requests for {} seconds",
@@ -293,8 +294,8 @@ fn indexer_builder(indexer: &Indexer) -> wreq::ClientBuilder {
 fn lane_builder(persona: Persona) -> wreq::ClientBuilder {
     builder(persona)
         .redirect(Policy::custom(follow_public_https))
-        .pool_max_idle_per_host(LANE_IDLE_CONNECTIONS)
-        .pool_max_size(LANE_POOLED_HOSTS)
+        .pool_max_idle_per_host(NO_POOLED_CONNECTIONS)
+        .tcp_happy_eyeballs_timeout(None)
 }
 
 fn builder(persona: Persona) -> wreq::ClientBuilder {
@@ -361,7 +362,7 @@ fn build(builder: wreq::ClientBuilder) -> Result<wreq::Client, Error> {
         .map_err(|error| Error::Build(error.without_uri().to_string()))
 }
 
-pub(crate) fn parse(url: &str) -> Result<Url, Error> {
+fn parse(url: &str) -> Result<Url, Error> {
     let url = Url::parse(url).map_err(|error| Error::InvalidUrl(error.to_string()))?;
     if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::Credentials);

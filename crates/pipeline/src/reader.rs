@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use bytes::{Buf, Bytes};
 use crabby_config::media;
+use crabby_egress::Priority;
 use tokio::runtime::Handle;
 
 use crate::spans::Spans;
@@ -24,6 +25,7 @@ pub struct Reader<U: Upstream> {
     feed: Option<Feed>,
     cause: Option<Arc<Cause>>,
     reported: bool,
+    priority: Priority,
 }
 
 impl<U: Upstream> Reader<U> {
@@ -41,7 +43,13 @@ impl<U: Upstream> Reader<U> {
             feed: None,
             cause: None,
             reported: false,
+            priority: Priority::Playback,
         }
+    }
+
+    pub fn background(mut self) -> Self {
+        self.priority = Priority::Background;
+        self
     }
 
     pub fn reporting(mut self, cause: Arc<Cause>) -> Self {
@@ -67,12 +75,12 @@ impl<U: Upstream> Reader<U> {
         if !self.feed.as_ref().is_some_and(|feed| self.usable(feed)) {
             self.feed = None;
             let _context = self.runtime.enter();
-            self.feed = Some(Feed::start(
+            self.feed = Some(Feed::start_with_priority(
                 Arc::clone(&self.upstream),
                 Some(Arc::clone(&self.spans)),
-                self.position,
-                self.size,
+                (self.position, self.size),
                 media::READ_AHEAD_BYTES,
+                self.priority,
             ));
         }
         let feed = self.feed.as_mut().ok_or(Error::Stopped)?;

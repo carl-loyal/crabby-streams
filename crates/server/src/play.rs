@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use crabby_config::{AnimeAudio, Language};
 use crabby_config::{media, torbox};
-use crabby_egress::Lanes;
+use crabby_egress::{Lanes, Priority};
 use crabby_media::{
     Allow, AudioPlan, Burn, Decision, Demuxer, DeviceProfile, Kind, MediaInfo, Output, Plan,
     Preference, Script, VideoPlan, boundaries, copy_boundaries, decide, default_tracks,
@@ -713,7 +713,8 @@ where
             Arc::clone(&opened.spans),
             stop,
             runtime,
-        );
+        )
+        .background();
         let mut demuxer =
             crabby_media::open(reader, Arc::clone(&flag)).map_err(|error| error.to_string())?;
         work(&mut demuxer, &flag)
@@ -751,7 +752,13 @@ async fn ranges<U: Upstream>(
                 .await
                 .map_err(|_| crabby_pipeline::Error::Stopped)?;
             let length = range.end.saturating_sub(range.start);
-            let mut feed = Feed::start(upstream, Some(spans), range.start, range.end, length);
+            let mut feed = Feed::start_with_priority(
+                upstream,
+                Some(spans),
+                (range.start, range.end),
+                length,
+                Priority::Background,
+            );
             let mut parts = Vec::new();
             while let Some(chunk) = feed.recv().await {
                 parts.push(chunk?.data);

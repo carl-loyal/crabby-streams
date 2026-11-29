@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use crabby_egress::Priority;
 use futures_core::Stream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
@@ -50,11 +51,16 @@ pub struct Sink {
     window: u64,
     offset: u64,
     end: u64,
+    priority: Priority,
 }
 
 impl Sink {
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    pub fn priority(&self) -> Priority {
+        self.priority
     }
 
     pub(crate) fn window(&self) -> u64 {
@@ -132,6 +138,16 @@ impl Feed {
         end: u64,
         window: u64,
     ) -> Self {
+        Self::start_with_priority(upstream, spans, (start, end), window, Priority::Playback)
+    }
+
+    pub fn start_with_priority<U: Upstream>(
+        upstream: Arc<U>,
+        spans: Option<Arc<Spans>>,
+        (start, end): (u64, u64),
+        window: u64,
+        priority: Priority,
+    ) -> Self {
         let end = end.min(upstream.size());
         let start = start.min(end);
         let (sender, receiver) = mpsc::channel(MAX_QUEUED_CHUNKS);
@@ -145,6 +161,7 @@ impl Feed {
             window: window.min(permits as u64),
             offset: start,
             end,
+            priority,
         };
         let task = Task::spawn(async move {
             if let Err(error) = run(upstream.as_ref(), spans.as_deref(), &mut sink).await {

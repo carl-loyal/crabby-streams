@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 
 use bytes::Bytes;
 use crabby_config::media;
-use crabby_egress::Lanes;
+use crabby_egress::{Lanes, Priority};
 use crabby_usenet::{Connect, Media, Pool};
 
 use crate::Error;
@@ -34,8 +34,14 @@ impl Cdn {
         }
     }
 
-    async fn range(&self, pieces: &Pieces, at: &mut u64, end: u64) -> Result<(), Error> {
-        let lane = self.lanes.take(&self.url).await?;
+    async fn range(
+        &self,
+        pieces: &Pieces,
+        at: &mut u64,
+        end: u64,
+        priority: Priority,
+    ) -> Result<(), Error> {
+        let lane = self.lanes.take(priority).await?;
         let mut body = lane.range(&self.url, *at, end, self.size).await?;
         while let Some(data) = body.next().await {
             let data = data?;
@@ -45,13 +51,19 @@ impl Cdn {
         Ok(())
     }
 
-    async fn part(self, start: u64, length: usize, pieces: Pieces) -> Result<(), Error> {
+    async fn part(
+        self,
+        start: u64,
+        length: usize,
+        pieces: Pieces,
+        priority: Priority,
+    ) -> Result<(), Error> {
         let end = start.saturating_add(length as u64);
         let mut at = start;
         let mut failures = 0;
         while at < end {
             let before = at;
-            let error = match self.range(&pieces, &mut at, end).await {
+            let error = match self.range(&pieces, &mut at, end, priority).await {
                 Ok(()) if at > before => continue,
                 Ok(()) => Error::Truncated,
                 Err(Error::Stopped) => return Err(Error::Stopped),
@@ -84,6 +96,7 @@ impl Upstream for Cdn {
     async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
         let first = sink.offset();
         let window = sink.window();
+        let priority = sink.priority();
         ordered(
             sink,
             end,
@@ -96,7 +109,7 @@ impl Upstream for Cdn {
                 };
                 Ok(at.saturating_add(length.min(window)))
             },
-            |at, length, pieces| self.clone().part(at, length, pieces),
+            |at, length, pieces| self.clone().part(at, length, pieces, priority),
         )
         .await
     }
