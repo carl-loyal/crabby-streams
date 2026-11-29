@@ -106,6 +106,8 @@ in
   nodes.machine = {
     imports = [ module ];
 
+    nix.enable = false;
+
     networking.hosts."127.0.0.1" = hosts;
 
     systemd.tmpfiles.rules = [ "d ${secretDirectory} 0700 root root -" ] ++ secretRules;

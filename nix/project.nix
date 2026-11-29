@@ -208,6 +208,11 @@ let
     "database.skipme.deno.net"
   ];
 
+  vmPackage = packageWithSettings {
+    tls.extra-roots = [ "${testAuthority}/authority.pem" ];
+    media.encoder = "software";
+  };
+
   vmTest = import ./vm-test.nix {
     inherit
       pkgs
@@ -216,9 +221,7 @@ let
       module
       ;
     hosts = serviceHosts;
-    package = packageWithSettings {
-      tls.extra-roots = [ "${testAuthority}/authority.pem" ];
-    };
+    package = vmPackage;
     secrets = {
       torbox-api-key = "vm-test-torbox-key-7f3a";
       tmdb-read-token = "vm-test-tmdb-token-91c2";
@@ -235,10 +238,7 @@ let
       module
       ;
     hosts = serviceHosts;
-    package = packageWithSettings {
-      tls.extra-roots = [ "${testAuthority}/authority.pem" ];
-      media.encoder = "software";
-    };
+    package = vmPackage;
     secrets = {
       torbox-api-key = "web-test-torbox-key-3e1c";
       tmdb-read-token = "web-test-tmdb-token-77d0";
@@ -247,57 +247,158 @@ let
     };
   };
 
-  refusedSettings = name: settings: refusedSettingsWith name settings "invalid build setting";
+  invalidSetting = "invalid build setting";
 
-  refusedSettingsWith =
-    name: settings: message:
-    let
-      attempt = packageWithSettings settings;
-    in
-    pkgs.runCommand "crabby-streams-refuses-${name}"
-      {
-        nativeBuildInputs = [ jobserver ];
-        failure = pkgs.testers.testBuildFailure attempt;
-      }
-      ''
-        grep -qF '${message}' $failure/testBuildFailure.log
-        touch $out
-      '';
+  settingsRefusal = name: settings: message: {
+    inherit name message;
+    settings = settingsFile settings;
+    guides = trashEnvironment.CRABBY_TRASH_GUIDES;
+    crate = "crabby-config";
+  };
 
-  refusedTrash =
-    name: edit: message:
-    let
-      guides = pkgs.runCommand "crabby-streams-trash-${name}" { nativeBuildInputs = [ jobserver ]; } ''
-        cp -r ${trash}/docs/json $out
-        chmod -R u+w $out
-        ${edit}
-      '';
-      attempt = craneLib.cargoBuild (
-        crateArgs
-        // {
-          inherit cargoArtifacts;
-          CRABBY_TRASH_GUIDES = guides;
-          cargoExtraArgs = "--locked --package crabby-trash";
-          doCheck = false;
+  trashRefusal = name: edit: message: {
+    inherit name message;
+    settings = "";
+    guides = pkgs.runCommand "crabby-streams-trash-${name}" { nativeBuildInputs = [ jobserver ]; } ''
+      cp -r ${trash}/docs/json $out
+      chmod -R u+w $out
+      ${edit}
+    '';
+    crate = "crabby-trash";
+  };
+
+  trashEdit = file: filter: ''
+    ${pkgs.jq}/bin/jq '${filter}' $out/${file} > edited.json
+    mv edited.json $out/${file}
+  '';
+
+  refusalCases = [
+    (settingsRefusal "extra-root" {
+      tls.extra-roots = [ "${testAuthority}/plain.txt" ];
+    } "has no valid PEM certificate")
+    (settingsRefusal "broken-extra-root" {
+      tls.extra-roots = [ "${testAuthority}/broken.pem" ];
+    } "has no valid PEM certificate")
+    (settingsRefusal "addon-configuration" {
+      sources.stremio = [
+        {
+          name = "configured";
+          url = "https://torrentio.strem.fun/torbox%3Dabc";
         }
-      );
-    in
-    pkgs.runCommand "crabby-streams-refuses-trash-${name}"
-      {
-        nativeBuildInputs = [ jobserver ];
-        failure = pkgs.testers.testBuildFailure attempt;
-      }
-      ''
-        grep -q '${message}' $failure/testBuildFailure.log
-        touch $out
-      '';
+      ];
+    } invalidSetting)
+    (settingsRefusal "zero-indexer-requests" {
+      sources.newznab = [
+        {
+          name = "limited";
+          url = "https://indexer.example.org/api";
+          api-key = true;
+          concurrent-requests = 0;
+        }
+      ];
+    } "sources.newznab.concurrent-requests: must be from 1 to 64")
+    (settingsRefusal "large-cached-score" {
+      trash.cached-score = 100001;
+    } "trash.cached-score: must be from 0 to 100000")
+    (settingsRefusal "torbox-addon" {
+      sources.stremio = [
+        {
+          name = "dotted";
+          url = "https://stremio.torbox.app./manifest.json";
+        }
+      ];
+    } invalidSetting)
+    (settingsRefusal "credential-host-pattern" {
+      torbox.credential-hosts = [
+        "api.torbox.app"
+        "search-api.torbox.app"
+        "news.torbox.app"
+        "*.torbox.app"
+      ];
+    } invalidSetting)
+    (settingsRefusal "search-on-api-host" {
+      torbox.search-url = "https://api.torbox.app/search";
+    } "must have a host other than the host of torbox.api-url")
+    (settingsRefusal "browser-user-agent" {
+      user-agents.indexer-manager = "Mozilla/5.0 (X11; Linux x86_64)";
+    } "must start with the product name, a slash and a version of numbers and dots")
+    (settingsRefusal "unknown-profile" {
+      trash.profiles.movie.en-1080p = "missing-profile";
+    } invalidSetting)
+    (settingsRefusal "german-profile-for-english" {
+      trash.profiles.movie.en-1080p = "german-hd-bluray-web";
+    } invalidSetting)
+    (settingsRefusal "anime-profile-for-series" {
+      trash.profiles.series.en-1080p = "anime-remux-1080p";
+    } invalidSetting)
+    (trashRefusal "unknown-condition"
+      "sed -i 's/ResolutionSpecification/YearSpecification/' $out/radarr/cf/x265-hd.json"
+      "unknown condition type YearSpecification"
+    )
+    (trashRefusal "bad-expression" "sed -i 's/HEVC(/HEVC((/' $out/sonarr/cf/x265-hd.json"
+      "the regular expression does not compile"
+    )
+    (trashRefusal "unbalanced-expression"
+      (trashEdit "radarr/cf/x265-hd.json" ''.specifications[0].fields.value = "x265)|(HEVC"'')
+      "the regular expression does not compile"
+    )
+    (trashRefusal "empty-expression"
+      (trashEdit "radarr/cf/x265-hd.json" ''.specifications[0].fields.value = ""'')
+      "the regular expression is empty"
+    )
+    (trashRefusal "unknown-language"
+      (trashEdit "radarr/cf/german-dl.json" ''(.specifications[] | select(.implementation == "LanguageSpecification") | .fields.value) = 9999'')
+      "the value 9999 is not valid"
+    )
+    (trashRefusal "unknown-quality"
+      (trashEdit "radarr/quality-profiles/hd-bluray-web.json" ''.items[0].name = "NoSuchQuality"'')
+      "names unknown quality NoSuchQuality"
+    )
+    (trashRefusal "duplicate-format" "cp $out/radarr/cf/x265-hd.json $out/radarr/cf/zz-duplicate.json"
+      "more than one format with the id"
+    )
+  ];
 
-  refusedTrashEdit =
-    name: file: filter: message:
-    refusedTrash name ''
-      ${pkgs.jq}/bin/jq '${filter}' $out/${file} > edited.json
-      mv edited.json $out/${file}
-    '' message;
+  refusals = craneLib.mkCargoDerivation (
+    crateArgs
+    // {
+      inherit cargoArtifacts;
+      pnameSuffix = "-refusals";
+      doInstallCargoArtifacts = false;
+      buildPhaseCargoCommand = ''
+        refuse() {
+          local log="$TMPDIR/$1.log"
+          if (
+            if [ -n "$2" ]; then
+              export CRABBY_SETTINGS="$2"
+            fi
+            export CRABBY_TRASH_GUIDES="$3"
+            cargoWithProfile build --locked --package "$4"
+          ) >"$log" 2>&1; then
+            echo "the build accepted the case $1"
+            return 1
+          fi
+          if ! grep -qF -- "$5" "$log"; then
+            cat "$log"
+            echo "the build refused the case $1 without the message: $5"
+            return 1
+          fi
+          echo "the build refused the case $1"
+        }
+      ''
+      + lib.concatMapStrings (case: ''
+        refuse ${
+          lib.escapeShellArgs [
+            case.name
+            case.settings
+            case.guides
+            case.crate
+            case.message
+          ]
+        }
+      '') refusalCases;
+    }
+  );
 
   lintSource = lib.fileset.toSource {
     inherit root;
@@ -397,108 +498,7 @@ in
       ];
     };
 
-    settings-refuse-extra-root = refusedSettingsWith "extra-root" {
-      tls.extra-roots = [ "${testAuthority}/plain.txt" ];
-    } "has no valid PEM certificate";
-
-    settings-refuse-broken-extra-root = refusedSettingsWith "broken-extra-root" {
-      tls.extra-roots = [ "${testAuthority}/broken.pem" ];
-    } "has no valid PEM certificate";
-
-    settings-refuse-addon-configuration = refusedSettings "addon-configuration" {
-      sources.stremio = [
-        {
-          name = "configured";
-          url = "https://torrentio.strem.fun/torbox%3Dabc";
-        }
-      ];
-    };
-
-    settings-refuse-zero-indexer-requests = refusedSettingsWith "zero-indexer-requests" {
-      sources.newznab = [
-        {
-          name = "limited";
-          url = "https://indexer.example.org/api";
-          api-key = true;
-          concurrent-requests = 0;
-        }
-      ];
-    } "sources.newznab.concurrent-requests: must be from 1 to 64";
-
-    settings-refuse-large-cached-score = refusedSettingsWith "large-cached-score" {
-      trash.cached-score = 100001;
-    } "trash.cached-score: must be from 0 to 100000";
-
-    settings-refuse-torbox-addon = refusedSettings "torbox-addon" {
-      sources.stremio = [
-        {
-          name = "dotted";
-          url = "https://stremio.torbox.app./manifest.json";
-        }
-      ];
-    };
-
-    settings-refuse-credential-host-pattern = refusedSettings "credential-host-pattern" {
-      torbox.credential-hosts = [
-        "api.torbox.app"
-        "search-api.torbox.app"
-        "news.torbox.app"
-        "*.torbox.app"
-      ];
-    };
-
-    settings-refuse-search-on-api-host = refusedSettingsWith "search-on-api-host" {
-      torbox.search-url = "https://api.torbox.app/search";
-    } "must have a host other than the host of torbox.api-url";
-
-    settings-refuse-browser-user-agent = refusedSettingsWith "browser-user-agent" {
-      user-agents.indexer-manager = "Mozilla/5.0 (X11; Linux x86_64)";
-    } "must start with the product name, a slash and a version of numbers and dots";
-
-    settings-refuse-unknown-profile = refusedSettings "unknown-profile" {
-      trash.profiles.movie.en-1080p = "missing-profile";
-    };
-
-    settings-refuse-german-profile-for-english = refusedSettings "german-profile-for-english" {
-      trash.profiles.movie.en-1080p = "german-hd-bluray-web";
-    };
-
-    settings-refuse-anime-profile-for-series = refusedSettings "anime-profile-for-series" {
-      trash.profiles.series.en-1080p = "anime-remux-1080p";
-    };
-
-    trash-refuse-unknown-condition =
-      refusedTrash "unknown-condition"
-        "sed -i 's/ResolutionSpecification/YearSpecification/' $out/radarr/cf/x265-hd.json"
-        "unknown condition type YearSpecification";
-
-    trash-refuse-bad-expression =
-      refusedTrash "bad-expression" "sed -i 's/HEVC(/HEVC((/' $out/sonarr/cf/x265-hd.json"
-        "the regular expression does not compile";
-
-    trash-refuse-unbalanced-expression =
-      refusedTrashEdit "unbalanced-expression" "radarr/cf/x265-hd.json"
-        ''.specifications[0].fields.value = "x265)|(HEVC"''
-        "the regular expression does not compile";
-
-    trash-refuse-empty-expression =
-      refusedTrashEdit "empty-expression" "radarr/cf/x265-hd.json"
-        ''.specifications[0].fields.value = ""''
-        "the regular expression is empty";
-
-    trash-refuse-unknown-language =
-      refusedTrashEdit "unknown-language" "radarr/cf/german-dl.json"
-        ''(.specifications[] | select(.implementation == "LanguageSpecification") | .fields.value) = 9999''
-        "the value 9999 is not valid";
-
-    trash-refuse-unknown-quality =
-      refusedTrashEdit "unknown-quality" "radarr/quality-profiles/hd-bluray-web.json"
-        ''.items[0].name = "NoSuchQuality"''
-        "names unknown quality NoSuchQuality";
-
-    trash-refuse-duplicate-format =
-      refusedTrash "duplicate-format" "cp $out/radarr/cf/x265-hd.json $out/radarr/cf/zz-duplicate.json"
-        "more than one format with the id";
+    inherit refusals;
 
     lint =
       pkgs.runCommand "crabby-streams-lint"

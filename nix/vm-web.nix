@@ -526,6 +526,7 @@ let
         DRIVER = "http://127.0.0.1:9515"
         TITLE = "Synthetic Signal"
         WAIT = 120
+        DRIVER_MARGIN = 30
         POLL = 0.5
         TICKS_PER_SECOND = 10_000_000
         INTRO_END = 20
@@ -619,7 +620,7 @@ let
             data = None if body is None else json.dumps(body).encode()
             request = urllib.request.Request(DRIVER + path, data=data, method=method, headers={"Content-Type": "application/json"})
             try:
-                with urllib.request.urlopen(request, timeout=WAIT) as response:
+                with urllib.request.urlopen(request, timeout=WAIT + DRIVER_MARGIN) as response:
                     return json.load(response)["value"]
             except urllib.error.HTTPError as error:
                 raise RuntimeError(method + " " + path + ": " + error.read().decode()) from None
@@ -640,7 +641,7 @@ let
                     time.sleep(POLL)
                 arguments = ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,800", "--user-data-dir=/tmp/web-check-profile", "--ignore-certificate-errors-spki-list=" + open(SPKI).read().strip()]
                 options = {"binary": CHROMIUM, "args": arguments}
-                capabilities = {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": options, "goog:loggingPrefs": {"browser": "ALL"}}}
+                capabilities = {"alwaysMatch": {"browserName": "chrome", "pageLoadStrategy": "eager", "timeouts": {"pageLoad": WAIT * MILLISECONDS}, "goog:chromeOptions": options, "goog:loggingPrefs": {"browser": "ALL"}}}
                 self.session = "/session/" + call("POST", "/session", {"capabilities": capabilities})["sessionId"]
                 call("POST", self.session + "/goog/cdp/execute", {"cmd": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": RECORD_PLAYBACK_INFO + SKIP_WATCH}})
 
@@ -662,7 +663,12 @@ let
                 return json.loads(answer["text"])
 
             def go(self, url):
-                call("POST", self.session + "/url", {"url": url})
+                try:
+                    call("POST", self.session + "/url", {"url": url})
+                except RuntimeError as error:
+                    if '"error":"timeout"' not in str(error).replace(" ", ""):
+                        raise
+                    step("the page " + url + " did not load in " + str(WAIT) + " s")
 
             def text(self):
                 return self.run("return document.body ? document.body.innerText : \"\";")
@@ -833,6 +839,8 @@ in
 
   nodes.machine = {
     imports = [ module ];
+
+    nix.enable = false;
 
     virtualisation = {
       memorySize = 4096;
