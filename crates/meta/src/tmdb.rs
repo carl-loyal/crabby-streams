@@ -470,6 +470,7 @@ fn credits(value: &Value) -> Vec<Credit> {
             profile: optional(person, "profile_path"),
         });
     }
+    found.shrink_to_fit();
     found
 }
 
@@ -516,9 +517,11 @@ pub fn details(
     let mut seen_studios = HashSet::new();
     studios.retain(|studio| seen_studios.insert(studio.clone()));
     let related = |name: &str| -> Vec<Summary> {
-        nested(value, name, "results")
+        let mut found: Vec<Summary> = nested(value, name, "results")
             .filter_map(|item| summary(item, Some(kind), None))
-            .collect()
+            .collect();
+        found.shrink_to_fit();
+        found
     };
     Some(Details {
         tagline: pick(value, fallback, "tagline"),
@@ -614,6 +617,7 @@ pub fn person(value: &Value, fallback: Option<&Value>) -> Option<Person> {
     let mut seen = HashSet::new();
     known_for.retain(|item| seen.insert(item.key));
     known_for.truncate(MAX_KNOWN_FOR);
+    known_for.shrink_to_fit();
     Some(Person {
         id: number(value, "id")?,
         name: text(value, "name"),

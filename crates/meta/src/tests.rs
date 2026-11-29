@@ -1053,6 +1053,11 @@ fn the_metadata_caches_hold_the_configured_number_of_entries() {
     let value = json!({"id": 1, "title": "Title 1"});
     let details =
         Arc::new(tmdb::details(&value, Kind::Movie, None, Language::En).expect("the details"));
+    let season = Arc::new(
+        tmdb::season(&json!({"season_number": 1, "episodes": []}), 1, None).expect("the season"),
+    );
+    let person =
+        Arc::new(tmdb::person(&json!({"id": 9, "name": "Pat"}), None).expect("the person"));
     let entries = u32::try_from(crabby_config::cache::METADATA_ENTRIES).expect("a small capacity");
     for id in 0..=entries {
         meta.details.insert(
@@ -1061,7 +1066,13 @@ fn the_metadata_caches_hold_the_configured_number_of_entries() {
             NOW,
         );
         meta.anime_flags.insert(ItemKey::Movie(id), false, NOW);
+        meta.seasons
+            .insert((id, 1, Language::En), Arc::clone(&season), NOW);
+        meta.people
+            .insert((id, Language::En), Arc::clone(&person), NOW);
     }
+    assert_eq!(meta.seasons.len(), crabby_config::cache::METADATA_ENTRIES);
+    assert_eq!(meta.people.len(), crabby_config::cache::METADATA_ENTRIES);
     assert_eq!(meta.details.len(), crabby_config::cache::METADATA_ENTRIES);
     assert_eq!(
         meta.anime_flags.len(),
