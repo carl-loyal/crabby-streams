@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use crabby_config::sources;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::Error;
 use crate::date::rfc2822;
@@ -16,6 +18,10 @@ const TV_CATEGORY: &str = "5000";
 const IMDB_PREFIX: &str = "tt";
 const SECONDS_PER_HOUR: f64 = 3600.0;
 const HTTP_OK: u16 = 200;
+const TOO_MANY_REQUESTS: u16 = 429;
+const INDEXER_ERROR: &str = "indexer error ";
+const FINAL_CODE_CLASSES: [char; 2] = ['1', '5'];
+const ID_PHASE_SHARE: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {
@@ -230,7 +236,7 @@ pub fn parse(
     while let Some(tag) = tags.next() {
         if tag.name.eq_ignore_ascii_case("error") {
             let code = xml::attribute(tag.body, "code").unwrap_or_default();
-            return Err(Error::Api(format!("indexer error {code}")));
+            return Err(Error::Api(format!("{INDEXER_ERROR}{code}")));
         }
         if tag.name.eq_ignore_ascii_case("channel") {
             channel = true;
@@ -275,6 +281,17 @@ async fn fetch<H: Http>(
     .map_err(|_| Error::Malformed("the feed parser stopped"))?
 }
 
+fn ends_search(error: &Error) -> bool {
+    match error {
+        Error::Status(TOO_MANY_REQUESTS) | Error::RateLimited => true,
+        Error::Api(text) => text
+            .strip_prefix(INDEXER_ERROR)
+            .and_then(|code| code.chars().next())
+            .is_some_and(|class| FINAL_CODE_CLASSES.contains(&class)),
+        _ => false,
+    }
+}
+
 pub async fn search<H: Http>(
     http: &Arc<H>,
     endpoint: &Endpoint,
@@ -282,8 +299,16 @@ pub async fn search<H: Http>(
     now: i64,
     sink: &Sink,
 ) -> Result<(), Error> {
+    let started = Instant::now();
+    let id_budget = sources::SOURCE_TIMEOUT / ID_PHASE_SHARE;
     let mut last_error = None;
-    for requests in id_phases(query).into_iter().chain([text_requests(query)]) {
+    let phases = id_phases(query);
+    let id_count = phases.len();
+    for (index, requests) in phases.into_iter().chain([text_requests(query)]).enumerate() {
+        let later_id_phase = index > 0 && index < id_count;
+        if later_id_phase && started.elapsed() > id_budget {
+            continue;
+        }
         let mut phase = JoinSet::new();
         for parameters in requests {
             let http = Arc::clone(http);
@@ -297,15 +322,22 @@ pub async fn search<H: Http>(
             });
         }
         let mut found = false;
+        let mut stop = false;
         while let Some(joined) = phase.join_next().await {
             match joined {
                 Ok(Ok(count)) => found |= count > 0,
-                Ok(Err(error)) => last_error = Some(error),
+                Ok(Err(error)) => {
+                    stop |= ends_search(&error);
+                    last_error = Some(error);
+                }
                 Err(_) => last_error = Some(Error::Malformed("the feed request stopped")),
             }
         }
         if found {
             return Ok(());
+        }
+        if stop {
+            break;
         }
     }
     last_error.map_or(Ok(()), Err)

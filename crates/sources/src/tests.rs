@@ -527,6 +527,76 @@ async fn a_text_search_follows_an_empty_id_search() {
     assert_eq!(mock.calls().len(), 6);
 }
 
+struct Delayed {
+    calls: Mutex<Vec<Call>>,
+    delay: Duration,
+}
+
+impl Http for Delayed {
+    async fn send(&self, call: Call) -> Result<Reply, Error> {
+        self.calls.lock().expect("the calls").push(call.clone());
+        tokio::time::sleep(self.delay).await;
+        Ok(if parameter(&call, "q").is_some() {
+            reply(200, TORZNAB_FEED)
+        } else {
+            reply(200, "<rss><channel></channel></rss>")
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_indexer_skips_the_second_id_search() {
+    let delayed = Arc::new(Delayed {
+        calls: Mutex::new(Vec::new()),
+        delay: crabby_config::sources::SOURCE_TIMEOUT / 3 + Duration::from_millis(100),
+    });
+    let sink = Sink::default();
+    torznab::search(&delayed, &indexer(), &episode_query(), NOW, &sink)
+        .await
+        .expect("releases");
+    assert!(!take(&sink).is_empty());
+    let calls = delayed.calls.lock().expect("the calls").clone();
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|call| parameter(call, "imdbid").is_none()));
+}
+
+#[tokio::test]
+async fn a_limit_error_ends_the_search() {
+    let limited = Mock::new(|_| reply(429, ""));
+    let sink = Sink::default();
+    assert_eq!(
+        torznab::search(&limited, &indexer(), &episode_query(), NOW, &sink).await,
+        Err(Error::Status(429))
+    );
+    assert_eq!(limited.calls().len(), 2);
+    let quota = Mock::new(|_| {
+        reply(
+            200,
+            r#"<error code="500" description="Request limit reached"/>"#,
+        )
+    });
+    assert!(
+        torznab::search(&quota, &indexer(), &episode_query(), NOW, &sink)
+            .await
+            .is_err()
+    );
+    assert_eq!(quota.calls().len(), 2);
+    let parameter_error = Mock::new(|call| {
+        if parameter(call, "q").is_some() {
+            reply(200, TORZNAB_FEED)
+        } else {
+            reply(
+                200,
+                r#"<error code="201" description="Incorrect parameter"/>"#,
+            )
+        }
+    });
+    torznab::search(&parameter_error, &indexer(), &episode_query(), NOW, &sink)
+        .await
+        .expect("releases");
+    assert_eq!(parameter_error.calls().len(), 6);
+}
+
 #[tokio::test]
 async fn an_imdb_search_follows_an_empty_tvdb_search() {
     let mock = Mock::new(|call| {
