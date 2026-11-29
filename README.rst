@@ -77,8 +77,9 @@ the next time. When the server only shows an item, or when it prepares the
 next episode, it uses the order above.
 
 If the server streams a Usenet release directly and articles of the release
-are missing, the server adds the release to the TorBox account if the
-release has PAR2 recovery files. TorBox can then repair the release.
+are missing, the server adds the release to the TorBox account if the news
+server has the PAR2 recovery files of the release. TorBox then repairs the
+release, and the server tries the next release.
 
 If the identity provider or a source uses a private certificate authority,
 give the PEM files of the authority in ``tls.extra-roots``. A file can have

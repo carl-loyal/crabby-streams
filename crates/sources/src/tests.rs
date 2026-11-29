@@ -2040,14 +2040,12 @@ async fn an_uncached_nzb_streams_from_the_news_server() {
     assert_eq!(mock.count("usenet/checkcached"), 1);
 }
 
-#[tokio::test]
-async fn missing_articles_with_recovery_data_go_to_torbox() {
-    let directory = TestDirectory::new();
+fn repair_mock() -> Arc<Mock> {
     let recovery = String::from(
         " <file poster=\"p\" date=\"1\" subject=\"&quot;Movie.2020.vol00+01.par2&quot; yEnc (1/1)\">\n  <segments><segment bytes=\"10\" number=\"1\">par2@test</segment></segments>\n </file>\n</nzb>",
     );
     let nzb = movie_nzb().replace("</nzb>", &recovery);
-    let mock = Mock::new(move |call| {
+    Mock::new(move |call| {
         let url = call.url.as_str();
         if url.starts_with("https://indexer.example.org/") {
             reply(200, nzb.clone())
@@ -2057,24 +2055,58 @@ async fn missing_articles_with_recovery_data_go_to_torbox() {
             data(json!({"usenetdownload_id": 9, "hash": "h", "auth_id": "x"}))
         } else if url.ends_with("usenet/mylist") {
             data(
-                json!({"id": 9, "hash": "h", "download_present": true, "files": [{"id": 1, "name": MOVIE_NAME, "size": 5}]}),
+                json!({"id": 9, "hash": "h", "download_state": "downloading", "download_present": false, "files": []}),
             )
-        } else if url.ends_with("usenet/requestdl") {
-            data(json!("https://cdn.example.org/usenet"))
         } else {
             reply(404, "")
         }
-    });
-    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1])), None, 2));
+    })
+}
+
+fn news_with_recovery(present: bool) -> Arc<NewsMock> {
+    let news = news_with(&[1]);
+    if present {
+        news.articles
+            .lock()
+            .expect("articles")
+            .insert("par2@test".to_owned(), b"recovery".to_vec());
+    }
+    news
+}
+
+#[tokio::test]
+async fn missing_articles_with_recovery_data_are_added_for_repair_and_skipped() {
+    let directory = TestDirectory::new();
+    let mock = repair_mock();
+    let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(true)), None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
-    let link = resolver
+    let result = resolver
         .resolve(&movie_release(), Wanted::Movie, NOW)
         .await
-        .expect("a source")
-        .into_link()
-        .expect("a link");
-    assert_eq!(link.download, 9);
+        .map(Resolved::into_link);
+    assert_eq!(result, Err(Error::Repairing));
     assert_eq!(mock.count("usenet/createusenetdownload"), 1);
+    assert_eq!(mock.count("usenet/mylist"), 0);
+    let again = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW + 60)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(again, Err(Error::Repairing));
+    assert_eq!(mock.count("usenet/createusenetdownload"), 1);
+}
+
+#[tokio::test]
+async fn missing_articles_with_lost_recovery_data_refuse_the_release() {
+    let directory = TestDirectory::new();
+    let mock = repair_mock();
+    let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(false)), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
+    let result = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(result, Err(Error::Incomplete(1)));
+    assert_eq!(mock.count("usenet/createusenetdownload"), 0);
 }
 
 #[tokio::test]

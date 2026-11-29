@@ -424,8 +424,15 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             let hint = found.filename.as_deref();
             match direct(pool, &nzb, wanted, hint).await {
                 Ok(direct) => return Ok(Usenet::Direct(direct)),
-                Err(error @ Error::Incomplete(_)) if stored.is_none() && !repairable(&nzb) => {
-                    return Err(error);
+                Err(error @ Error::Incomplete(_)) => {
+                    if stored.is_some() {
+                        return Err(Error::Repairing);
+                    }
+                    if !repairable(pool, &nzb).await {
+                        return Err(error);
+                    }
+                    self.create_usenet(found, identity, nzb, false, now).await?;
+                    return Err(Error::Repairing);
                 }
                 Err(_) => {}
             }

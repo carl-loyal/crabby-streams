@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crabby_egress::Bytes;
 use crabby_usenet::{
     Connect, Error as UsenetError, Kind, Media, Pool, missing, open, recovery_blocks, sets,
+    stat_all,
 };
 
 use crate::Error;
@@ -52,8 +53,17 @@ impl<C: Connect> Direct<C> {
     }
 }
 
-pub fn repairable(nzb: &[u8]) -> bool {
-    parse_nzb(&String::from_utf8_lossy(nzb)).is_ok_and(|files| recovery_blocks(&files) > 0)
+pub async fn repairable<C: Connect>(pool: &Arc<Pool<C>>, nzb: &[u8]) -> bool {
+    let Ok(files) = parse_nzb(&String::from_utf8_lossy(nzb)) else {
+        return false;
+    };
+    let ids: Vec<String> = files
+        .iter()
+        .filter(|file| recovery_blocks(std::slice::from_ref(file)) > 0)
+        .filter_map(|file| file.segments.first().map(|segment| segment.id.clone()))
+        .collect();
+    let count = ids.len();
+    count > 0 && stat_all(pool, ids).await.is_ok_and(|gone| gone < count)
 }
 
 pub async fn direct<C: Connect>(
