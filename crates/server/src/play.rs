@@ -735,7 +735,7 @@ async fn ranges<U: Upstream>(
     spans: Arc<Spans>,
     wanted: Vec<Range<u64>>,
     cancel: &AtomicBool,
-) -> Result<Vec<Bytes>, crabby_media::Error> {
+) -> Result<Vec<Bytes>, crabby_pipeline::Error> {
     let permits = Arc::new(Semaphore::new(PARALLEL_RANGES));
     let mut tasks = JoinSet::new();
     let count = wanted.len();
@@ -766,17 +766,26 @@ async fn ranges<U: Upstream>(
                     return Ok(found);
                 };
                 let (position, data) = done
-                    .map_err(|error| crabby_media::Error::Io(error.to_string()))?
-                    .map_err(|error| crabby_media::Error::Io(error.to_string()))?;
+                    .map_err(|error| crabby_pipeline::Error::Upstream(error.to_string()))??;
                 found[position] = data;
             }
             _ = check.tick() => {
                 if cancel.load(Ordering::Relaxed) {
-                    return Err(crabby_media::Error::Cancelled);
+                    return Err(crabby_pipeline::Error::Stopped);
                 }
             }
         }
     }
+}
+
+fn upstream_fault(error: &crabby_pipeline::Error) -> bool {
+    matches!(
+        error,
+        crabby_pipeline::Error::Upstream(_)
+            | crabby_pipeline::Error::RateLimited(_)
+            | crabby_pipeline::Error::Expired(_)
+            | crabby_pipeline::Error::Dead(_)
+    )
 }
 
 fn read_script<U: Upstream>(
@@ -788,18 +797,29 @@ fn read_script<U: Upstream>(
 ) -> Result<Script, crabby_media::Error> {
     let (upstream, spans) = source;
     let size = upstream.size();
+    let mut upstream_failed = false;
     let mut fetch = |wanted: &[Range<u64>]| {
-        runtime.block_on(ranges(
-            Arc::clone(upstream),
-            Arc::clone(spans),
-            wanted.to_vec(),
-            cancel,
-        ))
+        runtime
+            .block_on(ranges(
+                Arc::clone(upstream),
+                Arc::clone(spans),
+                wanted.to_vec(),
+                cancel,
+            ))
+            .map_err(|error| match error {
+                crabby_pipeline::Error::Stopped => crabby_media::Error::Cancelled,
+                other => {
+                    upstream_failed |= upstream_fault(&other);
+                    crabby_media::Error::Io(other.to_string())
+                }
+            })
     };
     let reason = match crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel) {
         Ok(crabby_media::Indexed::Read(script)) => return Ok(script),
         Ok(crabby_media::Indexed::Unusable(reason)) => reason.to_owned(),
-        Err(crabby_media::Error::Io(error)) => format!("a range read failed: {error}"),
+        Err(crabby_media::Error::Io(error)) if !upstream_failed => {
+            format!("a range read failed: {error}")
+        }
         Err(error) => return Err(error),
     };
     eprintln!(
