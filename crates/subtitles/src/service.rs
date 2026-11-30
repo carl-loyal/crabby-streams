@@ -676,6 +676,7 @@ mod tests {
         verified.matches.insert(Match::Year);
         let verified = prepare(vec![verified], Kind::Episode);
         assert_eq!(service.rank(&query, &verified).len(), 1);
+        assert_eq!(service.rank_below(&query, &verified).len(), 1);
     }
 
     #[test]
