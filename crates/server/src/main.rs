@@ -21,7 +21,7 @@ mod web;
 mod webui;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,7 +32,7 @@ use axum::http::StatusCode;
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
 use crabby_config::{Encoder, anime, credentials, library, media, oidc, usenet};
 use crabby_media::Hardware;
-use crabby_meta::{Live, Meta, Restored, Source};
+use crabby_meta::{FetchedMapping, Live, Meta, Restored, SavedMapping, Source, save_mapping};
 use crabby_sources::Resolver;
 use crabby_store::Store;
 use crabby_usenet::{NewsServer, Pool};
@@ -50,6 +50,7 @@ const USAGE_ERROR: u8 = 2;
 const STATE_VARIABLE: &str = "STATE_DIRECTORY";
 const DATABASE_FILE: &str = "state.sqlite";
 const METADATA_CACHE_FILE: &str = "metadata-cache.json";
+const MAPPING_FILE: &str = "anime-mapping.json";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const METADATA_RETRY: Duration = Duration::from_secs(600);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
@@ -294,10 +295,48 @@ async fn refresh_loop<T: Transport>(auth: Arc<Auth<T>>, stop: watch::Receiver<bo
     }
 }
 
-async fn refresh_mapping<S: Source>(meta: &Meta<S>) -> bool {
+fn seconds_until(due: i64, now: i64, limit: Duration) -> Duration {
+    Duration::from_secs(u64::try_from(due.saturating_sub(now)).unwrap_or(0)).min(limit)
+}
+
+async fn load_mapping<S: Source + Send + Sync + 'static>(
+    meta: Arc<Meta<S>>,
+    path: PathBuf,
+) -> Option<Duration> {
+    let loaded = tokio::task::spawn_blocking(move || meta.load_mapping(&path)).await;
+    match loaded {
+        Ok(Ok(SavedMapping { entries, modified })) if entries > 0 => {
+            eprintln!("{NAME}: loaded the saved anime mapping with {entries} entries");
+            let due = modified.saturating_add(
+                i64::try_from(anime::MAPPING_REFRESH.as_secs()).unwrap_or(i64::MAX),
+            );
+            Some(seconds_until(due, web::now(), anime::MAPPING_REFRESH))
+        }
+        Ok(Ok(_)) => None,
+        Ok(Err(error)) if error.missing() => None,
+        Ok(Err(error)) => {
+            eprintln!("{NAME}: the saved anime mapping cannot be loaded: {error}");
+            None
+        }
+        Err(error) => {
+            eprintln!("{NAME}: the anime mapping load stopped: {error}");
+            None
+        }
+    }
+}
+
+async fn refresh_mapping<S: Source>(meta: &Meta<S>, path: &Path) -> bool {
     match meta.refresh_mapping().await {
-        Ok(count) => {
-            eprintln!("{NAME}: the anime mapping has {count} entries");
+        Ok(FetchedMapping { entries, bytes }) => {
+            eprintln!("{NAME}: the anime mapping has {entries} entries");
+            let path = path.to_owned();
+            match tokio::task::spawn_blocking(move || save_mapping(&path, &bytes)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("{NAME}: the anime mapping cannot be saved: {error}");
+                }
+                Err(error) => eprintln!("{NAME}: the anime mapping save stopped: {error}"),
+            }
             true
         }
         Err(error) => {
@@ -307,7 +346,11 @@ async fn refresh_mapping<S: Source>(meta: &Meta<S>) -> bool {
     }
 }
 
-async fn refresh_libraries<S: Source>(meta: &Meta<S>, store: &Store) -> bool {
+async fn refresh_libraries<S: Source>(
+    meta: &Meta<S>,
+    store: &Store,
+    mapping: &mut watch::Receiver<bool>,
+) -> bool {
     let now = web::now();
     let complete = match meta.refresh_libraries(now).await {
         Ok(counts) => {
@@ -326,6 +369,7 @@ async fn refresh_libraries<S: Source>(meta: &Meta<S>, store: &Store) -> bool {
     if let Err(error) = store.prune_failures(now).await {
         eprintln!("{NAME}: the failure marks cannot be pruned: {error}");
     }
+    let _ = mapping.wait_for(|attempted| *attempted).await;
     let warmed = meta.warm_releases(web::now()).await;
     eprintln!("{NAME}: loaded the release dates of {warmed} movies");
     complete
@@ -357,9 +401,7 @@ impl Backoff {
 
 fn first_library_refresh<S: Source>(meta: &Meta<S>) -> Duration {
     let now = web::now();
-    let wait = Duration::from_secs(
-        u64::try_from(meta.libraries_due(now).saturating_sub(now)).unwrap_or(0),
-    );
+    let wait = seconds_until(meta.libraries_due(now), now, library::REFRESH);
     if !wait.is_zero() {
         eprintln!(
             "{NAME}: the saved libraries are used until the refresh in {} seconds",
@@ -369,41 +411,46 @@ fn first_library_refresh<S: Source>(meta: &Meta<S>) -> Duration {
     wait
 }
 
-async fn metadata_loop<S: Source + Send + Sync + 'static>(
+async fn mapping_loop<S: Source>(
+    meta: Arc<Meta<S>>,
+    path: PathBuf,
+    first: Duration,
+    attempted: watch::Sender<bool>,
+) {
+    let mut mapping =
+        tokio::time::interval_at(tokio::time::Instant::now() + first, anime::MAPPING_REFRESH);
+    mapping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut retry = Backoff::new(anime::MAPPING_REFRESH);
+    loop {
+        mapping.tick().await;
+        if refresh_mapping(&meta, &path).await {
+            retry.reset();
+        } else {
+            mapping.reset_after(retry.next());
+        }
+        attempted.send_replace(true);
+    }
+}
+
+async fn library_loop<S: Source + Send + Sync + 'static>(
     meta: Arc<Meta<S>>,
     store: Arc<Store>,
     cache: PathBuf,
+    mut mapping: watch::Receiver<bool>,
 ) {
-    let mut mapping = tokio::time::interval(anime::MAPPING_REFRESH);
-    mapping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut libraries = tokio::time::interval_at(
         tokio::time::Instant::now() + first_library_refresh(&meta),
         library::REFRESH,
     );
     libraries.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    mapping.tick().await;
-    let mut mapping_retry = Backoff::new(anime::MAPPING_REFRESH);
-    let mut library_retry = Backoff::new(library::REFRESH);
-    if !refresh_mapping(&meta).await {
-        mapping.reset_after(mapping_retry.next());
-    }
+    let mut retry = Backoff::new(library::REFRESH);
     loop {
-        tokio::select! {
-            _ = libraries.tick() => {
-                if refresh_libraries(&meta, &store).await {
-                    library_retry.reset();
-                    save_metadata(Arc::clone(&meta), cache.clone()).await;
-                } else {
-                    libraries.reset_after(library_retry.next());
-                }
-            }
-            _ = mapping.tick() => {
-                if refresh_mapping(&meta).await {
-                    mapping_retry.reset();
-                } else {
-                    mapping.reset_after(mapping_retry.next());
-                }
-            }
+        libraries.tick().await;
+        if refresh_libraries(&meta, &store, &mut mapping).await {
+            retry.reset();
+            save_metadata(Arc::clone(&meta), cache.clone()).await;
+        } else {
+            libraries.reset_after(retry.next());
         }
     }
 }
@@ -449,6 +496,9 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));
     let metadata_cache = state.join(METADATA_CACHE_FILE);
     load_metadata(Arc::clone(&meta), metadata_cache.clone()).await;
+    let mapping_file = state.join(MAPPING_FILE);
+    let saved_mapping = load_mapping(Arc::clone(&meta), mapping_file.clone()).await;
+    let (mapping_attempted, mapping_ready) = watch::channel(saved_mapping.is_some());
     let sources = Arc::new(crabby_sources::Live::new(
         credentials.torbox_api_key,
         credentials.indexer_keys,
@@ -480,10 +530,17 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         stop: stop_receiver.clone(),
     };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));
-    let maintainer = tokio::spawn(metadata_loop(
+    let mapper = tokio::spawn(mapping_loop(
+        Arc::clone(&meta),
+        mapping_file,
+        saved_mapping.unwrap_or(Duration::ZERO),
+        mapping_attempted,
+    ));
+    let maintainer = tokio::spawn(library_loop(
         Arc::clone(&meta),
         Arc::clone(&store),
         metadata_cache.clone(),
+        mapping_ready,
     ));
     let cleaner = tokio::spawn(cleanup_loop(Arc::clone(&resolver)));
     let signals = tokio::spawn(async move {
@@ -509,6 +566,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         }
     }
     signals.abort();
+    mapper.abort();
     maintainer.abort();
     cleaner.abort();
     if tokio::time::timeout(SHUTDOWN_GRACE, &mut refresher)
@@ -518,6 +576,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         refresher.abort();
         eprintln!("{NAME}: the refresh did not stop in time");
     }
+    let _ = mapper.await;
     let _ = maintainer.await;
     let _ = cleaner.await;
     drop(resolver);

@@ -37,7 +37,7 @@ pub use skips::{
     MOVIES_PATH, MediaResponse, MovieLookup, SHOWS_PATH, SeriesResponse, ShowLookup, Skip,
     Timestamp, episode_marks, movie_marks,
 };
-pub use snapshot::{Restored, SnapshotError};
+pub use snapshot::{Restored, SavedMapping, SnapshotError, save_mapping};
 pub use time::{date, iso8601};
 pub use tmdb::{Live, Source};
 
@@ -103,6 +103,12 @@ struct NextUpContext<'a> {
     language: Language,
     today: &'a str,
     now: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchedMapping {
+    pub entries: usize,
+    pub bytes: Bytes,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1065,18 +1071,19 @@ impl<S: Source> Meta<S> {
         }
     }
 
-    pub async fn refresh_mapping(&self) -> Result<usize, Error> {
+    pub async fn refresh_mapping(&self) -> Result<FetchedMapping, Error> {
         let bytes = self.source.mapping().await?;
-        let mapping = tokio::task::spawn_blocking(move || Mapping::parse(&bytes))
+        let parsed = bytes.clone();
+        let mapping = tokio::task::spawn_blocking(move || Mapping::parse(&parsed))
             .await
             .map_err(|_| Error::Malformed("the mapping parser stopped"))?
             .map_err(|_| Error::Malformed("the mapping is not valid JSON"))?;
         if mapping.is_empty() {
             return Err(Error::Malformed("the mapping is empty"));
         }
-        let count = mapping.len();
+        let entries = mapping.len();
         write(&self.mapping, mapping);
-        Ok(count)
+        Ok(FetchedMapping { entries, bytes })
     }
 
     async fn list_page(

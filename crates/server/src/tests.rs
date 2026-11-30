@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tower::ServiceExt;
 
-use super::{router, web};
+use super::{router, seconds_until, web};
 use crate::app::{App, Backend};
 use crate::play::Playback;
 
@@ -1026,4 +1026,13 @@ async fn the_websocket_upgrades_over_a_real_connection() {
     let first: Value = serde_json::from_slice(&payload).expect("JSON");
     assert_eq!(first["MessageType"], json!("ForceKeepAlive"));
     server.abort();
+}
+
+#[test]
+fn a_saved_time_gives_the_wait_until_the_next_refresh() {
+    let limit = std::time::Duration::from_secs(100);
+    assert_eq!(seconds_until(150, 100, limit).as_secs(), 50);
+    assert!(seconds_until(50, 100, limit).is_zero());
+    assert_eq!(seconds_until(i64::MAX, i64::MIN, limit), limit);
+    assert!(seconds_until(i64::MIN, i64::MAX, limit).is_zero());
 }

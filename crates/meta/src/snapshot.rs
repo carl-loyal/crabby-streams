@@ -1,17 +1,19 @@
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufWriter};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use crabby_config::Language;
 use serde::{Deserialize, Serialize};
 
+use crate::anime::Mapping;
 use crate::key::{ItemKey, Kind, LibraryKind};
 use crate::library::{Libraries, Library, Localized};
 use crate::model::{Details, Genre, Person, Release, Season, Summary};
-use crate::{Meta, Source};
+use crate::{Meta, Source, write};
 
 const SNAPSHOT_FORMAT: u32 = 2;
 const FORMAT_WITHOUT_LIBRARIES: u32 = 1;
@@ -56,6 +58,12 @@ impl Snapshot {
             + self.anime_flags.len()
             + self.releases.len()
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedMapping {
+    pub entries: usize,
+    pub modified: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,6 +139,31 @@ fn language(code: &str) -> Option<Language> {
     Language::from_code(code)
 }
 
+fn write_private(
+    path: &Path,
+    fill: impl FnOnce(&mut BufWriter<File>) -> Result<(), SnapshotError>,
+) -> Result<(), SnapshotError> {
+    let partial = path.with_extension(PARTIAL_EXTENSION);
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(PRIVATE_FILE_MODE)
+        .open(&partial)?;
+    let mut writer = BufWriter::new(file);
+    fill(&mut writer)?;
+    let file = writer
+        .into_inner()
+        .map_err(io::IntoInnerError::into_error)?;
+    file.sync_all()?;
+    fs::rename(&partial, path)?;
+    Ok(())
+}
+
+pub fn save_mapping(path: &Path, bytes: &[u8]) -> Result<(), SnapshotError> {
+    write_private(path, |writer| Ok(writer.write_all(bytes)?))
+}
+
 fn stored_libraries(libraries: &Libraries) -> Vec<StoredLibrary> {
     LibraryKind::ALL
         .into_iter()
@@ -204,21 +237,21 @@ impl<S: Source> Meta<S> {
             releases: stored(self.releases.entries(now), |key| key),
             libraries: stored_libraries(&self.libraries()),
         };
-        let partial = path.with_extension(PARTIAL_EXTENSION);
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(PRIVATE_FILE_MODE)
-            .open(&partial)?;
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer(&mut writer, &snapshot)?;
-        let file = writer
-            .into_inner()
-            .map_err(io::IntoInnerError::into_error)?;
-        file.sync_all()?;
-        fs::rename(&partial, path)?;
+        write_private(path, |writer| Ok(serde_json::to_writer(writer, &snapshot)?))?;
         Ok(snapshot.len())
+    }
+
+    pub fn load_mapping(&self, path: &Path) -> Result<SavedMapping, SnapshotError> {
+        let modified = fs::metadata(path)?
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |age| i64::try_from(age.as_secs()).unwrap_or(i64::MAX));
+        let mapping = Mapping::parse(&fs::read(path)?)?;
+        let entries = mapping.len();
+        if entries > 0 {
+            write(&self.mapping, mapping);
+        }
+        Ok(SavedMapping { entries, modified })
     }
 
     pub fn load(&self, path: &Path, now: i64) -> Result<Restored, SnapshotError> {

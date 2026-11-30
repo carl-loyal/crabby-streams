@@ -159,6 +159,10 @@ in
     machine.wait_for_open_port(8096)
     cache = "/var/lib/private/crabby-streams/metadata-cache.json"
     machine.succeed(f"test $(stat -c %a {cache}) = 600")
+    machine.succeed("test $(stat -c %a /var/lib/private/crabby-streams/anime-mapping.json) = 600")
+    machine.wait_until_succeeds(
+        "journalctl -u crabby-streams | grep -q 'loaded the saved anime mapping with 1 entries'"
+    )
     machine.wait_until_succeeds(
         "journalctl -u crabby-streams | grep -q 'saved [0-9]* cached metadata entries'"
     )

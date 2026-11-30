@@ -277,7 +277,13 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         pausing: false,
     });
     let meta = Meta::new(Arc::clone(&mock));
-    assert_eq!(meta.refresh_mapping().await, Ok(4));
+    assert_eq!(
+        meta.refresh_mapping().await,
+        Ok(FetchedMapping {
+            entries: 4,
+            bytes: Bytes::from(MAPPING.as_bytes())
+        })
+    );
     assert_eq!(
         meta.anime_episode(100, 1, 14)
             .map(|(ids, numbering)| (ids.anidb, numbering)),
@@ -291,6 +297,52 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         pausing: false,
     }));
     assert!(empty.refresh_mapping().await.is_err());
+}
+
+#[test]
+fn a_saved_mapping_is_used_after_a_restart() {
+    let path =
+        std::env::temp_dir().join(format!("crabby-meta-{}-mapping.json", std::process::id()));
+    save_mapping(&path, MAPPING.as_bytes()).expect("the saved mapping");
+    let mode = std::fs::metadata(&path)
+        .expect("the mapping file")
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+    let meta = Meta::new(Mock::new(|_, _| None));
+    let saved = meta.load_mapping(&path).expect("the loaded mapping");
+    assert_eq!(saved.entries, 4);
+    let written = std::fs::metadata(&path)
+        .and_then(|file| file.modified())
+        .expect("the modification time")
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a time after 1970")
+        .as_secs();
+    assert_eq!(u64::try_from(saved.modified).ok(), Some(written));
+    assert_eq!(
+        meta.anime_episode(100, 1, 14)
+            .map(|(ids, numbering)| (ids.anidb, numbering)),
+        Some((Some(2), Numbering::Relative(2)))
+    );
+    save_mapping(&path, b"[]").expect("an empty mapping");
+    assert_eq!(
+        meta.load_mapping(&path).expect("the empty mapping").entries,
+        0
+    );
+    assert!(meta.anime_episode(100, 1, 14).is_some());
+    save_mapping(&path, b"not json").expect("a broken mapping");
+    assert!(matches!(
+        meta.load_mapping(&path),
+        Err(SnapshotError::Format(_))
+    ));
+    std::fs::remove_file(&path).expect("the removed mapping");
+    assert!(
+        meta.load_mapping(&path)
+            .expect_err("no mapping file")
+            .missing()
+    );
 }
 
 fn matrix(path: &str, query: &HashMap<String, String>) -> Option<Value> {
