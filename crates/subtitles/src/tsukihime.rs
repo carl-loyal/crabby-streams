@@ -288,53 +288,58 @@ fn matching_files<'a>(
         .iter()
         .filter(|(_, release)| in_season(release))
         .collect();
-    let found = numbered_files(video, &strict, episodes, Numbers::WithSeasonEpisode);
-    if !found.is_empty() || video.season == Some(SPECIALS_SEASON) {
-        return found;
+    let matched = numbered_files(video, &strict, episodes, Numbering::Wanted);
+    if !matched.is_empty() || video.season == Some(SPECIALS_SEASON) {
+        return matched;
     }
     let mut named = guessed
         .iter()
         .map(|(_, release)| release)
         .filter(|release| !release.episodes.is_empty())
         .map(|release| release.seasons.as_slice());
-    let one_numbering = named
-        .next()
-        .is_some_and(|first| first.len() == 1 && named.all(|seasons| seasons == first));
-    if !one_numbering {
-        return found;
-    }
+    let one_season = match named.next() {
+        Some(&[season]) if named.all(|seasons| seasons == [season]) => Some(season),
+        _ => None,
+    };
+    let Some(season) = one_season else {
+        return matched;
+    };
+    let numbering = if video.season.is_some_and(|wanted| season < wanted) {
+        Numbering::Joined
+    } else {
+        Numbering::Split
+    };
     let all: Vec<&(&Value, Release)> = guessed.iter().collect();
-    numbered_files(video, &all, episodes, Numbers::EntryOnly)
+    numbered_files(video, &all, episodes, numbering)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Numbers {
-    WithSeasonEpisode,
-    EntryOnly,
+enum Numbering {
+    Wanted,
+    Joined,
+    Split,
 }
 
 fn numbered_files<'a>(
     video: &Video,
     usable: &[&(&'a Value, Release)],
     episodes: Option<u32>,
-    numbers: Numbers,
+    numbering: Numbering,
 ) -> Vec<&'a Value> {
-    let found: Vec<u32> = usable
+    let numbers: Vec<u32> = usable
         .iter()
         .flat_map(|(_, release)| release.episodes.iter().copied())
         .collect();
-    let count = |wanted: u32| found.iter().filter(|number| **number == wanted).count();
-    let beyond_entry = episodes.is_some_and(|total| found.iter().any(|number| *number > total));
+    let count = |wanted: u32| numbers.iter().filter(|number| **number == wanted).count();
+    let beyond_entry = episodes.is_some_and(|total| numbers.iter().any(|number| *number > total));
     let continuous = beyond_entry
         && matches!(
             (video.anidb_episode, video.absolute_episode),
             (Some(anidb), Some(absolute))
-                if anidb != absolute && count(anidb) == 1 && count(absolute) > 0
+                if anidb != absolute && count(absolute) > 0 && count(anidb) <= count(absolute)
         );
-    let relative = video
-        .episode
-        .filter(|_| numbers == Numbers::WithSeasonEpisode);
-    let order = if continuous {
+    let relative = video.episode.filter(|_| numbering == Numbering::Wanted);
+    let order = if continuous || numbering == Numbering::Joined {
         [video.absolute_episode, video.anidb_episode, relative]
     } else {
         [video.anidb_episode, video.absolute_episode, relative]
@@ -343,12 +348,12 @@ fn numbered_files<'a>(
         .into_iter()
         .flatten()
         .find_map(|number| {
-            let found: Vec<&Value> = usable
+            let files: Vec<&Value> = usable
                 .iter()
                 .filter(|(_, release)| release.episodes.contains(&number))
                 .map(|(file, _)| *file)
                 .collect();
-            (!found.is_empty()).then_some(found)
+            (!files.is_empty()).then_some(files)
         })
         .unwrap_or_default()
 }
@@ -875,15 +880,19 @@ mod tests {
                 .map(filename)
                 .collect()
         };
-        let picked = chosen(Some(12));
-        assert!(picked.contains(&"[Group] Sintel Stories - 15.mkv".to_owned()));
-        assert!(picked.iter().all(|name| name.contains("- 15")));
+        assert_eq!(
+            chosen(Some(12)),
+            [
+                "[Group] Sintel Stories - 15.mkv",
+                "[Group] Sintel Stories - 15v2.mkv"
+            ]
+        );
         assert_eq!(chosen(Some(24)), ["[Group] Sintel Stories - 03.mkv"]);
         assert_eq!(chosen(None), ["[Group] Sintel Stories - 03.mkv"]);
     }
 
     #[test]
-    fn season_names_of_another_numbering_are_kept() {
+    fn a_split_season_is_found_by_the_anidb_number_without_extras() {
         let video = Video {
             season: Some(1),
             episode: Some(13),
@@ -904,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn the_files_of_the_wanted_season_win_over_other_numbers() {
+    fn files_without_a_season_win_and_a_mixed_pack_has_no_fallback() {
         let video = Video {
             season: Some(2),
             episode: Some(3),
@@ -1057,6 +1066,55 @@ mod tests {
             .map(filename)
             .collect();
         assert_eq!(chosen, ["[Group] Sintel Stories - 062.mkv"]);
+    }
+
+    #[test]
+    fn a_joined_season_is_found_by_the_absolute_number() {
+        let video = Video {
+            season: Some(2),
+            episode: Some(3),
+            anidb_episode: Some(3),
+            absolute_episode: Some(15),
+            ..episode()
+        };
+        let files: Vec<Value> = (1..=24)
+            .map(|number| json!({"filename": format!("Sintel.Stories.S01E{number:02}.mkv")}))
+            .collect();
+        let chosen: Vec<String> = matching_files(&video, &files, "", None)
+            .into_iter()
+            .map(filename)
+            .collect();
+        assert_eq!(chosen, ["Sintel.Stories.S01E15.mkv"]);
+    }
+
+    #[test]
+    fn copies_in_two_qualities_are_still_a_continuous_batch() {
+        let video = Video {
+            season: Some(2),
+            episode: Some(3),
+            anidb_episode: Some(3),
+            absolute_episode: Some(15),
+            ..episode()
+        };
+        let files: Vec<Value> = ["1080p", "720p"]
+            .into_iter()
+            .flat_map(|quality| {
+                (1..=24).map(move |number| {
+                    json!({"filename": format!("[Group] Sintel Stories - {number:02} [{quality}].mkv")})
+                })
+            })
+            .collect();
+        let chosen: Vec<String> = matching_files(&video, &files, "", Some(12))
+            .into_iter()
+            .map(filename)
+            .collect();
+        assert_eq!(
+            chosen,
+            [
+                "[Group] Sintel Stories - 15 [1080p].mkv",
+                "[Group] Sintel Stories - 15 [720p].mkv"
+            ]
+        );
     }
 
     #[test]
