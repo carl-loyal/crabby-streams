@@ -473,7 +473,15 @@ impl External {
         opened: &Opened<M>,
         language: Language,
         wait: Wait,
+        now: i64,
     ) -> Option<Track> {
+        let flight_key = (opened.key, language, opened.release.identity.clone());
+        let failed = self.scripts.get(&flight_key).is_some_and(|known| {
+            matches!(known.peek(), Some(Ok(fetched)) if kept(&fetched, now) && fetched.script.is_none())
+        });
+        if failed {
+            return None;
+        }
         let searched = searched(flight, wait.duration()).await?;
         let below = below_minimum(&opened.info, language);
         let (_, ranked) = ranked(&self.service, &searched, &opened.release, language, below);

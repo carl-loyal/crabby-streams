@@ -18,6 +18,7 @@ use crate::app::{App, Backend, Viewer};
 use crate::external;
 use crate::items;
 use crate::play::{Opened, Play};
+use crate::playback;
 use crate::web;
 
 type Media<B> = <<B as Backend>::Releases as crate::play::Releases>::Media;
@@ -474,7 +475,8 @@ pub async fn subtitle<B: Backend>(
         Err(status) => return status.into_response(),
     };
     if let Some(language) = external::language(index) {
-        let Some(format) = TextFormat::from_name(format).filter(|_| language == viewer.language)
+        let Some(text_format) =
+            TextFormat::from_name(format).filter(|_| language == viewer.language)
         else {
             return StatusCode::NOT_FOUND.into_response();
         };
@@ -485,15 +487,28 @@ pub async fn subtitle<B: Backend>(
         {
             Ok(script) => {
                 let shift = Duration::from_micros(ticks / TICKS_PER_MICROSECOND);
-                let data = crabby_media::render(&script, format, shift);
-                bytes(&format!("{}{TEXT_CHARSET}", format.mime_type()), data)
+                let data = crabby_media::render(&script, text_format, shift);
+                bytes(&format!("{}{TEXT_CHARSET}", text_format.mime_type()), data)
             }
             Err(error) => {
                 eprintln!("{}: an external subtitle failed: {error}", crate::NAME);
-                StatusCode::NOT_FOUND.into_response()
+                match playback::embedded_fallback(&opened, &viewer) {
+                    Some(fallback) => embedded(&app, &opened, fallback, format, ticks).await,
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
             }
         };
     }
+    embedded(&app, &opened, index, format, ticks).await
+}
+
+async fn embedded<B: Backend>(
+    app: &App<B>,
+    opened: &Arc<Opened<Media<B>>>,
+    index: usize,
+    format: &str,
+    ticks: u64,
+) -> Response {
     let Some(text) = opened
         .info
         .streams
@@ -512,7 +527,7 @@ pub async fn subtitle<B: Backend>(
         if text {
             return StatusCode::NOT_FOUND.into_response();
         }
-        return match app.play.image_subtitle(&opened, index).await {
+        return match app.play.image_subtitle(opened, index).await {
             Ok(data) => bytes(BINARY_TYPE, data),
             Err(error) => {
                 eprintln!("{}: an image subtitle failed: {error}", crate::NAME);
@@ -523,7 +538,7 @@ pub async fn subtitle<B: Backend>(
     let Some(format) = TextFormat::from_name(format).filter(|_| text) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match app.play.script(&opened, index).await {
+    match app.play.script(opened, index).await {
         Ok(script) => {
             let shift = Duration::from_micros(ticks / TICKS_PER_MICROSECOND);
             let data = crabby_media::render(&script, format, shift);

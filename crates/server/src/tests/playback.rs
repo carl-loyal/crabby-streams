@@ -2347,8 +2347,52 @@ async fn only_the_language_of_the_viewer_is_served() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_download_gives_the_subtitle_of_the_file() {
+    let (client, _, downloads) = subtitle_client(Failing::Download).await;
+    client.harness.releases.dubbed.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert_eq!(
+        source["DefaultSubtitleStreamIndex"],
+        json!(external::FIRST_INDEX)
+    );
+    let response = client
+        .fetch(
+            "GET",
+            &format!(
+                "/Videos/{item}/{item}/Subtitles/{}/Stream.vtt",
+                external::FIRST_INDEX
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let embedded = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.vtt"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .expect("a body"),
+        axum::body::to_bytes(embedded.into_body(), BODY_LIMIT)
+            .await
+            .expect("a body")
+    );
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_none());
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_download_is_remembered_for_a_while() {
     let (client, _, downloads) = subtitle_client(Failing::Download).await;
+    client.harness.releases.bare.store(true, Ordering::SeqCst);
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;

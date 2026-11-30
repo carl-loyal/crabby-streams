@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use crabby_config::Language;
 use crabby_media::{
     Allow, AudioPlan, Decision, DeliveryMethod, DeviceProfile, Kind, MediaInfo, Method, Preference,
     ProfileType, Request, StreamInfo, SubtitleDelivery, Unplayable, VideoPlan, container_names,
@@ -19,7 +20,6 @@ use crate::external::{self, Track};
 use crate::items::{self, TICKS_PER_SECOND};
 use crate::play::{Choice, Opened, Request as Remembered};
 use crate::web;
-use crabby_config::Language;
 
 const MAX_BODY: usize = 256 * 1024;
 const NO_STREAM: i64 = -1;
@@ -335,6 +335,29 @@ fn deliveries(
     found
 }
 
+fn preference<'a, M>(opened: &'a Opened<M>, viewer: &Viewer) -> Preference<'a> {
+    Preference {
+        language: viewer.language,
+        anime: opened.anime,
+        anime_audio: viewer.anime_audio,
+        original_language: opened.original_language.as_deref(),
+    }
+}
+
+pub fn embedded_fallback<M>(opened: &Opened<M>, viewer: &Viewer) -> Option<usize> {
+    let index = default_tracks(&opened.info, &preference(opened, viewer)).subtitle?;
+    opened
+        .info
+        .streams
+        .iter()
+        .any(|stream| {
+            stream.index == index
+                && !crabby_media::is_forced(stream)
+                && same_language(stream.language.as_deref(), viewer.language.code())
+        })
+        .then_some(index)
+}
+
 fn replaceable(info: &MediaInfo, index: usize) -> bool {
     info.streams
         .iter()
@@ -609,15 +632,7 @@ pub async fn playback_info<B: Backend>(
             return failure(NO_COMPATIBLE_STREAM);
         }
     };
-    let defaults = default_tracks(
-        &opened.info,
-        &Preference {
-            language: viewer.language,
-            anime: opened.anime,
-            anime_audio: viewer.anime_audio,
-            original_language: opened.original_language.as_deref(),
-        },
-    );
+    let defaults = default_tracks(&opened.info, &preference(&opened, &viewer));
     let mut request = Request::new(&asked.profile);
     request.audio = asked.audio.unwrap_or(defaults.audio);
     request.max_bitrate = asked.max_bitrate.or(asked.profile.max_streaming_bitrate);
@@ -635,7 +650,7 @@ pub async fn playback_info<B: Backend>(
     let replaced = defaults
         .subtitle
         .filter(|index| replaceable(&opened.info, *index));
-    let shown = if wanted { None } else { replaced };
+    let shown = if wanted { defaults.subtitle } else { replaced };
     let whole_file = asked.profiled
         && asked.subtitle.is_none()
         && search.is_some()
@@ -648,7 +663,7 @@ pub async fn playback_info<B: Backend>(
     };
     let track = app
         .subtitles
-        .track(search, &opened, viewer.language, wait)
+        .track(search, &opened, viewer.language, wait, now)
         .await;
     let preferred = match &track {
         Some(track) if wanted || whole_file => Some(track.index),
