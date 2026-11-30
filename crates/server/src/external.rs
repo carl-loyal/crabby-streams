@@ -19,7 +19,6 @@ use crabby_subtitles::{
 
 use crate::play::{Opened, SEARCH_LANGUAGE, absolute_number, year};
 
-pub const FIRST_INDEX: usize = 10_000;
 const SEARCHES_KEPT: usize = 256;
 const SCRIPTS_KEPT: usize = 32;
 const SEARCH_LIFETIME_SECONDS: i64 = 6 * 3600;
@@ -107,16 +106,8 @@ pub fn providers(keys: SubtitleKeys) -> Result<Vec<Box<dyn Provider>>, crabby_su
     Ok(providers)
 }
 
-pub fn index(language: Language) -> usize {
-    FIRST_INDEX
-        + Language::ALL
-            .iter()
-            .position(|known| *known == language)
-            .unwrap_or_default()
-}
-
-pub fn language(index: usize) -> Option<Language> {
-    Language::ALL.get(index.checked_sub(FIRST_INDEX)?).copied()
+pub fn index(info: &MediaInfo) -> usize {
+    info.streams.len()
 }
 
 const fn stream_language(language: Language) -> &'static str {
@@ -267,6 +258,7 @@ async fn fetch(
     search: Option<SearchFlight>,
     release: Found,
     language: Language,
+    index: usize,
     below: BelowMinimum,
 ) -> Option<(Arc<Script>, Track)> {
     let Some(searched) = searched(search, Wait::Search.duration()).await else {
@@ -288,7 +280,7 @@ async fn fetch(
         }
     };
     let track = Track {
-        index: index(language),
+        index,
         language,
         source: downloaded.scored.candidate.source,
         hearing_impaired: downloaded.scored.candidate.hearing_impaired,
@@ -349,9 +341,14 @@ pub fn format(profile: &DeviceProfile, profiled: bool) -> Option<String> {
         .find(|format| TextFormat::from_name(format).is_some_and(|text| text != TextFormat::Json))
 }
 
-fn text_stream(language: Language, title: Option<String>, hearing_impaired: bool) -> StreamInfo {
+fn text_stream(
+    index: usize,
+    language: Language,
+    title: Option<String>,
+    hearing_impaired: bool,
+) -> StreamInfo {
     StreamInfo {
-        index: index(language),
+        index,
         codec: CODEC.to_owned(),
         profile: None,
         language: Some(stream_language(language).to_owned()),
@@ -365,18 +362,16 @@ fn text_stream(language: Language, title: Option<String>, hearing_impaired: bool
 }
 
 pub fn stream(track: &Track) -> StreamInfo {
-    StreamInfo {
-        index: track.index,
-        ..text_stream(
-            track.language,
-            Some(track.source.name().to_owned()),
-            track.hearing_impaired,
-        )
-    }
+    text_stream(
+        track.index,
+        track.language,
+        Some(track.source.name().to_owned()),
+        track.hearing_impaired,
+    )
 }
 
-pub fn placeholder(language: Language) -> StreamInfo {
-    text_stream(language, None, WANTED_HEARING_IMPAIRED)
+pub fn placeholder(info: &MediaInfo, language: Language) -> StreamInfo {
+    text_stream(index(info), language, None, WANTED_HEARING_IMPAIRED)
 }
 
 pub fn below_minimum(info: &MediaInfo, language: Language) -> BelowMinimum {
@@ -494,7 +489,7 @@ impl External {
         let (_, ranked) = ranked(&self.service, &searched, &opened.release, language, below);
         let best = ranked.first()?;
         Some(Track {
-            index: index(language),
+            index: index(&opened.info),
             language,
             source: best.candidate.source,
             hearing_impaired: best.candidate.hearing_impaired,
@@ -522,6 +517,7 @@ impl External {
             search,
             opened.release.clone(),
             language,
+            index(&opened.info),
             below_minimum(&opened.info, language),
         );
         let mut flight = self

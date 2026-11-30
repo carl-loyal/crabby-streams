@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKIP_INTRO};
 use super::{Harness, body_json, signed, text, web_header};
-use crate::external::{self, External};
+use crate::external::External;
 use crate::items::{TICKS_PER_SECOND, id};
 use crate::play::{Lease, Opening, Refusal, Releases};
 use crate::web;
@@ -2005,7 +2005,8 @@ async fn a_link_that_expires_at_each_probe_is_renewed_only_once() {
 const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";
 const WEAK_RELEASE: &str = "Other.Film.DVDRip-NONE";
 const EXTERNAL_TEXT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nExternal line\r\n";
-const UNUSED_EXTERNAL_INDEX: usize = external::FIRST_INDEX + 2;
+const EXTERNAL_INDEX: usize = ATTACHMENT_INDEX + 1;
+const UNUSED_EXTERNAL_INDEX: usize = EXTERNAL_INDEX + 1;
 
 struct Subtitles {
     searches: Arc<AtomicUsize>,
@@ -2094,6 +2095,15 @@ async fn subtitle_client(failing: Failing) -> (Client, Arc<AtomicUsize>, Arc<Ato
     (client, searches, downloads)
 }
 
+fn external_index(source: &Value) -> usize {
+    source["MediaStreams"]
+        .as_array()
+        .expect("streams")
+        .iter()
+        .filter(|stream| stream["IsExternal"] != json!(true))
+        .count()
+}
+
 fn external_stream(source: &Value) -> Option<Value> {
     source["MediaStreams"]
         .as_array()
@@ -2110,7 +2120,12 @@ async fn an_external_subtitle_is_listed_and_served_as_a_whole_file() {
     let item = id(movie);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     let stream = external_stream(&source).expect("an external subtitle");
-    assert_eq!(stream["Index"], json!(external::FIRST_INDEX));
+    assert_eq!(stream["Index"], json!(EXTERNAL_INDEX));
+    let streams = source["MediaStreams"].as_array().expect("streams");
+    for (position, listed) in streams.iter().enumerate() {
+        assert_eq!(listed["Index"], json!(position));
+    }
+    assert_eq!(streams[ATTACHMENT_INDEX]["Type"], json!("Data"));
     assert_eq!(stream["Type"], json!("Subtitle"));
     assert_eq!(stream["Language"], json!("eng"));
     assert_eq!(stream["IsTextSubtitleStream"], json!(true));
@@ -2120,7 +2135,7 @@ async fn an_external_subtitle_is_listed_and_served_as_a_whole_file() {
     }
     let url = stream["DeliveryUrl"].as_str().expect("a delivery URL");
     assert!(
-        url.contains(&format!("/Subtitles/{}/", external::FIRST_INDEX)),
+        url.contains(&format!("/Subtitles/{}/", EXTERNAL_INDEX)),
         "{url}"
     );
     let vtt = client
@@ -2138,7 +2153,7 @@ async fn an_external_subtitle_is_listed_and_served_as_a_whole_file() {
                 "GET",
                 &format!(
                     "/Videos/{item}/{item}/Subtitles/{}/Stream.srt",
-                    external::FIRST_INDEX
+                    EXTERNAL_INDEX
                 ),
                 None,
             )
@@ -2165,12 +2180,9 @@ async fn an_external_subtitle_is_listed_and_served_as_a_whole_file() {
 async fn an_external_subtitle_can_be_chosen_by_its_index() {
     let (client, _, _) = external_client().await;
     let mut profile = segment_profile("ts");
-    profile["SubtitleStreamIndex"] = json!(external::FIRST_INDEX);
+    profile["SubtitleStreamIndex"] = json!(EXTERNAL_INDEX);
     let (_, source) = client.session(ItemKey::Movie(ARRIVAL), &profile).await;
-    assert_eq!(
-        source["DefaultSubtitleStreamIndex"],
-        json!(external::FIRST_INDEX)
-    );
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(EXTERNAL_INDEX));
     assert!(source.get("TranscodingUrl").is_some());
 }
 
@@ -2186,7 +2198,7 @@ async fn without_sources_no_external_subtitle_is_listed() {
             "GET",
             &format!(
                 "/Videos/{item}/{item}/Subtitles/{}/Stream.vtt",
-                external::FIRST_INDEX
+                EXTERNAL_INDEX
             ),
             None,
         )
@@ -2202,11 +2214,12 @@ async fn a_weak_subtitle_is_offered_when_the_file_has_none() {
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
-    let german = external::index(crabby_config::Language::De);
+    let german = external_index(&source);
     let stream = external_stream(&source).expect("a weak external subtitle");
     assert_eq!(stream["Index"], json!(german));
     assert_eq!(stream["Language"], json!("ger"));
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(german));
+    assert_eq!(source["MediaStreams"][german]["IsExternal"], json!(true));
     let response = client
         .fetch(
             "GET",
@@ -2239,7 +2252,7 @@ async fn a_weak_subtitle_is_not_offered_beside_a_readable_one() {
     client.speaks(crabby_config::Language::De).await;
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     assert!(external_stream(&source).is_none());
-    let german = external::index(crabby_config::Language::De);
+    let german = external_index(&source);
     let response = client
         .fetch(
             "GET",
@@ -2290,9 +2303,10 @@ async fn a_client_without_external_subtitles_ignores_a_kept_download() {
     client.speaks(crabby_config::Language::De).await;
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
-    let german = external::index(crabby_config::Language::De);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    let german = external_index(&source);
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(german));
+    assert_eq!(source["MediaStreams"][german]["IsExternal"], json!(true));
     let response = client
         .fetch(
             "GET",
@@ -2316,10 +2330,7 @@ async fn a_whole_file_client_gets_the_external_subtitle_first() {
     let movie = ItemKey::Movie(ARRIVAL);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     assert!(external_stream(&source).is_some());
-    assert_eq!(
-        source["DefaultSubtitleStreamIndex"],
-        json!(external::FIRST_INDEX)
-    );
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(EXTERNAL_INDEX));
     let mut chosen = segment_profile("ts");
     chosen["SubtitleStreamIndex"] = json!(SUBTITLE_INDEX);
     let (_, source) = client.session(movie, &chosen).await;
@@ -2375,7 +2386,7 @@ async fn only_the_language_of_the_viewer_is_served() {
     let item = id(movie);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     assert!(external_stream(&source).is_some());
-    let other = external::index(crabby_config::Language::De);
+    let other = external_index(&source) + 1;
     let response = client
         .fetch(
             "GET",
@@ -2395,16 +2406,13 @@ async fn a_failed_download_gives_the_subtitle_of_the_file() {
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
-    assert_eq!(
-        source["DefaultSubtitleStreamIndex"],
-        json!(external::FIRST_INDEX)
-    );
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(EXTERNAL_INDEX));
     let response = client
         .fetch(
             "GET",
             &format!(
                 "/Videos/{item}/{item}/Subtitles/{}/Stream.vtt",
-                external::FIRST_INDEX
+                EXTERNAL_INDEX
             ),
             None,
         )
@@ -2436,7 +2444,7 @@ async fn a_failed_download_gives_the_subtitle_of_the_file() {
     assert!(external_stream(&source).is_none());
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
     let mut kept = segment_profile("ts");
-    kept["SubtitleStreamIndex"] = json!(external::FIRST_INDEX);
+    kept["SubtitleStreamIndex"] = json!(EXTERNAL_INDEX);
     let (_, source) = client.session(movie, &kept).await;
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
     assert_eq!(downloads.load(Ordering::Relaxed), 1);
@@ -2450,14 +2458,12 @@ async fn a_failed_download_is_remembered_for_a_while() {
     let item = id(movie);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     assert!(external_stream(&source).is_some());
+    let external = external_index(&source);
     for format in ["vtt", "srt"] {
         let response = client
             .fetch(
                 "GET",
-                &format!(
-                    "/Videos/{item}/{item}/Subtitles/{}/Stream.{format}",
-                    external::FIRST_INDEX
-                ),
+                &format!("/Videos/{item}/{item}/Subtitles/{external}/Stream.{format}"),
                 None,
             )
             .await;

@@ -474,15 +474,13 @@ pub async fn subtitle<B: Backend>(
         Ok(opened) => opened,
         Err(status) => return status.into_response(),
     };
-    if let Some(language) = external::language(index) {
-        let Some(text_format) =
-            TextFormat::from_name(format).filter(|_| language == viewer.language)
-        else {
+    if index == external::index(&opened.info) {
+        let Some(text_format) = TextFormat::from_name(format) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         return match app
             .subtitles
-            .script(&app.meta, &opened, language, web::now())
+            .script(&app.meta, &opened, viewer.language, web::now())
             .await
         {
             Ok(script) => {

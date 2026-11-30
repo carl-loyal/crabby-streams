@@ -161,7 +161,7 @@ fn stream_type(stream: &StreamInfo) -> Option<&'static str> {
         Kind::Video(_) => Some("Video"),
         Kind::Audio(_) => Some("Audio"),
         Kind::Subtitle(_) => Some("Subtitle"),
-        Kind::Attachment(_) | Kind::Other => None,
+        Kind::Attachment(_) | Kind::Other => Some("Data"),
     }
 }
 
@@ -377,7 +377,7 @@ fn whole_file(
             decide(info, &probed)
         }
         None => {
-            let placeholder = external::placeholder(language);
+            let placeholder = external::placeholder(info, language);
             probed.subtitle = Some(placeholder.index);
             let mut with_placeholder = info.clone();
             with_placeholder.streams.push(placeholder);
@@ -665,7 +665,7 @@ pub async fn playback_info<B: Backend>(
     let external_asked = asked
         .subtitle
         .flatten()
-        .is_some_and(|index| index >= external::FIRST_INDEX);
+        .is_some_and(|index| index == external::index(&opened.info));
     let wait = if whole_file || external_asked {
         external::Wait::Search
     } else {
@@ -689,7 +689,7 @@ pub async fn playback_info<B: Backend>(
     };
     let external_choice = request
         .subtitle
-        .filter(|index| *index >= external::FIRST_INDEX);
+        .filter(|index| *index == external::index(&opened.info));
     if external_choice.is_some() {
         request.subtitle = None;
     }
