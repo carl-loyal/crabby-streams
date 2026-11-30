@@ -1,4 +1,5 @@
 mod decode;
+mod gestdown;
 mod guess;
 mod limits;
 mod matches;
@@ -16,6 +17,7 @@ use std::time::Duration;
 use crabby_egress::StatusCode;
 
 pub use decode::{Format, Subtitle};
+pub use gestdown::Gestdown;
 pub use guess::{
     AudioCodec, Edition, Release, SourceGroup, StreamingService, VideoCodec, guess_matches,
     release_matches, sanitize, sanitize_release_group,

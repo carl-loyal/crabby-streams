@@ -10,8 +10,8 @@ use crabby_meta::{ItemKey, Meta, Source};
 use crabby_pipeline::{Flight, Flights};
 use crabby_sources::{Found, Identity};
 use crabby_subtitles::{
-    Candidate, Ids, Kind as VideoKind, OpenSubtitles, Provider, Query, Release, Scored, Service,
-    SourceName, SubSource, Subdl, Video,
+    Candidate, Gestdown, Ids, Kind as VideoKind, OpenSubtitles, Provider, Query, Release, Scored,
+    Service, SourceName, SubSource, Subdl, Video,
 };
 
 use crate::play::{Opened, SEARCH_LANGUAGE, absolute_number, year};
@@ -71,6 +71,10 @@ pub fn providers(keys: SubtitleKeys) -> Result<Vec<Box<dyn Provider>>, crabby_su
     let subsource = &crabby_config::subtitles::SUBSOURCE;
     if let Some(key) = keys.subsource.filter(|_| subsource.enabled) {
         providers.push(Box::new(SubSource::new(subsource, key)?));
+    }
+    let gestdown = &crabby_config::subtitles::GESTDOWN;
+    if gestdown.enabled {
+        providers.push(Box::new(Gestdown::new(gestdown)?));
     }
     Ok(providers)
 }

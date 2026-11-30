@@ -657,6 +657,24 @@ fn has_word(text: &str, word: &str) -> bool {
         })
 }
 
+pub fn group_inside(video: &Video, releases: &[String]) -> bool {
+    let Some(own) = video
+        .release
+        .release_group
+        .as_deref()
+        .filter(|own| !own.is_empty())
+    else {
+        return false;
+    };
+    let groups = equivalent_release_groups(&sanitize_release_group(own));
+    releases.iter().any(|release| {
+        let sanitized = sanitize_release_group(release);
+        groups
+            .iter()
+            .any(|group| sanitized.contains(group.as_str()))
+    })
+}
+
 pub fn updated_matches(video: &Video, releases: &[String]) -> Matches {
     let own = video
         .release
@@ -685,6 +703,16 @@ pub fn updated_matches(video: &Video, releases: &[String]) -> Matches {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_group_inside_a_release_name_is_found() {
+        let video = episode_video("Sintel.Stories.S01E01.1080p.WEB-DL.x264-GROUP");
+        assert!(group_inside(&video, &["720p.HDTV-GROUPIE".to_owned()]));
+        assert!(!group_inside(&video, &["720p.HDTV-OTHER".to_owned()]));
+        assert!(!group_inside(&video, &[]));
+        let ungrouped = episode_video("Sintel.Stories.S01E01.1080p");
+        assert!(!group_inside(&ungrouped, &["GROUP".to_owned()]));
+    }
 
     #[test]
     fn update_matches_finds_the_release_group_as_a_whole_word() {

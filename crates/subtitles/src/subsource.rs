@@ -351,6 +351,7 @@ fn candidates(video: &Video, language: Language, items: &[Value]) -> Vec<Candida
                     .into_iter()
                     .collect(),
                 matches,
+                resolutions: Vec::new(),
                 hash_verifiable: false,
             })
         })

@@ -574,6 +574,7 @@ fn candidates(
                 hearing_impaired,
                 forced: is_forced(item),
                 releases: releases_of(item).map(str::to_owned).collect(),
+                resolutions: Vec::new(),
                 hash_verifiable: false,
             })
         })

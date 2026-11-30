@@ -2007,6 +2007,7 @@ impl Provider for Subtitles {
             hearing_impaired: false,
             forced: false,
             releases: vec![EXTERNAL_RELEASE.to_owned()],
+            resolutions: Vec::new(),
             matches: Matches::EMPTY,
             hash_verifiable: false,
         };

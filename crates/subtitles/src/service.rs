@@ -8,7 +8,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::Error;
 use crate::decode::{self, Subtitle};
-use crate::guess::{Release, release_matches, updated_matches};
+use crate::guess::{Release, group_inside, release_matches, updated_matches};
 use crate::matches::{Match, Matches};
 use crate::score::{Score, compute, minimum};
 use crate::video::{Kind, Video};
@@ -46,6 +46,10 @@ impl SourceName {
     const fn updates_matches(self) -> bool {
         matches!(self, Self::Subdl | Self::SubSource | Self::Gestdown)
     }
+
+    const fn finds_groups_inside(self) -> bool {
+        matches!(self, Self::Gestdown)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +67,7 @@ pub struct Candidate {
     pub hearing_impaired: bool,
     pub forced: bool,
     pub releases: Vec<String>,
+    pub resolutions: Vec<u32>,
     pub matches: Matches,
     pub hash_verifiable: bool,
 }
@@ -167,7 +172,20 @@ pub fn score(query: &Query<'_>, candidate: Candidate) -> Scored {
     } else {
         release_matches(video, &candidate.releases, false)
     };
-    let matches = candidate.matches.union(releases);
+    let mut matches = candidate.matches.union(releases);
+    if candidate.source.finds_groups_inside()
+        && !matches.contains(Match::ReleaseGroup)
+        && group_inside(video, &candidate.releases)
+    {
+        matches.insert(Match::ReleaseGroup);
+    }
+    if video
+        .release
+        .resolution
+        .is_some_and(|resolution| candidate.resolutions.contains(&resolution))
+    {
+        matches.insert(Match::Resolution);
+    }
     let score = compute(
         matches,
         candidate.hash_verifiable,
@@ -507,6 +525,7 @@ mod tests {
             hearing_impaired: false,
             forced: false,
             releases: vec![release.to_owned()],
+            resolutions: Vec::new(),
             matches: Matches::EMPTY,
             hash_verifiable: false,
         }

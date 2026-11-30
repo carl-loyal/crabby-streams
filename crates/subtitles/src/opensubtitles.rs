@@ -283,6 +283,7 @@ pub(crate) fn candidates(video: &Video, answer: SearchAnswer) -> Vec<Candidate> 
                 forced,
                 releases: vec![release],
                 matches,
+                resolutions: Vec::new(),
                 hash_verifiable: true,
             })
         })
