@@ -371,8 +371,12 @@ async fn refresh_libraries<S: Source>(
         Ok(counts) => {
             eprintln!(
                 "{NAME}: the libraries have {} movies, {} shows and {} anime titles \
-                 ({} pages failed)",
-                counts.movies, counts.shows, counts.anime, counts.failed_pages
+                 ({} pages failed, {} pages without all languages)",
+                counts.movies,
+                counts.shows,
+                counts.anime,
+                counts.failed_pages,
+                counts.partial_pages
             );
             counts.failed_pages == 0
         }

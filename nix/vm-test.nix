@@ -145,6 +145,10 @@ in
     machine.wait_until_succeeds(
         "journalctl -u crabby-streams | grep -q 'the libraries have 1 movies, 1 shows'"
     )
+    machine.wait_until_succeeds(
+        "journalctl -u crabby-streams"
+        " | grep -q 'saved [0-9]* cached metadata entries and 2 library titles'"
+    )
 
     user = machine.succeed("ps -o user= -C crabby-streams").strip()
     assert user not in ("", "root"), user

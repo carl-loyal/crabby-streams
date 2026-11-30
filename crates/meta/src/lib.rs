@@ -124,6 +124,7 @@ pub struct LibraryCounts {
     pub shows: usize,
     pub anime: usize,
     pub failed_pages: usize,
+    pub partial_pages: usize,
 }
 
 pub struct Meta<S> {
@@ -1235,6 +1236,7 @@ impl<S: Source> Meta<S> {
                             partial,
                         }) => {
                             if partial {
+                                counts.partial_pages += 1;
                                 incomplete.insert(target);
                                 incomplete.insert(LibraryKind::Anime);
                             }

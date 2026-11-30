@@ -33,6 +33,7 @@ type Entries<K, V> = Vec<Stored<K, V>>;
 struct StoredLibrary {
     kind: LibraryKind,
     refreshed: i64,
+    #[serde(default)]
     complete: bool,
     items: Vec<Vec<(String, Summary)>>,
 }

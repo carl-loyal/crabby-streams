@@ -658,7 +658,7 @@ async fn a_failed_group_keeps_its_previous_library() {
         if path == "tv/popular" && switch.load(Ordering::SeqCst) {
             return None;
         }
-        lists(path, query)
+        complete_lists(path, query)
     }));
     meta.refresh_libraries(NOW).await.expect("the libraries");
     assert_eq!(meta.libraries().shows.items.len(), 1);
@@ -671,7 +671,9 @@ async fn a_failed_group_keeps_its_previous_library() {
     assert_eq!(counts.shows, 1);
     let libraries = meta.libraries();
     assert_eq!(libraries.shows.refreshed, Some(NOW));
+    assert!(libraries.shows.complete);
     assert_eq!(libraries.movies.refreshed, Some(NOW + 1));
+    assert!(libraries.movies.complete);
     assert!(meta.indexed(ItemKey::Show(500)).is_some());
 }
 
@@ -1674,6 +1676,8 @@ async fn a_refresh_with_missing_pages_is_repeated_after_a_restart() {
     }));
     let counts = meta.refresh_libraries(NOW).await.expect("the libraries");
     assert_eq!(counts.shows, 1);
+    assert_eq!(counts.partial_pages, 1);
+    assert_eq!(counts.failed_pages, 0);
     assert_eq!(meta.libraries_due(NOW), NOW);
     assert!(meta.libraries().movies.complete);
     assert!(!meta.libraries().shows.complete);
