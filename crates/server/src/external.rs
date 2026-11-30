@@ -17,7 +17,9 @@ pub const FIRST_INDEX: usize = 10_000;
 const SEARCHES_KEPT: usize = 256;
 const SCRIPTS_KEPT: usize = 32;
 const SEARCH_LIFETIME_SECONDS: i64 = 6 * 3600;
+const FAILED_LIFETIME_SECONDS: i64 = 5 * 60;
 const SEARCH_GRACE: Duration = Duration::from_secs(2);
+const PLAYBACK_WAIT: Duration = Duration::from_secs(2);
 const CODEC: &str = "subrip";
 const UNPROFILED_FORMAT: &str = "srt";
 const WANTED_HEARING_IMPAIRED: bool = false;
@@ -26,6 +28,13 @@ const WANTED_HEARING_IMPAIRED: bool = false;
 pub struct Searched {
     video: Video,
     candidates: Vec<Candidate>,
+    at: i64,
+    lifetime: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Fetched {
+    script: Option<Arc<Script>>,
     at: i64,
 }
 
@@ -42,7 +51,7 @@ type SearchFlight = Flight<Arc<Searched>, String>;
 pub struct External {
     service: Arc<Service>,
     searches: Flights<(ItemKey, Language), Arc<Searched>, String>,
-    scripts: Flights<(ItemKey, Language, Identity), Arc<Script>, String>,
+    scripts: Flights<(ItemKey, Language, Identity), Arc<Fetched>, String>,
 }
 
 pub fn index(language: Language) -> usize {
@@ -148,6 +157,69 @@ fn with_release(searched: &Searched, release: &Found) -> Video {
     video
 }
 
+fn ranked(
+    service: &Service,
+    searched: &Searched,
+    release: &Found,
+    language: Language,
+) -> (Video, Vec<Scored>) {
+    let video = with_release(searched, release);
+    let ranked = service.rank(&query(&video, language), &searched.candidates);
+    (video, ranked)
+}
+
+async fn searched(flight: Option<SearchFlight>, waited: Duration) -> Option<Arc<Searched>> {
+    let mut flight = flight?;
+    tokio::time::timeout(waited, flight.wait())
+        .await
+        .ok()??
+        .ok()
+}
+
+async fn fetch(
+    service: Arc<Service>,
+    search: Option<SearchFlight>,
+    release: Found,
+    language: Language,
+) -> Option<Arc<Script>> {
+    let waited = crabby_config::subtitles::SEARCH_DEADLINE + SEARCH_GRACE;
+    let Some(searched) = searched(search, waited).await else {
+        eprintln!("{}: no subtitle search answered", crate::NAME);
+        return None;
+    };
+    let (video, ranked) = ranked(&service, &searched, &release, language);
+    let downloaded = match service.download(ranked, &video).await {
+        Ok(downloaded) => downloaded,
+        Err(failed) => {
+            for (source, error) in &failed.failures {
+                eprintln!(
+                    "{}: a subtitle from {} failed: {error}",
+                    crate::NAME,
+                    source.name()
+                );
+            }
+            return None;
+        }
+    };
+    let text = Bytes::from(downloaded.subtitle.text);
+    let read = tokio::task::spawn_blocking(move || crabby_media::read_subtitle_text(text)).await;
+    match read {
+        Ok(Ok(script)) => Some(Arc::new(script)),
+        Ok(Err(error)) => {
+            eprintln!(
+                "{}: a subtitle from {} cannot be read: {error}",
+                crate::NAME,
+                downloaded.scored.candidate.source.name()
+            );
+            None
+        }
+        Err(error) => {
+            eprintln!("{}: a subtitle read stopped: {error}", crate::NAME);
+            None
+        }
+    }
+}
+
 fn query(video: &Video, language: Language) -> Query<'_> {
     Query {
         video,
@@ -228,7 +300,7 @@ impl External {
         let meta = Arc::clone(meta);
         Some(self.searches.renew(
             (key, language),
-            |searched| now.saturating_sub(searched.at) < SEARCH_LIFETIME_SECONDS,
+            |searched| now.saturating_sub(searched.at) < searched.lifetime,
             async move {
                 let video = video(&meta, key, now)
                     .await
@@ -241,38 +313,19 @@ impl External {
                         source.name()
                     );
                 }
-                if collected.candidates.is_empty() && !collected.failures.is_empty() {
-                    return Err("each subtitle source failed".to_owned());
-                }
+                let lifetime = if collected.failures.is_empty() {
+                    SEARCH_LIFETIME_SECONDS
+                } else {
+                    FAILED_LIFETIME_SECONDS
+                };
                 Ok(Arc::new(Searched {
                     video,
                     candidates: collected.candidates,
                     at: now,
+                    lifetime,
                 }))
             },
         ))
-    }
-
-    async fn searched(flight: Option<SearchFlight>) -> Option<Arc<Searched>> {
-        let mut flight = flight?;
-        let waited = crabby_config::subtitles::SEARCH_DEADLINE + SEARCH_GRACE;
-        tokio::time::timeout(waited, flight.wait())
-            .await
-            .ok()??
-            .ok()
-    }
-
-    fn ranked(
-        &self,
-        searched: &Searched,
-        release: &Found,
-        language: Language,
-    ) -> (Video, Vec<Scored>) {
-        let video = with_release(searched, release);
-        let ranked = self
-            .service
-            .rank(&query(&video, language), &searched.candidates);
-        (video, ranked)
     }
 
     pub async fn track<M>(
@@ -281,8 +334,8 @@ impl External {
         opened: &Opened<M>,
         language: Language,
     ) -> Option<Track> {
-        let searched = Self::searched(flight).await?;
-        let (_, ranked) = self.ranked(&searched, &opened.release, language);
+        let searched = searched(flight, PLAYBACK_WAIT).await?;
+        let (_, ranked) = ranked(&self.service, &searched, &opened.release, language);
         let best = ranked.first()?;
         Some(Track {
             index: index(language),
@@ -301,37 +354,31 @@ impl External {
     ) -> Result<Arc<Script>, String> {
         let key = opened.key;
         let flight_key = (key, language, opened.release.identity.clone());
-        if let Some(mut flight) = self.scripts.get(&flight_key)
-            && let Some(Ok(script)) = flight.wait().await
-        {
-            return Ok(script);
-        }
-        let searched = Self::searched(self.begin(meta, key, language, now))
-            .await
-            .ok_or_else(|| "no subtitle search answered".to_owned())?;
-        let (video, ranked) = self.ranked(&searched, &opened.release, language);
-        let service = Arc::clone(&self.service);
-        let mut flight = self.scripts.start(flight_key, async move {
-            let downloaded = service.download(ranked, &video).await.map_err(|failed| {
-                for (source, error) in &failed.failures {
-                    eprintln!(
-                        "{}: a subtitle from {} failed: {error}",
-                        crate::NAME,
-                        source.name()
-                    );
-                }
-                "no subtitle could be downloaded".to_owned()
-            })?;
-            let text = Bytes::from(downloaded.subtitle.text);
-            tokio::task::spawn_blocking(move || crabby_media::read_subtitle_text(text))
-                .await
-                .map_err(|error| error.to_string())?
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        });
+        let search = self.begin(meta, key, language, now);
+        let work = fetch(
+            Arc::clone(&self.service),
+            search,
+            opened.release.clone(),
+            language,
+        );
+        let mut flight = self.scripts.renew(
+            flight_key,
+            |fetched| {
+                fetched.script.is_some() || now.saturating_sub(fetched.at) < FAILED_LIFETIME_SECONDS
+            },
+            async move {
+                Ok(Arc::new(Fetched {
+                    script: work.await,
+                    at: now,
+                }))
+            },
+        );
         flight
             .wait()
             .await
-            .unwrap_or_else(|| Err("the subtitle download stopped".to_owned()))
+            .unwrap_or_else(|| Err("the subtitle download stopped".to_owned()))?
+            .script
+            .clone()
+            .ok_or_else(|| "no subtitle could be downloaded".to_owned())
     }
 }

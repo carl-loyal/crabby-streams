@@ -1976,6 +1976,14 @@ const UNUSED_EXTERNAL_INDEX: usize = external::FIRST_INDEX + 2;
 struct Subtitles {
     searches: Arc<AtomicUsize>,
     downloads: Arc<AtomicUsize>,
+    failing: Failing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failing {
+    Nothing,
+    Search,
+    Download,
 }
 
 impl Provider for Subtitles {
@@ -2002,7 +2010,13 @@ impl Provider for Subtitles {
             matches: Matches::EMPTY,
             hash_verifiable: false,
         };
-        Box::pin(async move { Ok(vec![candidate]) })
+        let broken = self.failing == Failing::Search;
+        Box::pin(async move {
+            if broken {
+                return Err(crabby_subtitles::Error::Status(StatusCode::BAD_GATEWAY));
+            }
+            Ok(vec![candidate])
+        })
     }
 
     fn download<'a>(
@@ -2011,11 +2025,20 @@ impl Provider for Subtitles {
         video: &'a Video,
     ) -> BoxFuture<'a, Result<Subtitle, crabby_subtitles::Error>> {
         self.downloads.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move { read_download(EXTERNAL_TEXT.as_bytes(), video) })
+        let text: &'static [u8] = if self.failing == Failing::Download {
+            b"<html>limit</html>"
+        } else {
+            EXTERNAL_TEXT.as_bytes()
+        };
+        Box::pin(async move { read_download(text, video) })
     }
 }
 
 async fn external_client() -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    subtitle_client(Failing::Nothing).await
+}
+
+async fn subtitle_client(failing: Failing) -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let mut client = Client::new().await;
     let searches = Arc::new(AtomicUsize::new(0));
     let downloads = Arc::new(AtomicUsize::new(0));
@@ -2023,6 +2046,7 @@ async fn external_client() -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         vec![Box::new(Subtitles {
             searches: Arc::clone(&searches),
             downloads: Arc::clone(&downloads),
+            failing,
         })],
         Thresholds::from_settings(),
     )));
@@ -2127,4 +2151,58 @@ async fn without_sources_no_external_subtitle_is_listed() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_search_is_remembered_for_a_while() {
+    let (client, searches, _) = subtitle_client(Failing::Search).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    for _ in 0..2 {
+        let (_, source) = client.session(movie, &segment_profile("ts")).await;
+        assert!(external_stream(&source).is_none());
+    }
+    assert_eq!(searches.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_language_of_the_viewer_is_served() {
+    let (client, searches, downloads) = external_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_some());
+    let other = external::index(crabby_config::Language::De);
+    let response = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Subtitles/{other}/Stream.vtt"),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(searches.load(Ordering::Relaxed), 1);
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_download_is_remembered_for_a_while() {
+    let (client, _, downloads) = subtitle_client(Failing::Download).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_some());
+    for format in ["vtt", "srt"] {
+        let response = client
+            .fetch(
+                "GET",
+                &format!(
+                    "/Videos/{item}/{item}/Subtitles/{}/Stream.{format}",
+                    external::FIRST_INDEX
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
 }

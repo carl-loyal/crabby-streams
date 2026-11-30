@@ -474,7 +474,8 @@ pub async fn subtitle<B: Backend>(
         Err(status) => return status.into_response(),
     };
     if let Some(language) = external::language(index) {
-        let Some(format) = TextFormat::from_name(format) else {
+        let Some(format) = TextFormat::from_name(format).filter(|_| language == viewer.language)
+        else {
             return StatusCode::NOT_FOUND.into_response();
         };
         return match app

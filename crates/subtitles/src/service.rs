@@ -4,7 +4,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use crabby_config::Language;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::Error;
 use crate::decode::{self, Subtitle};
@@ -14,6 +14,10 @@ use crate::score::{Score, compute, minimum};
 use crate::video::{Kind, Video};
 
 const FORCED_MARK: &str = "forced";
+const MAC_FOLDER: &str = "__MACOSX/";
+const MAC_RESOURCE_PREFIX: &str = "._";
+const DOWNLOAD_TRIES: usize = 4;
+const DOWNLOAD_DEADLINES: u32 = 2;
 const EPISODE_NEEDS: Matches = Matches::of(&[Match::Season, Match::Episode]);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -215,12 +219,31 @@ fn episode_entry(names: &[String], video: &Video) -> Option<usize> {
                     .is_some_and(|season| guess.seasons.contains(&season))
         })
         .or_else(|| seasonless(video.absolute_episode))
-        .or_else(|| seasonless(Some(episode)))
+        .or_else(|| {
+            (video.absolute_episode.is_none() || video.season == Some(1))
+                .then(|| seasonless(Some(episode)))
+                .flatten()
+        })
 }
 
 fn is_forced_name(name: &str) -> bool {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    stem.to_ascii_lowercase().ends_with(FORCED_MARK)
+    stem.to_ascii_lowercase()
+        .trim_end_matches(|letter: char| !letter.is_alphanumeric())
+        .strip_suffix(FORCED_MARK)
+        .is_some_and(|before| {
+            before
+                .chars()
+                .next_back()
+                .is_none_or(|letter| !letter.is_alphanumeric())
+        })
+}
+
+fn is_mac_resource(name: &str) -> bool {
+    let base = name.rsplit_once('/').map_or(name, |(_, base)| base);
+    name.starts_with(MAC_FOLDER)
+        || name.contains(&format!("/{MAC_FOLDER}"))
+        || base.starts_with(MAC_RESOURCE_PREFIX)
 }
 
 pub fn read_download(bytes: &[u8], video: &Video) -> Result<Subtitle, Error> {
@@ -230,7 +253,11 @@ pub fn read_download(bytes: &[u8], video: &Video) -> Result<Subtitle, Error> {
     }
     let entries: Vec<_> = decode::zip_entries(&bytes)?
         .into_iter()
-        .filter(|entry| decode::is_subtitle_name(&entry.name) && !is_forced_name(&entry.name))
+        .filter(|entry| {
+            decode::is_subtitle_name(&entry.name)
+                && !is_forced_name(&entry.name)
+                && !is_mac_resource(&entry.name)
+        })
         .collect();
     let chosen = match entries.as_slice() {
         [] => return Err(Error::Archive("the archive has no subtitle")),
@@ -315,6 +342,8 @@ impl Service {
 
     pub async fn download(&self, scored: Vec<Scored>, video: &Video) -> Result<Downloaded, Found> {
         let deadline = self.thresholds.deadline;
+        let ends = Instant::now() + deadline * DOWNLOAD_DEADLINES;
+        let mut tries = 0;
         let mut failures = Vec::new();
         let mut stopped: Vec<SourceName> = Vec::new();
         for choice in scored {
@@ -327,13 +356,22 @@ impl Service {
                 failures.push((source, Error::UnknownSource));
                 continue;
             };
+            let left = ends.saturating_duration_since(Instant::now());
+            if tries == DOWNLOAD_TRIES || left.is_zero() {
+                failures.push((source, Error::TimedOut));
+                break;
+            }
             let paused = provider.paused_for();
             let result = if paused >= deadline {
                 Err(Error::Paused(paused))
             } else {
-                timeout(deadline, provider.download(&choice.candidate, video))
-                    .await
-                    .unwrap_or(Err(Error::TimedOut))
+                tries += 1;
+                timeout(
+                    deadline.min(left),
+                    provider.download(&choice.candidate, video),
+                )
+                .await
+                .unwrap_or(Err(Error::TimedOut))
             };
             match result {
                 Ok(subtitle) => {
@@ -673,6 +711,61 @@ mod tests {
             downloaded.failures.as_slice(),
             [(SourceName::Subdl, Error::Paused(_))]
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_download_stops_after_a_few_tries() {
+        let video = episode();
+        let release = "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP";
+        let ids: Vec<String> = (0..DOWNLOAD_TRIES + 2).map(|id| id.to_string()).collect();
+        let mut broken = Fake::new(SourceName::Subdl, Vec::new());
+        broken.broken.clone_from(&ids);
+        let service = Service::new(vec![Box::new(broken)], thresholds(Duration::from_secs(10)));
+        let query = query(&video);
+        let ranked = rank(
+            &query,
+            ids.iter()
+                .map(|id| candidate(SourceName::Subdl, id, release))
+                .collect(),
+            0,
+        );
+        let failed = service
+            .download(ranked, &video)
+            .await
+            .expect_err("no subtitle");
+        assert_eq!(failed.failures.len(), DOWNLOAD_TRIES + 1);
+        assert!(matches!(
+            failed.failures.last(),
+            Some((SourceName::Subdl, Error::TimedOut))
+        ));
+    }
+
+    #[test]
+    fn archive_names_of_forced_and_mac_files_are_skipped() {
+        assert!(is_forced_name("Show.S01E01.forced.srt"));
+        assert!(is_forced_name("Show.S01E01 [Forced].srt"));
+        assert!(is_forced_name("forced.srt"));
+        assert!(!is_forced_name("Enforced.srt"));
+        assert!(!is_forced_name("Show.Unforced.srt"));
+        assert!(is_mac_resource("__MACOSX/Show.S01E01.srt"));
+        assert!(is_mac_resource("Pack/__MACOSX/Show.S01E01.srt"));
+        assert!(is_mac_resource("Pack/._Show.S01E01.srt"));
+        assert!(!is_mac_resource("Pack/Show.S01E01.srt"));
+    }
+
+    #[test]
+    fn an_absolute_episode_not_in_the_archive_does_not_take_the_season_number() {
+        let mut video = episode();
+        video.season = Some(2);
+        video.episode = Some(1);
+        video.absolute_episode = Some(14);
+        assert!(matches!(
+            read_download(SEASONLESS, &video),
+            Err(Error::Archive(_))
+        ));
+        video.season = Some(1);
+        let first = read_download(SEASONLESS, &video).expect("the first episode");
+        assert!(first.text.contains("Episode one"), "{}", first.text);
     }
 
     #[test]

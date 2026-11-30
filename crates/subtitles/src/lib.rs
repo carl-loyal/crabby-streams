@@ -60,16 +60,25 @@ impl fmt::Display for Error {
     }
 }
 
+const STOPPING_STATUSES: [StatusCode; 4] = [
+    StatusCode::UNAUTHORIZED,
+    StatusCode::FORBIDDEN,
+    StatusCode::NOT_ACCEPTABLE,
+    StatusCode::TOO_MANY_REQUESTS,
+];
+
 impl Error {
-    pub const fn stops_source(&self) -> bool {
-        matches!(
-            self,
+    pub fn stops_source(&self) -> bool {
+        match self {
             Self::Paused(_)
-                | Self::TimedOut
-                | Self::QuotaReached
-                | Self::Closed
-                | Self::UnknownSource
-        )
+            | Self::TimedOut
+            | Self::QuotaReached
+            | Self::Closed
+            | Self::UnknownSource
+            | Self::Egress(_) => true,
+            Self::Status(status) => STOPPING_STATUSES.contains(status) || status.is_server_error(),
+            Self::Response(_) | Self::Archive(_) | Self::NotText => false,
+        }
     }
 }
 

@@ -335,20 +335,38 @@ fn is_resolution(token: &str) -> bool {
     })
 }
 
-fn release_start(tokens: &[&str]) -> usize {
+const TITLE_SEPARATORS: [char; 3] = ['.', '_', ' '];
+
+fn is_marker(token: &str) -> bool {
+    is_year(token)
+        || is_episode_marker(token)
+        || is_resolution(token)
+        || SOURCE_MARKERS
+            .iter()
+            .any(|marker| token.eq_ignore_ascii_case(marker))
+}
+
+fn release_start(tokens: &[&str]) -> Option<usize> {
     tokens
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, token)| {
-            is_year(token)
-                || is_episode_marker(token)
-                || is_resolution(token)
-                || SOURCE_MARKERS
-                    .iter()
-                    .any(|marker| token.eq_ignore_ascii_case(marker))
-        })
-        .map_or(tokens.len(), |(index, _)| index)
+        .find(|(_, token)| is_marker(token))
+        .map(|(index, _)| index)
+}
+
+fn fallback_title(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(TITLE_SEPARATORS)
+        .filter(|word| !word.is_empty())
+        .collect();
+    let end = words
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, word)| tokens(word).first().is_some_and(|token| is_marker(token)))
+        .map_or(words.len(), |(index, _)| index);
+    words[..end].join(" ")
 }
 
 fn trailing_digits_removed(token: &str) -> &str {
@@ -405,10 +423,15 @@ impl Release {
             Kind::Episode => from_episode(name).or_else(|| from_movie(name)),
         };
         let all = tokens(name);
-        let start = release_start(&all);
+        let start = release_start(&all).unwrap_or_else(|| {
+            parsed
+                .as_ref()
+                .and_then(|parsed| parsed.titles.first())
+                .map_or(all.len(), |title| tokens(title).len().min(all.len()))
+        });
         let mut release = parsed.unwrap_or_else(|| {
             let mut fallback = Release {
-                titles: Some(all[..start].join(" "))
+                titles: Some(fallback_title(name))
                     .filter(|title| !title.is_empty())
                     .into_iter()
                     .collect(),
@@ -700,6 +723,20 @@ mod tests {
         assert!(matches.contains(Match::Title));
         assert!(matches.contains(Match::Source));
         assert!(matches.contains(Match::ReleaseGroup));
+    }
+
+    #[test]
+    fn a_yearless_title_keeps_its_apostrophe_for_sanitizing() {
+        let release = Release::guess("Sintel's.Dragon.1080p.BluRay.x264-GROUP", Kind::Movie);
+        let title = release.titles.first().expect("a title");
+        assert_eq!(sanitize(title), "sintels dragon");
+    }
+
+    #[test]
+    fn a_name_without_markers_still_reads_its_tags_after_the_title() {
+        let release = Release::guess("[Group] Sintel Stories - 05 [x264 AAC]", Kind::Episode);
+        assert_eq!(release.video_codec, Some(VideoCodec::H264));
+        assert_eq!(release.audio_codec, Some(AudioCodec::Aac));
     }
 
     #[test]

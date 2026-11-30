@@ -664,9 +664,7 @@ pub async fn playback_info<B: Backend>(
         external: track.as_ref(),
     });
     let (audio, max_bitrate) = (request.audio, request.max_bitrate);
-    let subtitle = external_choice
-        .filter(|index| track.as_ref().is_some_and(|track| track.index == *index))
-        .or(request.subtitle);
+    let subtitle = request.subtitle;
     let choice = Choice {
         allow: request.allow,
         burn_in: request.burn_in,
