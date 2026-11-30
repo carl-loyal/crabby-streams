@@ -3,6 +3,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crabby_config::credentials::Secret;
+use crabby_config::subtitles::SEARCH_DEADLINE;
 use crabby_config::{Language, SubtitleSource};
 use crabby_egress::header::HeaderMap;
 use crabby_egress::{
@@ -30,6 +31,7 @@ const LONGEST_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
 const TRANSPORT_ATTEMPTS: usize = 3;
 const TRANSPORT_WAIT: Duration = Duration::from_secs(2);
 const LONGEST_INLINE_WAIT: Duration = Duration::from_secs(60);
+const RETRY_PARTS_OF_LEFT: u32 = 2;
 const SHORTEST_WAIT_SECONDS: f64 = 1.0;
 const REFUSED_PAUSE: Duration = Duration::from_secs(10 * 60);
 const AUTHENTICATION_PAUSE: Duration = Duration::from_secs(3600);
@@ -492,9 +494,15 @@ fn exhausted_for(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     reset_of(headers)?.duration_since(now).ok()
 }
 
-fn rate_limit_step(wait: Option<Duration>, retried: bool, deadline: Duration) -> Step {
+fn rate_limit_step(wait: Option<Duration>, retried: bool, left: Duration) -> Step {
     match wait {
-        Some(wait) if !retried && wait < deadline.min(LONGEST_INLINE_WAIT) => Step::Retry(wait),
+        Some(wait)
+            if !retried
+                && wait <= LONGEST_INLINE_WAIT
+                && wait.saturating_mul(RETRY_PARTS_OF_LEFT) <= left =>
+        {
+            Step::Retry(wait)
+        }
         Some(wait) if !retried && wait <= LONGEST_INLINE_WAIT => Step::Pause(wait),
         Some(wait) => Step::Pause(wait.max(RATE_LIMITED_PAUSE)),
         None => Step::Pause(RATE_LIMITED_PAUSE),
@@ -619,6 +627,7 @@ impl SubSource {
     async fn send<'a>(
         &self,
         counted: bool,
+        ends: Instant,
         request: impl Fn() -> Result<Request<'a>, crabby_egress::Error>,
     ) -> Result<Response, Error> {
         let mut retried = false;
@@ -633,7 +642,8 @@ impl SubSource {
                 let reset = reset_of(response.headers());
                 let answer = read_json(response).await.unwrap_or(Value::Null);
                 let wait = rate_limit_wait(reset, &answer, now);
-                match rate_limit_step(wait, retried, crabby_config::subtitles::SEARCH_DEADLINE) {
+                let left = ends.saturating_duration_since(Instant::now());
+                match rate_limit_step(wait, retried, left) {
                     Step::Retry(wait) => {
                         self.limits.pause(wait);
                         retried = true;
@@ -653,14 +663,23 @@ impl SubSource {
         }
     }
 
-    async fn answer(&self, url: &str, parameters: &Parameters) -> Result<Value, Error> {
-        let response = self.send(false, || self.get(url, parameters)).await?;
+    async fn answer(
+        &self,
+        url: &str,
+        parameters: &Parameters,
+        ends: Instant,
+    ) -> Result<Value, Error> {
+        let response = self.send(false, ends, || self.get(url, parameters)).await?;
         self.noticed(read_json(response).await)
     }
 
-    async fn title_results(&self, parameters: &Parameters) -> Result<Vec<Value>, Error> {
+    async fn title_results(
+        &self,
+        parameters: &Parameters,
+        ends: Instant,
+    ) -> Result<Vec<Value>, Error> {
         let url = format!("{}/movies/search", self.base);
-        let answer = self.answer(&url, parameters).await?;
+        let answer = self.answer(&url, parameters, ends).await?;
         self.noticed(data_of(answer))
     }
 
@@ -670,6 +689,7 @@ impl SubSource {
         title: &str,
         imdb: &str,
         season: Option<u32>,
+        ends: Instant,
     ) -> Result<Option<u64>, Error> {
         let key = TitleKey {
             title: title.to_owned(),
@@ -680,11 +700,11 @@ impl SubSource {
             return Ok(id);
         }
         let mut results = self
-            .title_results(&title_parameters(true, title, imdb, season))
+            .title_results(&title_parameters(true, title, imdb, season), ends)
             .await?;
         if results.is_empty() {
             results = self
-                .title_results(&title_parameters(false, title, imdb, season))
+                .title_results(&title_parameters(false, title, imdb, season), ends)
                 .await?;
         }
         let id = chosen_title(&results, &wanted_titles(video), video.year);
@@ -693,6 +713,7 @@ impl SubSource {
     }
 
     async fn find(&self, query: &Query<'_>) -> Result<Vec<Candidate>, Error> {
+        let ends = Instant::now() + SEARCH_DEADLINE;
         let video = query.video;
         let (title, imdb, season) = match video.kind {
             Kind::Episode => (
@@ -705,12 +726,12 @@ impl SubSource {
         let Some(imdb) = imdb.filter(|imdb| !imdb.is_empty()) else {
             return Ok(Vec::new());
         };
-        let Some(title_id) = self.title_id(video, title, imdb, season).await? else {
+        let Some(title_id) = self.title_id(video, title, imdb, season, ends).await? else {
             return Ok(Vec::new());
         };
         let url = format!("{}/subtitles", self.base);
         let parameters = subtitle_parameters(video, query.language, title_id);
-        let answer = self.answer(&url, &parameters).await?;
+        let answer = self.answer(&url, &parameters, ends).await?;
         if answer.get("success").is_some_and(is_falsy) {
             return Ok(Vec::new());
         }
@@ -725,7 +746,10 @@ impl SubSource {
             .map_err(|_| Error::Response("the subtitle id is not a number"))?;
         let url = format!("{}/subtitles/{id}/download", self.base);
         let parameters: Parameters = vec![(KEY_PARAMETER, String::new())];
-        let response = self.send(true, || self.get(&url, &parameters)).await?;
+        let ends = Instant::now() + SEARCH_DEADLINE;
+        let response = self
+            .send(true, ends, || self.get(&url, &parameters))
+            .await?;
         let bytes = self.noticed(
             response
                 .bytes_limited(u64::try_from(LONGEST_TEXT_BYTES).unwrap_or(u64::MAX))
@@ -1020,6 +1044,10 @@ mod tests {
             None
         );
         let deadline = Duration::from_secs(10);
+        assert_eq!(
+            rate_limit_step(Some(Duration::from_secs(5)), false, Duration::from_secs(9)),
+            Step::Pause(Duration::from_secs(5))
+        );
         let short = Duration::from_secs(5);
         let inline = Duration::from_secs(30);
         let long = Duration::from_secs(2 * 3600);

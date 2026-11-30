@@ -811,7 +811,7 @@ impl Subdl {
                 }
             }
         }
-        if !gathered.succeeded
+        if gathered.items.is_empty()
             && let Some(error) = gathered.failure
         {
             return Err(error);

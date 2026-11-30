@@ -13,7 +13,6 @@ use crate::values::{is_set, text};
 use crate::video::{Kind, Video};
 
 const LONGEST_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
-const LOCKED_PAUSE: Duration = Duration::from_secs(30);
 const FAILED_PAUSE: Duration = Duration::from_secs(10 * 60);
 const RELEASE_SEPARATOR: char = ',';
 const PATH_START: char = '/';
@@ -127,19 +126,8 @@ fn listed(answer: Option<Value>, field: &str) -> Option<Vec<Value>> {
 }
 
 fn refusal_pause(status: StatusCode, header: Option<Duration>) -> Option<Duration> {
-    match status {
-        StatusCode::LOCKED => Some(LOCKED_PAUSE),
-        StatusCode::TOO_MANY_REQUESTS => {
-            Some(header.map_or(FAILED_PAUSE, |wait| wait.max(FAILED_PAUSE)))
-        }
-        status if status.is_client_error() || status.is_server_error() => Some(FAILED_PAUSE),
-        _ => None,
-    }
-}
-
-async fn read_json(response: Response) -> Option<Value> {
-    let bytes = response.bytes_limited(LONGEST_ANSWER_BYTES).await.ok()?;
-    serde_json::from_slice(&bytes).ok()
+    (status.is_client_error() || status.is_server_error())
+        .then(|| header.map_or(FAILED_PAUSE, |wait| wait.max(FAILED_PAUSE)))
 }
 
 impl Gestdown {
@@ -167,18 +155,30 @@ impl Gestdown {
         if status == StatusCode::NOT_FOUND && !found {
             return Ok(None);
         }
+        if status == StatusCode::LOCKED && !counted {
+            return Err(Error::Status(status));
+        }
         let header = retry_after(response.headers(), SystemTime::now());
         match refusal_pause(status, header) {
             Some(pause) => {
                 self.limits.pause(pause);
-                Err(if status == StatusCode::LOCKED {
-                    Error::Paused(pause)
-                } else {
-                    Error::Status(status)
-                })
+                Err(Error::Status(status))
             }
             None => Ok(Some(response)),
         }
+    }
+
+    async fn read_json(&self, response: Response) -> Result<Option<Value>, Error> {
+        let bytes = response
+            .bytes_limited(LONGEST_ANSWER_BYTES)
+            .await
+            .map_err(Error::from)
+            .inspect_err(|error| {
+                if error.is_source_failure() {
+                    self.limits.pause(FAILED_PAUSE);
+                }
+            })?;
+        Ok(serde_json::from_slice(&bytes).ok())
     }
 
     async fn find(&self, query: &Query<'_>) -> Result<Vec<Candidate>, Error> {
@@ -197,7 +197,7 @@ impl Gestdown {
         let Some(response) = self.send(false, &url, false).await? else {
             return Ok(Vec::new());
         };
-        let Some(shows) = listed(read_json(response).await, "shows") else {
+        let Some(shows) = listed(self.read_json(response).await?, "shows") else {
             return Ok(Vec::new());
         };
         let language = language_name(query.language);
@@ -215,7 +215,7 @@ impl Gestdown {
             let Some(response) = self.send(false, &url, false).await? else {
                 return Ok(Vec::new());
             };
-            if let Some(items) = listed(read_json(response).await, "matchingSubtitles") {
+            if let Some(items) = listed(self.read_json(response).await?, "matchingSubtitles") {
                 found.extend(candidates(query.language, &items, same_tvdb));
             }
         }
@@ -309,7 +309,11 @@ mod tests {
         let short = Some(Duration::from_secs(5));
         assert_eq!(refusal_pause(StatusCode::OK, None), None);
         assert_eq!(refusal_pause(StatusCode::FOUND, None), None);
-        assert_eq!(refusal_pause(StatusCode::LOCKED, None), Some(LOCKED_PAUSE));
+        assert_eq!(refusal_pause(StatusCode::LOCKED, None), Some(FAILED_PAUSE));
+        assert_eq!(
+            refusal_pause(StatusCode::SERVICE_UNAVAILABLE, long),
+            Some(Duration::from_secs(3600))
+        );
         assert_eq!(
             refusal_pause(StatusCode::TOO_MANY_REQUESTS, short),
             Some(FAILED_PAUSE)

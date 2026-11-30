@@ -664,11 +664,12 @@ pub fn group_inside(video: &Video, releases: &[String]) -> bool {
         .release
         .release_group
         .as_deref()
+        .map(sanitize_release_group)
         .filter(|own| !own.is_empty())
     else {
         return false;
     };
-    let groups = equivalent_release_groups(&sanitize_release_group(own));
+    let groups = equivalent_release_groups(&own);
     releases.iter().any(|release| {
         let sanitized = sanitize_release_group(release);
         groups
