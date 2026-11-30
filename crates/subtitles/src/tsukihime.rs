@@ -288,45 +288,56 @@ fn matching_files<'a>(
         .iter()
         .filter(|(_, release)| in_season(release))
         .collect();
-    let found = numbered_files(video, &strict, episodes);
+    let found = numbered_files(video, &strict, episodes, Numbers::WithSeasonEpisode);
     if !found.is_empty() || video.season == Some(SPECIALS_SEASON) {
         return found;
     }
     let mut named = guessed
         .iter()
-        .flat_map(|(_, release)| release.seasons.iter().copied());
+        .map(|(_, release)| release)
+        .filter(|release| !release.episodes.is_empty())
+        .map(|release| release.seasons.as_slice());
     let one_numbering = named
         .next()
-        .is_some_and(|first| named.all(|season| season == first));
+        .is_some_and(|first| first.len() == 1 && named.all(|seasons| seasons == first));
     if !one_numbering {
         return found;
     }
     let all: Vec<&(&Value, Release)> = guessed.iter().collect();
-    numbered_files(video, &all, episodes)
+    numbered_files(video, &all, episodes, Numbers::EntryOnly)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Numbers {
+    WithSeasonEpisode,
+    EntryOnly,
 }
 
 fn numbered_files<'a>(
     video: &Video,
     usable: &[&(&'a Value, Release)],
     episodes: Option<u32>,
+    numbers: Numbers,
 ) -> Vec<&'a Value> {
-    let numbers: Vec<u32> = usable
+    let found: Vec<u32> = usable
         .iter()
         .flat_map(|(_, release)| release.episodes.iter().copied())
         .collect();
-    let distinct: HashSet<u32> = numbers.iter().copied().collect();
-    let beyond_entry = episodes.is_some_and(|count| numbers.iter().any(|number| *number > count));
+    let count = |wanted: u32| found.iter().filter(|number| **number == wanted).count();
+    let beyond_entry = episodes.is_some_and(|total| found.iter().any(|number| *number > total));
     let continuous = beyond_entry
-        && distinct.len() == numbers.len()
         && matches!(
             (video.anidb_episode, video.absolute_episode),
             (Some(anidb), Some(absolute))
-                if anidb != absolute && distinct.contains(&anidb) && distinct.contains(&absolute)
+                if anidb != absolute && count(anidb) == 1 && count(absolute) > 0
         );
+    let relative = video
+        .episode
+        .filter(|_| numbers == Numbers::WithSeasonEpisode);
     let order = if continuous {
-        [video.absolute_episode, video.anidb_episode, video.episode]
+        [video.absolute_episode, video.anidb_episode, relative]
     } else {
-        [video.anidb_episode, video.absolute_episode, video.episode]
+        [video.anidb_episode, video.absolute_episode, relative]
     };
     order
         .into_iter()
@@ -854,16 +865,19 @@ mod tests {
             absolute_episode: Some(15),
             ..episode()
         };
-        let files: Vec<Value> = (1..=24)
+        let mut files: Vec<Value> = (1..=24)
             .map(|number| json!({"filename": format!("[Group] Sintel Stories - {number:02}.mkv")}))
             .collect();
+        files.push(json!({"filename": "[Group] Sintel Stories - 15v2.mkv"}));
         let chosen = |episodes| -> Vec<String> {
             matching_files(&video, &files, "", episodes)
                 .into_iter()
                 .map(filename)
                 .collect()
         };
-        assert_eq!(chosen(Some(12)), ["[Group] Sintel Stories - 15.mkv"]);
+        let picked = chosen(Some(12));
+        assert!(picked.contains(&"[Group] Sintel Stories - 15.mkv".to_owned()));
+        assert!(picked.iter().all(|name| name.contains("- 15")));
         assert_eq!(chosen(Some(24)), ["[Group] Sintel Stories - 03.mkv"]);
         assert_eq!(chosen(None), ["[Group] Sintel Stories - 03.mkv"]);
     }
@@ -880,6 +894,7 @@ mod tests {
         let files = vec![
             json!({"filename": "Sintel.Stories.S02E01.mkv"}),
             json!({"filename": "Sintel.Stories.S02E02.mkv"}),
+            json!({"filename": "Sintel.Stories.S01.NCOP.mkv"}),
         ];
         let chosen: Vec<String> = matching_files(&video, &files, "", None)
             .into_iter()
@@ -889,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn a_season_named_by_the_release_wins_over_other_numbers() {
+    fn the_files_of_the_wanted_season_win_over_other_numbers() {
         let video = Video {
             season: Some(2),
             episode: Some(3),
@@ -906,6 +921,23 @@ mod tests {
             .map(filename)
             .collect();
         assert_eq!(chosen, ["[Group] Sintel Stories 2nd Season - 03.mkv"]);
+        let later = Video {
+            episode: Some(10),
+            anidb_episode: Some(10),
+            absolute_episode: Some(22),
+            ..video
+        };
+        let mut files: Vec<Value> = (1..=12)
+            .map(|number| json!({"filename": format!("Sintel.Stories.S01E{number:02}.mkv")}))
+            .collect();
+        files.extend((1..=8).map(|number| {
+            json!({"filename": format!("[Group] Sintel Stories 2nd Season - {number:02}.mkv")})
+        }));
+        assert!(matching_files(&later, &files, "", Some(12)).is_empty());
+    }
+
+    #[test]
+    fn a_special_does_not_use_the_files_of_a_season() {
         let special = Video {
             season: Some(SPECIALS_SEASON),
             episode: Some(1),
@@ -922,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_numbers_are_not_a_continuous_batch() {
+    fn a_number_repeated_in_the_batch_keeps_the_anidb_order() {
         let video = Video {
             season: Some(2),
             episode: Some(2),
@@ -1025,6 +1057,21 @@ mod tests {
             .map(filename)
             .collect();
         assert_eq!(chosen, ["[Group] Sintel Stories - 062.mkv"]);
+    }
+
+    #[test]
+    fn a_season_without_the_entry_number_gives_no_file() {
+        let video = Video {
+            season: Some(2),
+            episode: Some(1),
+            anidb_episode: Some(62),
+            absolute_episode: Some(62),
+            ..episode()
+        };
+        let files: Vec<Value> = (1..=61)
+            .map(|number| json!({"filename": format!("Sintel.Stories.S01E{number:02}.mkv")}))
+            .collect();
+        assert!(matching_files(&video, &files, "", None).is_empty());
     }
 
     #[test]
