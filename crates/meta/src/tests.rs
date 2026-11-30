@@ -568,6 +568,10 @@ fn lists(path: &str, query: &HashMap<String, String>) -> Option<Value> {
     Some(json!({"page": page, "results": results, "total_pages": 1}))
 }
 
+fn complete_lists(path: &str, query: &HashMap<String, String>) -> Option<Value> {
+    lists(path, query).or_else(|| Some(json!({"page": 1, "results": [], "total_pages": 1})))
+}
+
 #[tokio::test]
 async fn libraries_come_from_the_lists() {
     let mock = Mock::new(lists);
@@ -1386,7 +1390,8 @@ async fn a_saved_cache_answers_after_a_restart_without_requests() {
     let saved = filled_meta()
         .await
         .save(&path, NOW)
-        .expect("the saved cache");
+        .expect("the saved cache")
+        .entries;
     let mode = std::fs::metadata(&path)
         .expect("the cache file")
         .permissions();
@@ -1474,9 +1479,10 @@ async fn a_missing_or_broken_cache_file_is_reported() {
 #[tokio::test]
 async fn saved_libraries_answer_after_a_restart_without_requests() {
     let path = snapshot_path("libraries");
-    let meta = Meta::new(Mock::new(lists));
+    let meta = Meta::new(Mock::new(complete_lists));
     let counts = meta.refresh_libraries(NOW).await.expect("the libraries");
-    meta.save(&path, NOW).expect("the saved cache");
+    let saved = meta.save(&path, NOW).expect("the saved cache");
+    assert_eq!(saved.titles, counts.movies + counts.shows + counts.anime);
     let written = std::fs::read_to_string(&path).expect("the cache file");
     let fresh = format!("\"sort_name\":\"{}\"", sort_name("Title 500"));
     assert!(written.contains(&fresh), "{written}");
@@ -1509,7 +1515,7 @@ async fn saved_libraries_answer_after_a_restart_without_requests() {
 #[tokio::test]
 async fn old_saved_libraries_are_shown_until_a_refresh_at_once() {
     let path = snapshot_path("old-libraries");
-    let meta = Meta::new(Mock::new(lists));
+    let meta = Meta::new(Mock::new(complete_lists));
     meta.refresh_libraries(NOW).await.expect("the libraries");
     meta.save(&path, NOW).expect("the saved cache");
     let later = NOW + 3 * lifetime();
@@ -1525,13 +1531,114 @@ async fn old_saved_libraries_are_shown_until_a_refresh_at_once() {
     std::fs::remove_file(&path).expect("the removed cache file");
 }
 
+fn edited_libraries(path: &std::path::Path, edit: impl FnOnce(&mut Vec<Value>)) {
+    let text = std::fs::read_to_string(path).expect("the cache file");
+    let mut snapshot: Value = serde_json::from_str(&text).expect("the cache JSON");
+    let libraries = snapshot["libraries"]
+        .as_array_mut()
+        .expect("the saved libraries");
+    edit(libraries);
+    std::fs::write(path, snapshot.to_string()).expect("the edited cache");
+}
+
+#[tokio::test]
+async fn a_saved_set_without_one_library_is_refreshed_at_once() {
+    let path = snapshot_path("missing-kind");
+    let meta = Meta::new(Mock::new(complete_lists));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    meta.save(&path, NOW).expect("the saved cache");
+    edited_libraries(&path, |libraries| {
+        libraries.retain(|library| library["kind"] != "Shows");
+    });
+    let restarted = Meta::new(Mock::new(|_, _| None));
+    restarted.load(&path, NOW + 1).expect("the loaded cache");
+    assert_eq!(restarted.libraries_due(NOW + 1), NOW + 1);
+    assert!(restarted.libraries().shows.items.is_empty());
+    assert!(!restarted.libraries().movies.items.is_empty());
+    std::fs::remove_file(&path).expect("the removed cache file");
+}
+
+#[tokio::test]
+async fn saved_items_need_english_first_and_skip_unknown_languages() {
+    let path = snapshot_path("item-languages");
+    let meta = Meta::new(Mock::new(lists));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    meta.save(&path, NOW).expect("the saved cache");
+    edited_libraries(&path, |libraries| {
+        let shows = libraries
+            .iter_mut()
+            .find(|library| library["kind"] == "Shows")
+            .expect("the saved shows");
+        let items = shows["items"].as_array_mut().expect("the show items");
+        let english = items[0].clone();
+        let mut unknown = english.clone();
+        unknown[1][0] = json!("xx");
+        let mut german_first = english.clone();
+        german_first.as_array_mut().expect("the entries").reverse();
+        items.clear();
+        items.push(german_first);
+        let mut with_unknown = english;
+        with_unknown
+            .as_array_mut()
+            .expect("the entries")
+            .push(unknown[1].clone());
+        items.push(with_unknown);
+    });
+    let restarted = Meta::new(Mock::new(|_, _| None));
+    let restored = restarted.load(&path, NOW + 1).expect("the loaded cache");
+    let shows = &restarted.libraries().shows;
+    assert_eq!(shows.items.len(), 1);
+    assert_eq!(
+        shows.items[0].entries().len(),
+        meta.libraries().shows.items[0].entries().len()
+    );
+    assert_eq!(
+        restored.titles,
+        restarted.libraries().movies.items.len() + 1 + restarted.libraries().anime.items.len()
+    );
+    std::fs::remove_file(&path).expect("the removed cache file");
+}
+
+#[tokio::test]
+async fn a_refresh_with_missing_pages_is_repeated_after_a_restart() {
+    let path = snapshot_path("partial-refresh");
+    let meta = Meta::new(Mock::new(|path, query| {
+        if path == "tv/popular" && german(query) {
+            return None;
+        }
+        complete_lists(path, query)
+    }));
+    let counts = meta.refresh_libraries(NOW).await.expect("the libraries");
+    assert_eq!(counts.shows, 1);
+    assert_eq!(meta.libraries_due(NOW), NOW);
+    assert!(meta.libraries().movies.complete);
+    assert!(!meta.libraries().shows.complete);
+    meta.save(&path, NOW).expect("the saved cache");
+    let restarted = Meta::new(Mock::new(|_, _| None));
+    restarted.load(&path, NOW + 1).expect("the loaded cache");
+    assert!(!restarted.libraries().shows.items.is_empty());
+    assert_eq!(restarted.libraries_due(NOW + 1), NOW + 1);
+    let failing = Meta::new(Mock::new(|path, query| {
+        if path == "tv/popular" {
+            return None;
+        }
+        complete_lists(path, query)
+    }));
+    let counts = failing.refresh_libraries(NOW).await.expect("the libraries");
+    assert!(counts.failed_pages > 0);
+    assert!(!failing.libraries().shows.complete);
+    assert_eq!(failing.libraries_due(NOW), NOW);
+    std::fs::remove_file(&path).expect("the removed cache file");
+}
+
 #[tokio::test]
 async fn a_cache_file_without_libraries_still_loads() {
     let path = snapshot_path("first-format");
     let saved = filled_meta()
         .await
         .save(&path, NOW)
-        .expect("the saved cache");
+        .expect("the saved cache")
+        .entries;
     let text = std::fs::read_to_string(&path).expect("the cache file");
     let first =
         text.replacen("\"format\":2", "\"format\":1", 1)

@@ -29,15 +29,24 @@ struct Stored<K, V> {
 
 type Entries<K, V> = Vec<Stored<K, V>>;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct StoredLibrary {
     kind: LibraryKind,
     refreshed: i64,
+    complete: bool,
     items: Vec<Vec<(String, Summary)>>,
 }
 
+#[derive(Serialize)]
+struct LibraryView<'a> {
+    kind: LibraryKind,
+    refreshed: i64,
+    complete: bool,
+    items: Vec<Vec<(&'static str, &'a Summary)>>,
+}
+
 #[derive(Serialize, Deserialize)]
-struct Snapshot {
+struct Snapshot<L> {
     format: u32,
     details: Entries<(ItemKey, String), Arc<Details>>,
     seasons: Entries<(u32, u16, String), Arc<Season>>,
@@ -45,11 +54,11 @@ struct Snapshot {
     genres: Entries<(Kind, String), Arc<[Genre]>>,
     anime_flags: Entries<ItemKey, bool>,
     releases: Entries<ItemKey, Release>,
-    #[serde(default)]
-    libraries: Vec<StoredLibrary>,
+    #[serde(default = "Vec::new")]
+    libraries: Vec<L>,
 }
 
-impl Snapshot {
+impl<L> Snapshot<L> {
     fn len(&self) -> usize {
         self.details.len()
             + self.seasons.len()
@@ -164,27 +173,35 @@ pub fn save_mapping(path: &Path, bytes: &[u8]) -> Result<(), SnapshotError> {
     write_private(path, |writer| Ok(writer.write_all(bytes)?))
 }
 
-fn stored_libraries(libraries: &Libraries) -> Vec<StoredLibrary> {
+fn library_views(libraries: &Libraries) -> Vec<LibraryView<'_>> {
     LibraryKind::ALL
         .into_iter()
         .filter_map(|kind| {
             let library = libraries.get(kind);
-            Some(StoredLibrary {
+            Some(LibraryView {
                 kind,
                 refreshed: library.refreshed?,
+                complete: library.complete,
                 items: library
                     .items
                     .iter()
                     .map(|item| {
                         item.entries()
                             .iter()
-                            .map(|(language, summary)| (code(*language), summary.clone()))
+                            .map(|(language, summary)| (language.code(), summary))
                             .collect()
                     })
                     .collect(),
             })
         })
         .collect()
+}
+
+pub(crate) fn titles(libraries: &Libraries) -> usize {
+    LibraryKind::ALL
+        .into_iter()
+        .map(|kind| libraries.get(kind).items.len())
+        .sum()
 }
 
 fn named(mut summary: Summary) -> Summary {
@@ -211,14 +228,16 @@ fn restored_libraries(stored: Vec<StoredLibrary>) -> Libraries {
                 .map(Arc::new)
                 .collect(),
             refreshed: Some(library.refreshed),
+            complete: library.complete,
         };
     }
     libraries
 }
 
 impl<S: Source> Meta<S> {
-    pub fn save(&self, path: &Path, now: i64) -> Result<usize, SnapshotError> {
+    pub fn save(&self, path: &Path, now: i64) -> Result<Restored, SnapshotError> {
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let libraries = self.libraries();
         let snapshot = Snapshot {
             format: SNAPSHOT_FORMAT,
             details: stored(self.details.entries(now), |(key, language)| {
@@ -235,10 +254,17 @@ impl<S: Source> Meta<S> {
             }),
             anime_flags: stored(self.anime_flags.entries(now), |key| key),
             releases: stored(self.releases.entries(now), |key| key),
-            libraries: stored_libraries(&self.libraries()),
+            libraries: library_views(&libraries),
         };
         write_private(path, |writer| Ok(serde_json::to_writer(writer, &snapshot)?))?;
-        Ok(snapshot.len())
+        Ok(Restored {
+            entries: snapshot.len(),
+            titles: snapshot
+                .libraries
+                .iter()
+                .map(|library| library.items.len())
+                .sum(),
+        })
     }
 
     pub fn load_mapping(&self, path: &Path) -> Result<SavedMapping, SnapshotError> {
@@ -255,7 +281,7 @@ impl<S: Source> Meta<S> {
     }
 
     pub fn load(&self, path: &Path, now: i64) -> Result<Restored, SnapshotError> {
-        let snapshot: Snapshot = serde_json::from_slice(&fs::read(path)?)?;
+        let snapshot: Snapshot<StoredLibrary> = serde_json::from_slice(&fs::read(path)?)?;
         if ![SNAPSHOT_FORMAT, FORMAT_WITHOUT_LIBRARIES].contains(&snapshot.format) {
             return Err(SnapshotError::Version(snapshot.format));
         }

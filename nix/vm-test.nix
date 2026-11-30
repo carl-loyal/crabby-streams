@@ -164,7 +164,8 @@ in
         "journalctl -u crabby-streams | grep -q 'loaded the saved anime mapping with 1 entries'"
     )
     machine.wait_until_succeeds(
-        "journalctl -u crabby-streams | grep -q 'saved [0-9]* cached metadata entries'"
+        "test $(journalctl -u crabby-streams"
+        " | grep -c 'saved [0-9]* cached metadata entries and 2 library titles') -ge 2"
     )
     machine.wait_until_succeeds(
         "journalctl -u crabby-streams"

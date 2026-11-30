@@ -105,6 +105,12 @@ struct NextUpContext<'a> {
     now: i64,
 }
 
+struct ListedPage {
+    items: Vec<Localized>,
+    total_pages: u32,
+    partial: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchedMapping {
     pub entries: usize,
@@ -485,11 +491,13 @@ impl<S: Source> Meta<S> {
         LibraryKind::ALL
             .into_iter()
             .map(|kind| {
-                libraries.get(kind).refreshed.map_or(now, |refreshed| {
-                    refreshed
+                let library = libraries.get(kind);
+                match library.refreshed {
+                    Some(refreshed) if library.complete => refreshed
                         .saturating_add(interval)
-                        .min(now.saturating_add(interval))
-                })
+                        .min(now.saturating_add(interval)),
+                    _ => now,
+                }
             })
             .min()
             .unwrap_or(now)
@@ -503,10 +511,7 @@ impl<S: Source> Meta<S> {
         {
             return 0;
         }
-        let titles = LibraryKind::ALL
-            .into_iter()
-            .map(|kind| restored.get(kind).items.len())
-            .sum();
+        let titles = snapshot::titles(&restored);
         let index = index_of(&restored);
         write(&self.libraries, restored);
         write(&self.index, index);
@@ -1092,7 +1097,7 @@ impl<S: Source> Meta<S> {
         page: u32,
         previous: &Index,
         now: i64,
-    ) -> Result<(Vec<Localized>, u32), Error> {
+    ) -> Result<ListedPage, Error> {
         let kind = library::list_kind(path);
         let page_text = page.to_string();
         let english_query = [
@@ -1101,6 +1106,7 @@ impl<S: Source> Meta<S> {
         ];
         let english = tmdb::list_page(&self.get(path, &english_query).await?, Some(kind));
         let mut others: Vec<(Language, Vec<Summary>)> = Vec::new();
+        let mut partial = false;
         for language in Language::ALL
             .iter()
             .copied()
@@ -1110,8 +1116,9 @@ impl<S: Source> Meta<S> {
                 ("language", language_code(language)),
                 ("page", page_text.as_str()),
             ];
-            if let Ok(value) = self.get(path, &query).await {
-                others.push((language, tmdb::list_page(&value, Some(kind)).items));
+            match self.get(path, &query).await {
+                Ok(value) => others.push((language, tmdb::list_page(&value, Some(kind)).items)),
+                Err(_) => partial = true,
             }
         }
         let mut summaries = english.items;
@@ -1140,7 +1147,11 @@ impl<S: Source> Meta<S> {
                 .collect();
             items.push(Localized::new(summary, localized));
         }
-        Ok((items, english.total_pages))
+        Ok(ListedPage {
+            items,
+            total_pages: english.total_pages,
+            partial,
+        })
     }
 
     async fn list_page_retried(
@@ -1149,7 +1160,7 @@ impl<S: Source> Meta<S> {
         page: u32,
         previous: &Index,
         now: i64,
-    ) -> Result<(Vec<Localized>, u32), Error> {
+    ) -> Result<ListedPage, Error> {
         let mut result = self.list_page(path, page, previous, now).await;
         for _ in 1..PAGE_ATTEMPTS {
             if result.is_ok() {
@@ -1171,6 +1182,7 @@ impl<S: Source> Meta<S> {
         let mut libraries = Libraries::default();
         let mut seen: HashSet<ItemKey> = HashSet::new();
         let mut failed: HashSet<LibraryKind> = HashSet::new();
+        let mut incomplete: HashSet<LibraryKind> = HashSet::new();
         let mut counts = LibraryCounts::default();
         let mut last_error = None;
         for (target, paths) in groups {
@@ -1190,7 +1202,15 @@ impl<S: Source> Meta<S> {
                         .list_page_retried(path, page, &previous_index, now)
                         .await
                     {
-                        Ok((items, total_pages)) => {
+                        Ok(ListedPage {
+                            items,
+                            total_pages,
+                            partial,
+                        }) => {
+                            if partial {
+                                incomplete.insert(target);
+                                incomplete.insert(LibraryKind::Anime);
+                            }
                             if page >= total_pages || items.is_empty() {
                                 exhausted[position] = true;
                             }
@@ -1238,9 +1258,11 @@ impl<S: Source> Meta<S> {
             if failed.contains(&kind) && old.items.len() > library.items.len() {
                 library.items.clone_from(&old.items);
                 library.refreshed = old.refreshed;
+                library.complete = old.complete;
                 restored.push(kind);
             } else {
                 library.refreshed = Some(now);
+                library.complete = !failed.contains(&kind) && !incomplete.contains(&kind);
             }
         }
         let fresh: HashSet<ItemKey> = LibraryKind::ALL

@@ -56,6 +56,7 @@ impl Localized {
 pub struct Library {
     pub items: Vec<Arc<Localized>>,
     pub refreshed: Option<i64>,
+    pub complete: bool,
 }
 
 #[derive(Debug, Default)]

@@ -135,7 +135,11 @@ async fn load_metadata<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>, pa
 async fn save_metadata<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>, path: PathBuf) {
     let saved = tokio::task::spawn_blocking(move || meta.save(&path, web::now())).await;
     match saved {
-        Ok(Ok(count)) => eprintln!("{NAME}: saved {count} cached metadata entries"),
+        Ok(Ok(Restored { entries, titles })) => {
+            eprintln!(
+                "{NAME}: saved {entries} cached metadata entries and {titles} library titles"
+            );
+        }
         Ok(Err(error)) => eprintln!("{NAME}: the metadata cache cannot be saved: {error}"),
         Err(error) => eprintln!("{NAME}: the metadata cache save stopped: {error}"),
     }
@@ -369,10 +373,14 @@ async fn refresh_libraries<S: Source>(
     if let Err(error) = store.prune_failures(now).await {
         eprintln!("{NAME}: the failure marks cannot be pruned: {error}");
     }
+    warm_releases(meta, mapping).await;
+    complete
+}
+
+async fn warm_releases<S: Source>(meta: &Meta<S>, mapping: &mut watch::Receiver<bool>) {
     let _ = mapping.wait_for(|attempted| *attempted).await;
     let warmed = meta.warm_releases(web::now()).await;
     eprintln!("{NAME}: loaded the release dates of {warmed} movies");
-    complete
 }
 
 struct Backoff {
@@ -438,12 +446,14 @@ async fn library_loop<S: Source + Send + Sync + 'static>(
     cache: PathBuf,
     mut mapping: watch::Receiver<bool>,
 ) {
-    let mut libraries = tokio::time::interval_at(
-        tokio::time::Instant::now() + first_library_refresh(&meta),
-        library::REFRESH,
-    );
+    let first = first_library_refresh(&meta);
+    let mut libraries =
+        tokio::time::interval_at(tokio::time::Instant::now() + first, library::REFRESH);
     libraries.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut retry = Backoff::new(library::REFRESH);
+    if !first.is_zero() {
+        warm_releases(&meta, &mut mapping).await;
+    }
     loop {
         libraries.tick().await;
         if refresh_libraries(&meta, &store, &mut mapping).await {
