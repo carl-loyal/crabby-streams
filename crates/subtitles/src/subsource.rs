@@ -512,18 +512,7 @@ fn refusal_pause(status: StatusCode) -> Option<Duration> {
 }
 
 fn is_source_failure(error: &Error) -> bool {
-    match error {
-        Error::Egress(error) => {
-            matches!(
-                error,
-                crabby_egress::Error::Transport(_)
-                    | crabby_egress::Error::TooLarge(_)
-                    | crabby_egress::Error::Truncated
-            ) && !error.is_timeout()
-        }
-        Error::Response(_) => true,
-        _ => false,
-    }
+    error.is_source_failure() || matches!(error, Error::Response(_))
 }
 
 async fn read_json(response: Response) -> Result<Value, Error> {

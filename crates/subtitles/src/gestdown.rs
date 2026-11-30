@@ -137,20 +137,6 @@ fn refusal_pause(status: StatusCode, header: Option<Duration>) -> Option<Duratio
     }
 }
 
-fn is_source_failure(error: &Error) -> bool {
-    match error {
-        Error::Egress(error) => {
-            matches!(
-                error,
-                crabby_egress::Error::Transport(_)
-                    | crabby_egress::Error::TooLarge(_)
-                    | crabby_egress::Error::Truncated
-            ) && !error.is_timeout()
-        }
-        _ => false,
-    }
-}
-
 async fn read_json(response: Response) -> Option<Value> {
     let bytes = response.bytes_limited(LONGEST_ANSWER_BYTES).await.ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -173,7 +159,7 @@ impl Gestdown {
             self.limits.request_once(request).await
         };
         let response = sent.inspect_err(|error| {
-            if is_source_failure(error) {
+            if error.is_source_failure() {
                 self.limits.pause(FAILED_PAUSE);
             }
         })?;
@@ -250,7 +236,7 @@ impl Gestdown {
             .await
             .map_err(Error::from)
             .inspect_err(|error| {
-                if is_source_failure(error) {
+                if error.is_source_failure() {
                     self.limits.pause(FAILED_PAUSE);
                 }
             })?;

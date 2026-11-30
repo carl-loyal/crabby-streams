@@ -6,12 +6,12 @@ use axum::body::Bytes;
 use crabby_config::Language;
 use crabby_config::credentials::SubtitleKeys;
 use crabby_media::{DeviceProfile, Kind, MediaInfo, Script, StreamInfo, TextFormat, same_language};
-use crabby_meta::{ItemKey, Meta, Source};
+use crabby_meta::{ItemKey, Meta, Numbering, Source};
 use crabby_pipeline::{Flight, Flights};
 use crabby_sources::{Found, Identity};
 use crabby_subtitles::{
     Candidate, Gestdown, Ids, Kind as VideoKind, OpenSubtitles, Provider, Query, Release, Scored,
-    Service, SourceName, SubSource, Subdl, Video,
+    Service, SourceName, SubSource, Subdl, TsukiHime, Video,
 };
 
 use crate::play::{Opened, SEARCH_LANGUAGE, absolute_number, year};
@@ -75,6 +75,10 @@ pub fn providers(keys: SubtitleKeys) -> Result<Vec<Box<dyn Provider>>, crabby_su
     let gestdown = &crabby_config::subtitles::GESTDOWN;
     if gestdown.enabled {
         providers.push(Box::new(Gestdown::new(gestdown)?));
+    }
+    let tsukihime = &crabby_config::subtitles::TSUKIHIME;
+    if tsukihime.enabled {
+        providers.push(Box::new(TsukiHime::new(tsukihime)?));
     }
     Ok(providers)
 }
@@ -158,6 +162,13 @@ async fn video<S: Source>(meta: &Meta<S>, key: ItemKey, now: i64) -> Option<Vide
                 .then(|| absolute_number(&details.seasons, season, episode))
                 .flatten()
                 .map(u32::from);
+            let mapping = meta.mapping();
+            let anidb = mapping.episode(show, season, episode);
+            video.ids.anidb = anidb.and_then(|found| found.ids.anidb).map(u64::from);
+            video.anidb_episode = anidb.and_then(|found| match found.numbering {
+                Numbering::Relative(number) => Some(u32::from(number)),
+                Numbering::Absolute => video.absolute_episode,
+            });
         }
         ItemKey::Movie(id) => {
             video.kind = VideoKind::Movie;

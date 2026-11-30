@@ -28,6 +28,7 @@ pub struct Video {
     pub season: Option<u32>,
     pub episode: Option<u32>,
     pub absolute_episode: Option<u32>,
+    pub anidb_episode: Option<u32>,
     pub ids: Ids,
     pub release_name: String,
     pub release: Release,

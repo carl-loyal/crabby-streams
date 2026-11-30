@@ -1,0 +1,832 @@
+use std::cmp::Reverse;
+use std::collections::HashSet;
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
+
+use crabby_config::subtitles::SEARCH_DEADLINE;
+use crabby_config::{Language, SubtitleSource};
+use crabby_egress::{Anonymous, Persona, Response, StatusCode, SubtitleHeaders, retry_after};
+use crabby_regex::Regex;
+use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
+
+use crate::Error;
+use crate::decode::{LONGEST_TEXT_BYTES, Subtitle, is_xz};
+use crate::guess::Release;
+use crate::limits::Limits;
+use crate::matches::{Match, Matches};
+use crate::service::{BoxFuture, Candidate, Provider, Query, SourceName, join_all, read_download};
+use crate::values::{is_falsy, is_set, text};
+use crate::video::{Kind, Video};
+
+const STORAGE_BASE: &str = "https://storage.tsukihime.org";
+const NATIVE_STORAGE_PATH: &str = "attach";
+const ANIMETOSHO_STORAGE_PATH: &str = "tosho/attach";
+const MOST_TORRENTS: usize = 20;
+const DETAILS_SHARE_OF_DEADLINE: f64 = 0.8;
+const ID_SEPARATOR: char = ':';
+const ID_JOINER: char = '-';
+const SUBTAG_SEPARATOR: char = '-';
+const UNDERSCORE: char = '_';
+const WORD_JOINER: char = '_';
+const COUNTRY_LETTERS: usize = 2;
+const SCRIPT_LETTERS: usize = 4;
+const COMPLETED: &str = "completed";
+const SUBTITLE_ATTACHMENT: u64 = 1;
+const SUBTITLE_CODECS: [&str; 5] = ["ass", "srt", "ssa", "sub", "vtt"];
+const ENGLISH_CODES: [&str; 2] = ["en", "eng"];
+const GERMAN_CODES: [&str; 2] = ["de", "deu"];
+const GERMAN_BIBLIOGRAPHIC: &str = "ger";
+const VIDEO_EXTENSIONS: [&str; 8] = [
+    ".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv",
+];
+const LONGEST_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
+const FAILED_PAUSE: Duration = Duration::from_secs(10 * 60);
+const MOVIE_MATCHES: [Match; 1] = [Match::Title];
+const EPISODE_MATCHES: [Match; 3] = [Match::Series, Match::Season, Match::Episode];
+const INVALID_ANSWER: &str = "the answer of TsukiHime is not valid";
+const INVALID_ID: &str = "the subtitle id is not valid";
+const UNKNOWN_ARCHIVE: &str = "TsukiHime returned an unidentified archive type";
+const HEARING_IMPAIRED_MARKER: &str =
+    r"(?i)(?:^|[\s_.\-\[(])(?:cc|sdh|hearing[\s_.\-]*impaired)(?:$|[\s_.\-)\]])";
+const SIGNS_MARKER: &str = r"(?i)\bsigns?\b";
+
+static HEARING_IMPAIRED: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(HEARING_IMPAIRED_MARKER).ok());
+static SIGNS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(SIGNS_MARKER).ok());
+
+pub struct TsukiHime {
+    client: Anonymous,
+    base: &'static str,
+    limits: Limits,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Code {
+    language: Language,
+    plain: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Track {
+    attachment: u64,
+    hearing_impaired: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Torrent {
+    id: String,
+    storage: &'static str,
+    name: String,
+}
+
+fn found(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {
+    pattern
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(text).unwrap_or(false))
+}
+
+fn is_path_part(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || letter == ID_JOINER)
+}
+
+fn code_of(code: &str) -> Option<Code> {
+    let normalized = code.trim().to_lowercase().replace(UNDERSCORE, "-");
+    if normalized == GERMAN_BIBLIOGRAPHIC {
+        return Some(Code {
+            language: Language::De,
+            plain: true,
+        });
+    }
+    let mut subtags = normalized.split(SUBTAG_SEPARATOR);
+    let primary = subtags.next()?;
+    let rest: Vec<&str> = subtags.collect();
+    let valid_rest = rest.iter().all(|subtag| {
+        matches!(subtag.len(), COUNTRY_LETTERS | SCRIPT_LETTERS)
+            && subtag.bytes().all(|byte| byte.is_ascii_alphabetic())
+    });
+    if !valid_rest {
+        return None;
+    }
+    let language = if ENGLISH_CODES.contains(&primary) {
+        Language::En
+    } else if GERMAN_CODES.contains(&primary) {
+        Language::De
+    } else {
+        return None;
+    };
+    Some(Code {
+        language,
+        plain: rest.is_empty(),
+    })
+}
+
+fn has_language(entry: &Value, language: Language) -> bool {
+    entry
+        .get("sublangs")
+        .and_then(Value::as_array)
+        .is_some_and(|codes| {
+            codes
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|code| code_of(code).is_some_and(|code| code.language == language))
+        })
+}
+
+fn source_date(entry: &Value) -> u64 {
+    let date = entry.get("source_date");
+    date.and_then(Value::as_u64)
+        .or_else(|| {
+            date.and_then(Value::as_str)
+                .and_then(|text| text.trim().parse().ok())
+        })
+        .unwrap_or_default()
+}
+
+fn verified_matches(video: &Video, anime: &Value) -> Matches {
+    let mut matches = match video.kind {
+        Kind::Movie => Matches::of(&MOVIE_MATCHES),
+        Kind::Episode => Matches::of(&EPISODE_MATCHES),
+    };
+    let released = anime.get("release_year").and_then(Value::as_u64);
+    if video
+        .year
+        .filter(|year| *year > 0)
+        .is_some_and(|year| released == Some(u64::from(year)))
+    {
+        matches.insert(Match::Year);
+    }
+    matches
+}
+
+fn torrents(language: Language, entries: Vec<Value>) -> Vec<Torrent> {
+    let mut entries: Vec<Value> = entries
+        .into_iter()
+        .filter(|entry| {
+            entry.get("state").and_then(Value::as_str) == Some(COMPLETED)
+                && has_language(entry, language)
+        })
+        .collect();
+    entries.sort_by_key(|entry| Reverse(source_date(entry)));
+    entries
+        .iter()
+        .take(MOST_TORRENTS)
+        .filter_map(|entry| {
+            let id = text(entry.get("id"));
+            is_path_part(&id).then(|| Torrent {
+                id,
+                storage: if is_set(entry.get("animetosho")) {
+                    ANIMETOSHO_STORAGE_PATH
+                } else {
+                    NATIVE_STORAGE_PATH
+                },
+                name: text(entry.get("name")),
+            })
+        })
+        .collect()
+}
+
+fn is_word(letter: char) -> bool {
+    letter.is_alphanumeric() || letter == WORD_JOINER
+}
+
+fn tokens(text: &str) -> HashSet<&str> {
+    text.split(|letter: char| !is_word(letter)).collect()
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn overlap(candidate: &str, reference: &str) -> f64 {
+    let candidate = tokens(candidate);
+    let reference = tokens(reference);
+    let shared = candidate.intersection(&reference).count();
+    shared as f64 / candidate.len() as f64
+}
+
+fn without_extension(name: &str) -> &str {
+    VIDEO_EXTENSIONS
+        .iter()
+        .find_map(|extension| {
+            let start = name.len().checked_sub(extension.len())?;
+            let ending = name.get(start..)?;
+            ending
+                .eq_ignore_ascii_case(extension)
+                .then(|| &name[..start])
+        })
+        .unwrap_or(name)
+}
+
+fn filename(file: &Value) -> String {
+    text(file.get("filename"))
+}
+
+fn matching_files<'a>(video: &Video, files: &'a [Value], reference: &str) -> Vec<&'a Value> {
+    if files.len() <= 1 {
+        return files.iter().collect();
+    }
+    if video.kind == Kind::Movie {
+        let reference = without_extension(reference).to_lowercase();
+        let mut best: Option<(&Value, f64)> = None;
+        for file in files {
+            let score = overlap(&filename(file).to_lowercase(), &reference);
+            if best.is_none_or(|(_, known)| score > known) {
+                best = Some((file, score));
+            }
+        }
+        return best.map(|(file, _)| file).into_iter().collect();
+    }
+    let expected: Vec<u32> = [video.anidb_episode, video.episode]
+        .into_iter()
+        .flatten()
+        .collect();
+    let matching: Vec<&Value> = files
+        .iter()
+        .filter(|file| {
+            Release::guess(&filename(file), Kind::Episode)
+                .episodes
+                .iter()
+                .any(|episode| expected.contains(episode))
+        })
+        .collect();
+    if matching.is_empty() {
+        files.iter().collect()
+    } else {
+        matching
+    }
+}
+
+fn is_uncached(info: &Value) -> bool {
+    match info.get("cached") {
+        Some(Value::Bool(cached)) => !cached,
+        Some(cached) => cached.as_f64() == Some(0.0),
+        None => false,
+    }
+}
+
+fn attachment_id(attachment: &Value) -> Option<u64> {
+    let id = attachment.get("id")?;
+    id.as_u64()
+        .or_else(|| id.as_str().and_then(|text| text.trim().parse().ok()))
+        .filter(|id| *id > 0)
+}
+
+fn track_of(attachment: &Value, language: Language) -> Option<Track> {
+    if attachment.get("type").and_then(Value::as_u64) != Some(SUBTITLE_ATTACHMENT) {
+        return None;
+    }
+    let empty = Value::Null;
+    let info = attachment
+        .get("info")
+        .filter(|info| !is_falsy(info))
+        .unwrap_or(&empty);
+    if is_uncached(info) {
+        return None;
+    }
+    let code = code_of(info.get("lang").and_then(Value::as_str)?)?;
+    let name = info.get("name").and_then(Value::as_str).unwrap_or_default();
+    if is_set(info.get("forced")) || found(&SIGNS, name) {
+        return None;
+    }
+    if !code.plain || code.language != language {
+        return None;
+    }
+    let codec = info
+        .get("codec")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    if !SUBTITLE_CODECS.contains(&codec.as_str()) {
+        return None;
+    }
+    Some(Track {
+        attachment: attachment_id(attachment)?,
+        hearing_impaired: found(&HEARING_IMPAIRED, name),
+    })
+}
+
+fn candidates_of(
+    query: &Query<'_>,
+    torrent: &Torrent,
+    detail: &Value,
+    matches: Matches,
+    seen: &mut HashSet<String>,
+) -> Vec<Candidate> {
+    let files = detail
+        .get("files")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut found = Vec::new();
+    for file in matching_files(query.video, files, &torrent.name) {
+        let release = if torrent.name.is_empty() {
+            filename(file)
+        } else {
+            torrent.name.clone()
+        };
+        let attachments = file
+            .get("attachments")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for track in attachments
+            .iter()
+            .filter_map(|attachment| track_of(attachment, query.language))
+        {
+            let id = format!(
+                "{}{ID_SEPARATOR}{}{ID_SEPARATOR}{}",
+                torrent.id, torrent.storage, track.attachment
+            );
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            found.push(Candidate {
+                source: SourceName::TsukiHime,
+                id,
+                language: query.language,
+                hearing_impaired: track.hearing_impaired,
+                forced: false,
+                releases: Some(release.clone())
+                    .filter(|release| !release.is_empty())
+                    .into_iter()
+                    .collect(),
+                resolutions: Vec::new(),
+                matches,
+                hash_verifiable: false,
+            });
+        }
+    }
+    found
+}
+
+fn storage_url(id: &str) -> Option<String> {
+    let mut parts = id.splitn(3, ID_SEPARATOR);
+    let (torrent, storage, attachment) = (parts.next()?, parts.next()?, parts.next()?);
+    let storage = [NATIVE_STORAGE_PATH, ANIMETOSHO_STORAGE_PATH]
+        .into_iter()
+        .find(|known| *known == storage)?;
+    if !is_path_part(torrent) || !attachment.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let attachment: u64 = attachment.parse().ok()?;
+    Some(format!(
+        "{STORAGE_BASE}/{storage}/{attachment:08X}/{attachment}.xz"
+    ))
+}
+
+fn refusal_pause(status: StatusCode, header: Option<Duration>) -> Option<Duration> {
+    match status {
+        StatusCode::OK => None,
+        StatusCode::TOO_MANY_REQUESTS => {
+            Some(header.map_or(FAILED_PAUSE, |wait| wait.max(FAILED_PAUSE)))
+        }
+        _ => Some(FAILED_PAUSE),
+    }
+}
+
+impl TsukiHime {
+    pub fn new(settings: &SubtitleSource) -> Result<Self, Error> {
+        Ok(Self {
+            client: Anonymous::new(Persona::SubtitleManager(SubtitleHeaders::ProductOnly))?,
+            base: settings.url,
+            limits: Limits::new(settings.limits),
+        })
+    }
+
+    fn noticed<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
+        if let Err(error) = &result
+            && error.is_source_failure()
+        {
+            self.limits.pause(FAILED_PAUSE);
+        }
+        result
+    }
+
+    async fn send(&self, counted: bool, url: &str) -> Result<Response, Error> {
+        let request = || self.client.get(url);
+        let sent = if counted {
+            self.limits.download_once(request).await
+        } else {
+            self.limits.request_once(request).await
+        };
+        let response = self.noticed(sent)?;
+        let status = response.status();
+        if !counted && status == StatusCode::NOT_FOUND {
+            return Ok(response);
+        }
+        let header = retry_after(response.headers(), SystemTime::now());
+        if let Some(pause) = refusal_pause(status, header) {
+            self.limits.pause(pause);
+            return Err(Error::Status(status));
+        }
+        Ok(response)
+    }
+
+    async fn json(&self, path: &str) -> Result<Option<Value>, Error> {
+        let url = format!("{}{path}", self.base);
+        let response = self.send(false, &url).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let bytes = self.noticed(
+            response
+                .bytes_limited(LONGEST_ANSWER_BYTES)
+                .await
+                .map_err(Error::from),
+        )?;
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => Ok(Some(value)),
+            Err(_) => {
+                self.limits.pause(FAILED_PAUSE);
+                Err(Error::Response(INVALID_ANSWER))
+            }
+        }
+    }
+
+    async fn find(&self, query: &Query<'_>) -> Result<Vec<Candidate>, Error> {
+        let started = Instant::now();
+        let video = query.video;
+        let lookup = match video.kind {
+            Kind::Episode => video
+                .ids
+                .anidb
+                .map(|anidb| format!("/animes/anidb/{anidb}")),
+            Kind::Movie => video
+                .ids
+                .anilist
+                .map(|anilist| format!("/animes/anilist/{anilist}")),
+        };
+        let Some(lookup) = lookup else {
+            return Ok(Vec::new());
+        };
+        let Some(anime) = self.json(&lookup).await?.filter(|anime| !is_falsy(anime)) else {
+            return Ok(Vec::new());
+        };
+        let id = text(anime.get("id"));
+        if !is_path_part(&id) {
+            return Ok(Vec::new());
+        }
+        let path = match video.kind {
+            Kind::Episode => {
+                let Some(episode) = video.anidb_episode.or(video.episode) else {
+                    return Ok(Vec::new());
+                };
+                format!("/animes/{id}/episodes/{episode}")
+            }
+            Kind::Movie => format!("/animes/{id}"),
+        };
+        let entries = match self.json(&path).await? {
+            Some(Value::Object(mut map)) => match map.remove("results") {
+                Some(Value::Array(entries)) => entries,
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let torrents = torrents(query.language, entries);
+        let ends = started + SEARCH_DEADLINE.mul_f64(DETAILS_SHARE_OF_DEADLINE);
+        let details = join_all(
+            torrents
+                .iter()
+                .map(|torrent| {
+                    let path = format!("/torrents/{}", torrent.id);
+                    let detail: BoxFuture<'_, Option<Result<Option<Value>, Error>>> =
+                        Box::pin(async move { timeout_at(ends, self.json(&path)).await.ok() });
+                    detail
+                })
+                .collect(),
+        )
+        .await;
+        let matches = verified_matches(video, &anime);
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        let mut failure = None;
+        for (torrent, detail) in torrents.iter().zip(details) {
+            match detail {
+                Some(Ok(Some(detail))) => {
+                    found.extend(candidates_of(query, torrent, &detail, matches, &mut seen));
+                }
+                Some(Err(error)) => {
+                    failure.get_or_insert(error);
+                }
+                Some(Ok(None)) | None => {}
+            }
+        }
+        match failure {
+            Some(error) if found.is_empty() => Err(error),
+            _ => Ok(found),
+        }
+    }
+
+    async fn fetch(&self, candidate: &Candidate, video: &Video) -> Result<Subtitle, Error> {
+        let url = storage_url(&candidate.id).ok_or(Error::Response(INVALID_ID))?;
+        let response = self.send(true, &url).await?;
+        let bytes = self.noticed(
+            response
+                .bytes_limited(u64::try_from(LONGEST_TEXT_BYTES).unwrap_or(u64::MAX))
+                .await
+                .map_err(Error::from),
+        )?;
+        if !is_xz(&bytes) {
+            self.limits.pause(FAILED_PAUSE);
+            return Err(Error::Archive(UNKNOWN_ARCHIVE));
+        }
+        read_download(&bytes, video).inspect_err(|error| {
+            if matches!(error, Error::Archive(_)) {
+                self.limits.pause(FAILED_PAUSE);
+            }
+        })
+    }
+}
+
+impl Provider for TsukiHime {
+    fn name(&self) -> SourceName {
+        SourceName::TsukiHime
+    }
+
+    fn paused_for(&self) -> Duration {
+        self.limits.paused_for()
+    }
+
+    fn search<'a>(&'a self, query: &'a Query<'a>) -> BoxFuture<'a, Result<Vec<Candidate>, Error>> {
+        Box::pin(self.find(query))
+    }
+
+    fn download<'a>(
+        &'a self,
+        candidate: &'a Candidate,
+        video: &'a Video,
+    ) -> BoxFuture<'a, Result<Subtitle, Error>> {
+        Box::pin(self.fetch(candidate, video))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::video::Ids;
+
+    fn episode() -> Video {
+        Video {
+            kind: Kind::Episode,
+            series: "Sintel Stories".to_owned(),
+            year: Some(2015),
+            season: Some(2),
+            episode: Some(3),
+            anidb_episode: Some(15),
+            ids: Ids {
+                anidb: Some(101),
+                ..Ids::default()
+            },
+            ..Video::default()
+        }
+    }
+
+    fn query(video: &Video, language: Language) -> Query<'_> {
+        Query {
+            video,
+            language,
+            hearing_impaired: false,
+        }
+    }
+
+    fn torrent(name: &str) -> Torrent {
+        Torrent {
+            id: "7".to_owned(),
+            storage: NATIVE_STORAGE_PATH,
+            name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn language_codes_are_read_like_babelfish() {
+        let plain = |language| {
+            Some(Code {
+                language,
+                plain: true,
+            })
+        };
+        let regional = |language| {
+            Some(Code {
+                language,
+                plain: false,
+            })
+        };
+        assert_eq!(code_of("en"), plain(Language::En));
+        assert_eq!(code_of(" ENG "), plain(Language::En));
+        assert_eq!(code_of("ger"), plain(Language::De));
+        assert_eq!(code_of("deu"), plain(Language::De));
+        assert_eq!(code_of("en_US"), regional(Language::En));
+        assert_eq!(code_of("de-Latn"), regional(Language::De));
+        assert_eq!(code_of("ger-de"), None);
+        assert_eq!(code_of("en-419"), None);
+        assert_eq!(code_of("pt-br"), None);
+        assert_eq!(code_of("english"), None);
+        assert_eq!(code_of(""), None);
+    }
+
+    #[test]
+    fn completed_torrents_with_the_language_are_kept_newest_first() {
+        let entries = vec![
+            json!({"id": 1, "state": "completed", "sublangs": ["eng"], "name": "[Old] A - 15",
+                "source_date": 10}),
+            json!({"id": 2, "state": "pending", "sublangs": ["eng"], "name": "[New] A - 15"}),
+            json!({"id": 3, "state": "completed", "sublangs": ["de"], "name": "[De] A - 15"}),
+            json!({"id": 4, "state": "completed", "sublangs": ["en-US", "ja"],
+                "name": "[New] A - 15", "source_date": "20", "animetosho": true}),
+            json!({"id": "../5", "state": "completed", "sublangs": ["en"]}),
+        ];
+        let kept = torrents(Language::En, entries);
+        assert_eq!(
+            kept,
+            [
+                Torrent {
+                    id: "4".to_owned(),
+                    storage: ANIMETOSHO_STORAGE_PATH,
+                    name: "[New] A - 15".to_owned(),
+                },
+                Torrent {
+                    id: "1".to_owned(),
+                    storage: NATIVE_STORAGE_PATH,
+                    name: "[Old] A - 15".to_owned(),
+                },
+            ]
+        );
+        let many: Vec<Value> = (1..30)
+            .map(|id| json!({"id": id, "state": "completed", "sublangs": ["en"]}))
+            .collect();
+        assert_eq!(torrents(Language::En, many.clone()).len(), MOST_TORRENTS);
+        let unnamed_first = [
+            vec![json!({"id": 0, "state": "completed", "sublangs": ["en"]})],
+            many,
+        ]
+        .concat();
+        assert_eq!(
+            torrents(Language::En, unnamed_first).len(),
+            MOST_TORRENTS - 1
+        );
+    }
+
+    #[test]
+    fn each_usable_track_becomes_a_candidate() {
+        let video = episode();
+        let detail = json!({"files": [
+            {"filename": "[Group] Sintel Stories - 14 (1080p).mkv", "attachments": [
+                {"type": 1, "id": 900, "info": {"lang": "eng", "codec": "ASS", "name": "English"}}]},
+            {"filename": "[Group] Sintel Stories - 15 (1080p).mkv", "attachments": [
+                {"type": 2, "id": 901, "info": {"lang": "eng", "codec": "ass"}},
+                {"type": 1, "id": 902, "info": {"lang": "eng", "codec": "ass", "name": "Signs & Songs"}},
+                {"type": 1, "id": 903, "info": {"lang": "eng", "codec": "ass", "cached": 0}},
+                {"type": 1, "id": 904, "info": {"lang": "eng", "codec": "pgs", "name": "English"}},
+                {"type": 1, "id": 905, "info": {"lang": "eng", "codec": "ass", "name": "English [SDH]"}},
+                {"type": 1, "id": 906, "info": {"lang": "en-US", "codec": "ass", "name": "English"}},
+                {"type": 1, "id": 907, "info": {"lang": "eng", "codec": "ass", "forced": 1}},
+                {"type": 1, "id": "908", "info": {"lang": "en", "codec": "srt", "name": "English",
+                    "forced": 0, "cached": 1}}]}
+        ]});
+        let matches = verified_matches(&video, &json!({"release_year": 2015}));
+        let mut seen = HashSet::new();
+        let found = candidates_of(
+            &query(&video, Language::En),
+            &torrent("[Group] Sintel Stories - 15"),
+            &detail,
+            matches,
+            &mut seen,
+        );
+        let ids: Vec<&str> = found
+            .iter()
+            .map(|candidate| candidate.id.as_str())
+            .collect();
+        assert_eq!(ids, ["7:attach:905", "7:attach:908"]);
+        assert!(found[0].hearing_impaired && !found[1].hearing_impaired);
+        assert_eq!(found[1].releases, ["[Group] Sintel Stories - 15"]);
+        assert_eq!(
+            found[1].matches,
+            Matches::of(&[Match::Series, Match::Season, Match::Episode, Match::Year])
+        );
+        let again = candidates_of(
+            &query(&video, Language::En),
+            &torrent(""),
+            &detail,
+            matches,
+            &mut seen,
+        );
+        assert!(again.is_empty());
+        let unnamed = candidates_of(
+            &query(&video, Language::En),
+            &torrent(""),
+            &detail,
+            matches,
+            &mut HashSet::new(),
+        );
+        assert_eq!(
+            unnamed[0].releases,
+            ["[Group] Sintel Stories - 15 (1080p).mkv"]
+        );
+        assert!(
+            candidates_of(
+                &query(&video, Language::De),
+                &torrent(""),
+                &detail,
+                matches,
+                &mut HashSet::new()
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_year_matches_only_when_it_is_the_same() {
+        let video = episode();
+        assert_eq!(
+            verified_matches(&video, &json!({"release_year": 2014})),
+            Matches::of(&EPISODE_MATCHES)
+        );
+        let movie = Video {
+            kind: Kind::Movie,
+            ..Video::default()
+        };
+        assert_eq!(
+            verified_matches(&movie, &json!({"release_year": 0})),
+            Matches::of(&MOVIE_MATCHES)
+        );
+    }
+
+    #[test]
+    fn a_movie_uses_the_file_most_like_its_release() {
+        let video = Video {
+            kind: Kind::Movie,
+            ..Video::default()
+        };
+        let files = vec![
+            json!({"filename": "Extras.Making.Of.mkv"}),
+            json!({"filename": "Sintel.2010.1080p.BluRay.x264-GROUP.mkv"}),
+            json!({"filename": "Sintel.2010.1080p.BluRay.x264-GROUP.mkv"}),
+        ];
+        let chosen = matching_files(&video, &files, "Sintel.2010.1080p.BluRay.x264-GROUP");
+        assert_eq!(chosen.len(), 1);
+        assert!(std::ptr::eq(chosen[0], &files[1]));
+        assert_eq!(
+            without_extension("Sintel.2010.1080p.MKV"),
+            "Sintel.2010.1080p"
+        );
+        assert_eq!(without_extension("x264-GROUP"), "x264-GROUP");
+        assert_eq!(tokens("a..b."), HashSet::from(["a", "b", ""]));
+        assert_eq!(tokens(""), HashSet::from([""]));
+        assert!((overlap("a.b", "b.c") - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn episode_files_fall_back_to_all_files() {
+        let video = episode();
+        let files = vec![
+            json!({"filename": "[Group] Other - 01.mkv"}),
+            json!({"filename": "[Group] Other - 02.mkv"}),
+        ];
+        assert_eq!(matching_files(&video, &files, "").len(), 2);
+        let files = vec![
+            json!({"filename": "[Group] Sintel Stories - 03.mkv"}),
+            json!({"filename": "[Group] Sintel Stories - 04.mkv"}),
+        ];
+        assert_eq!(matching_files(&video, &files, "").len(), 1);
+    }
+
+    #[test]
+    fn the_storage_url_follows_the_attachment_id() {
+        assert_eq!(
+            storage_url("7:attach:906").as_deref(),
+            Some("https://storage.tsukihime.org/attach/0000038A/906.xz")
+        );
+        assert_eq!(
+            storage_url("7:tosho/attach:16").as_deref(),
+            Some("https://storage.tsukihime.org/tosho/attach/00000010/16.xz")
+        );
+        assert_eq!(storage_url("7:other:16"), None);
+        assert_eq!(storage_url("7:attach:+16"), None);
+        assert_eq!(storage_url("../7:attach:16"), None);
+        assert_eq!(storage_url("7:attach"), None);
+    }
+
+    #[test]
+    fn refusals_pause_like_bazarr() {
+        assert_eq!(refusal_pause(StatusCode::OK, None), None);
+        assert_eq!(
+            refusal_pause(StatusCode::NOT_FOUND, None),
+            Some(FAILED_PAUSE)
+        );
+        assert_eq!(refusal_pause(StatusCode::FOUND, None), Some(FAILED_PAUSE));
+        assert_eq!(
+            refusal_pause(StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(5))),
+            Some(FAILED_PAUSE)
+        );
+        assert_eq!(
+            refusal_pause(
+                StatusCode::TOO_MANY_REQUESTS,
+                Some(Duration::from_secs(7200))
+            ),
+            Some(Duration::from_secs(7200))
+        );
+    }
+}

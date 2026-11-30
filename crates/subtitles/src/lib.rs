@@ -8,6 +8,7 @@ mod score;
 mod service;
 mod subdl;
 mod subsource;
+mod tsukihime;
 mod values;
 mod video;
 
@@ -32,6 +33,7 @@ pub use service::{
 };
 pub use subdl::Subdl;
 pub use subsource::SubSource;
+pub use tsukihime::TsukiHime;
 pub use video::{Ids, Kind, Video};
 
 #[derive(Debug)]
@@ -77,6 +79,20 @@ const STOPPING_STATUSES: [StatusCode; 4] = [
 ];
 
 impl Error {
+    pub(crate) fn is_source_failure(&self) -> bool {
+        match self {
+            Self::Egress(error) => {
+                matches!(
+                    error,
+                    crabby_egress::Error::Transport(_)
+                        | crabby_egress::Error::TooLarge(_)
+                        | crabby_egress::Error::Truncated
+                ) && !error.is_timeout()
+            }
+            _ => false,
+        }
+    }
+
     pub fn stops_source(&self) -> bool {
         match self {
             Self::Paused(_)
