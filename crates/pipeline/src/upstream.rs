@@ -18,6 +18,7 @@ const RETRY_DELAY: Duration = Duration::from_millis(250);
 const LONGEST_RATE_LIMIT_WAIT: Duration = Duration::from_secs(10);
 const FIRST_PART_BYTES: u64 = 1024 * 1024;
 const RAMP_UNREAD_DIVISOR: u64 = 2;
+const SHORT_PART_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct Cdn {
@@ -90,6 +91,15 @@ impl Cdn {
     }
 }
 
+pub(crate) fn part_end(start: u64, at: u64, window: u64) -> u64 {
+    let length = if at.saturating_sub(start) < media::PROBE_BYTES {
+        SHORT_PART_BYTES
+    } else {
+        media::UPSTREAM_RANGE_BYTES
+    };
+    at.saturating_add(length.min(window))
+}
+
 impl Upstream for Cdn {
     fn size(&self) -> u64 {
         self.size
@@ -98,15 +108,13 @@ impl Upstream for Cdn {
     async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
         let window = sink.window();
         let priority = sink.priority();
-        let first_end = sink
-            .offset()
-            .saturating_add(FIRST_PART_BYTES.min(window))
-            .min(end);
+        let start = sink.offset();
+        let first_end = start.saturating_add(FIRST_PART_BYTES.min(window)).min(end);
         ramped(
             sink,
             (first_end, end),
             self.lanes.len().max(1),
-            |at| Ok(at.saturating_add(media::UPSTREAM_RANGE_BYTES.min(window))),
+            |at| Ok(part_end(start, at, window)),
             |at, length, pieces| self.clone().part(at, length, pieces, priority),
         )
         .await

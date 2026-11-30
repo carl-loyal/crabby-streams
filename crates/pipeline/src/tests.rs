@@ -7,7 +7,9 @@ use bytes::Bytes;
 use crabby_media::Segment;
 use tokio::runtime::Handle;
 
-use crate::upstream::{ordered, ramped};
+use crabby_config::media;
+
+use crate::upstream::{ordered, part_end, ramped};
 use crate::{
     Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
     Transcoders, Upstream, near_end,
@@ -386,6 +388,29 @@ fn ramp() -> Arc<Ramp> {
         active: Arc::new(AtomicUsize::new(0)),
         most: Arc::new(AtomicUsize::new(0)),
     })
+}
+
+#[test]
+fn the_parts_after_a_start_are_short_until_the_probe_size() {
+    let start = 5 * media::UPSTREAM_RANGE_BYTES;
+    let window = media::READ_AHEAD_BYTES;
+    let short = part_end(start, start, window) - start;
+    assert!(short < media::UPSTREAM_RANGE_BYTES);
+    let mut at = start;
+    let mut short_parts = 0;
+    while at - start < media::PROBE_BYTES {
+        let end = part_end(start, at, window);
+        assert_eq!(end - at, short);
+        short_parts += 1;
+        at = end;
+    }
+    assert!(short_parts > 1);
+    assert_eq!(
+        part_end(start, at, window) - at,
+        media::UPSTREAM_RANGE_BYTES
+    );
+    assert_eq!(part_end(start, at, short / 2) - at, short / 2);
+    assert_eq!(part_end(start, start, short / 2) - start, short / 2);
 }
 
 #[tokio::test]
