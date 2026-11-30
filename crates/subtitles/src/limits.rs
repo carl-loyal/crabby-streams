@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crabby_config::SubtitleLimits;
+use crabby_config::subtitles::SEARCH_DEADLINE;
 use crabby_egress::{RateLimiter, Request, Response, acquire_all, send_limited, try_acquire_all};
 use tokio::sync::Semaphore;
 
@@ -51,6 +52,19 @@ impl Limits {
         self.windows.iter().collect()
     }
 
+    fn blocked(&self) -> Result<(), Error> {
+        let waiting = self
+            .windows
+            .iter()
+            .map(RateLimiter::ready_in)
+            .max()
+            .unwrap_or(Duration::ZERO);
+        if waiting >= SEARCH_DEADLINE {
+            return Err(Error::Paused(waiting));
+        }
+        Ok(())
+    }
+
     pub async fn request<'a>(
         &self,
         request: impl Fn() -> Result<Request<'a>, crabby_egress::Error>,
@@ -64,6 +78,7 @@ impl Limits {
         request: impl Fn() -> Result<Request<'a>, crabby_egress::Error>,
     ) -> Result<Response, Error> {
         let _permit = self.concurrent.acquire().await.map_err(|_| Error::Closed)?;
+        self.blocked()?;
         if counted {
             self.take_download()?;
         }
@@ -90,6 +105,7 @@ impl Limits {
         request: impl FnOnce() -> Result<Request<'a>, crabby_egress::Error>,
     ) -> Result<Response, Error> {
         let _permit = self.concurrent.acquire().await.map_err(|_| Error::Closed)?;
+        self.blocked()?;
         if counted {
             self.take_download()?;
         }
@@ -175,6 +191,16 @@ mod tests {
         crabby_egress::acquire_all(&paced.windows()).await;
         crabby_egress::acquire_all(&paced.windows()).await;
         assert_eq!(paced.paused_for(), MINUTE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_pause_fails_at_once() {
+        let paced = limits(Some(4), None, None);
+        assert!(paced.blocked().is_ok());
+        paced.pause(SEARCH_DEADLINE - SECOND);
+        assert!(paced.blocked().is_ok());
+        paced.pause(SEARCH_DEADLINE);
+        assert!(matches!(paced.blocked(), Err(Error::Paused(wait)) if wait == SEARCH_DEADLINE));
     }
 
     #[tokio::test(start_paused = true)]

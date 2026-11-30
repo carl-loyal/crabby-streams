@@ -28,7 +28,7 @@ const BY_TEXT: &str = "text";
 const SUBTITLE_LIMIT: u32 = 100;
 const LONGEST_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
 const TRANSPORT_ATTEMPTS: usize = 3;
-const TRANSPORT_WAIT: Duration = Duration::from_secs(5);
+const TRANSPORT_WAIT: Duration = Duration::from_secs(2);
 const LONGEST_INLINE_WAIT: Duration = Duration::from_secs(60);
 const SHORTEST_WAIT_SECONDS: f64 = 1.0;
 const REFUSED_PAUSE: Duration = Duration::from_secs(10 * 60);
@@ -494,7 +494,7 @@ fn exhausted_for(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
 
 fn rate_limit_step(wait: Option<Duration>, retried: bool, deadline: Duration) -> Step {
     match wait {
-        Some(wait) if !retried && wait < deadline => Step::Retry(wait),
+        Some(wait) if !retried && wait < deadline.min(LONGEST_INLINE_WAIT) => Step::Retry(wait),
         Some(wait) if !retried && wait <= LONGEST_INLINE_WAIT => Step::Pause(wait),
         Some(wait) => Step::Pause(wait.max(RATE_LIMITED_PAUSE)),
         None => Step::Pause(RATE_LIMITED_PAUSE),
@@ -616,8 +616,8 @@ impl SubSource {
                 self.limits.request_once(request).await
             };
             match sent {
-                Err(Error::Egress(crabby_egress::Error::Transport(_)))
-                    if attempt < TRANSPORT_ATTEMPTS =>
+                Err(Error::Egress(ref error @ crabby_egress::Error::Transport(_)))
+                    if attempt < TRANSPORT_ATTEMPTS && !error.is_timeout() =>
                 {
                     attempt += 1;
                     tokio::time::sleep(TRANSPORT_WAIT).await;

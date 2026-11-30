@@ -673,10 +673,14 @@ impl Subdl {
                 Err(Failure::Rejected(status)) if page == FIRST_PAGE => {
                     return Ok(Err(Error::Status(status)));
                 }
-                Err(Failure::Source(Error::Egress(error))) if page == FIRST_PAGE => {
-                    return Ok(Err(Error::Egress(error)));
+                Err(Failure::Source(error @ (Error::Egress(_) | Error::Paused(_))))
+                    if page == FIRST_PAGE =>
+                {
+                    return Ok(Err(error));
                 }
-                Err(Failure::Rejected(_) | Failure::Source(Error::Egress(_))) => break,
+                Err(
+                    Failure::Rejected(_) | Failure::Source(Error::Egress(_) | Error::Paused(_)),
+                ) => break,
                 Err(Failure::Source(error)) => return Err(error),
             };
             if page == FIRST_PAGE {

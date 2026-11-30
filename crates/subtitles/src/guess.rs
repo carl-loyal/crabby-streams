@@ -652,8 +652,10 @@ fn is_boundary(text: &str, at: usize) -> bool {
 
 fn has_word(text: &str, word: &str) -> bool {
     !word.is_empty()
-        && text.match_indices(word).any(|(start, found)| {
-            is_boundary(text, start) && is_boundary(text, start + found.len())
+        && text.char_indices().any(|(start, _)| {
+            text[start..].starts_with(word)
+                && is_boundary(text, start)
+                && is_boundary(text, start + word.len())
         })
 }
 
@@ -734,6 +736,7 @@ mod tests {
         assert!(has_word("GROUP", "GROUP"));
         assert!(!has_word("A_GROUP", "GROUP"));
         assert!(!has_word("GROUP", ""));
+        assert!(has_word("XA-A-A", "A-A"));
     }
 
     fn episode_video(name: &str) -> Video {
