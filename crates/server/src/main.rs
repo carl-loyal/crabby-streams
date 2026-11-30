@@ -32,7 +32,7 @@ use axum::http::StatusCode;
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
 use crabby_config::{Encoder, anime, credentials, library, media, oidc, usenet};
 use crabby_media::Hardware;
-use crabby_meta::{Live, Meta, Source};
+use crabby_meta::{Live, Meta, Restored, Source};
 use crabby_sources::Resolver;
 use crabby_store::Store;
 use crabby_usenet::{NewsServer, Pool};
@@ -122,7 +122,9 @@ fn state_directory() -> Result<PathBuf, NoStateDirectory> {
 async fn load_metadata<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>, path: PathBuf) {
     let loaded = tokio::task::spawn_blocking(move || meta.load(&path, web::now())).await;
     match loaded {
-        Ok(Ok(count)) => eprintln!("{NAME}: loaded {count} cached metadata entries"),
+        Ok(Ok(Restored { entries, titles })) => eprintln!(
+            "{NAME}: loaded {entries} cached metadata entries and {titles} library titles"
+        ),
         Ok(Err(error)) if error.missing() => {}
         Ok(Err(error)) => eprintln!("{NAME}: the metadata cache cannot be loaded: {error}"),
         Err(error) => eprintln!("{NAME}: the metadata cache load stopped: {error}"),
@@ -353,10 +355,31 @@ impl Backoff {
     }
 }
 
-async fn metadata_loop<S: Source>(meta: Arc<Meta<S>>, store: Arc<Store>) {
+fn first_library_refresh<S: Source>(meta: &Meta<S>) -> Duration {
+    let now = web::now();
+    let wait = Duration::from_secs(
+        u64::try_from(meta.libraries_due(now).saturating_sub(now)).unwrap_or(0),
+    );
+    if !wait.is_zero() {
+        eprintln!(
+            "{NAME}: the saved libraries are used until the refresh in {} seconds",
+            wait.as_secs()
+        );
+    }
+    wait
+}
+
+async fn metadata_loop<S: Source + Send + Sync + 'static>(
+    meta: Arc<Meta<S>>,
+    store: Arc<Store>,
+    cache: PathBuf,
+) {
     let mut mapping = tokio::time::interval(anime::MAPPING_REFRESH);
     mapping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut libraries = tokio::time::interval(library::REFRESH);
+    let mut libraries = tokio::time::interval_at(
+        tokio::time::Instant::now() + first_library_refresh(&meta),
+        library::REFRESH,
+    );
     libraries.set_missed_tick_behavior(MissedTickBehavior::Delay);
     mapping.tick().await;
     let mut mapping_retry = Backoff::new(anime::MAPPING_REFRESH);
@@ -369,6 +392,7 @@ async fn metadata_loop<S: Source>(meta: Arc<Meta<S>>, store: Arc<Store>) {
             _ = libraries.tick() => {
                 if refresh_libraries(&meta, &store).await {
                     library_retry.reset();
+                    save_metadata(Arc::clone(&meta), cache.clone()).await;
                 } else {
                     libraries.reset_after(library_retry.next());
                 }
@@ -456,7 +480,11 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         stop: stop_receiver.clone(),
     };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));
-    let maintainer = tokio::spawn(metadata_loop(Arc::clone(&meta), Arc::clone(&store)));
+    let maintainer = tokio::spawn(metadata_loop(
+        Arc::clone(&meta),
+        Arc::clone(&store),
+        metadata_cache.clone(),
+    ));
     let cleaner = tokio::spawn(cleanup_loop(Arc::clone(&resolver)));
     let signals = tokio::spawn(async move {
         tokio::select! {

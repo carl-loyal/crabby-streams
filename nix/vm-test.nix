@@ -45,7 +45,8 @@ let
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         ISSUER = sys.argv[3]
-        MOVIES = {"page": 1, "results": [], "total_pages": 1, "total_results": 0}
+        LISTED = {"id": 603, "title": "Mock", "name": "Mock", "original_language": "en", "genre_ids": [18]}
+        MOVIES = {"page": 1, "results": [LISTED], "total_pages": 1, "total_results": 1}
         MAPPING = [{"type": "TV", "anidb_id": 1, "anilist_id": 10, "themoviedb_id": {"tv": 100}}]
 
 
@@ -141,6 +142,9 @@ in
     machine.wait_until_succeeds(
         "journalctl -u crabby-streams | grep -q 'the anime mapping has 1 entries'"
     )
+    machine.wait_until_succeeds(
+        "journalctl -u crabby-streams | grep -q 'the libraries have 1 movies, 1 shows'"
+    )
 
     user = machine.succeed("ps -o user= -C crabby-streams").strip()
     assert user not in ("", "root"), user
@@ -159,7 +163,12 @@ in
         "journalctl -u crabby-streams | grep -q 'saved [0-9]* cached metadata entries'"
     )
     machine.wait_until_succeeds(
-        "journalctl -u crabby-streams | grep -q 'loaded [0-9]* cached metadata entries'"
+        "journalctl -u crabby-streams"
+        " | grep -q 'loaded [0-9]* cached metadata entries and 2 library titles'"
+    )
+    machine.wait_until_succeeds(
+        "journalctl -u crabby-streams"
+        " | grep -q 'the saved libraries are used until the refresh in [0-9]* seconds'"
     )
 
     first = machine.succeed("systemctl show -P MainPID crabby-streams.service").strip()

@@ -37,7 +37,7 @@ pub use skips::{
     MOVIES_PATH, MediaResponse, MovieLookup, SHOWS_PATH, SeriesResponse, ShowLookup, Skip,
     Timestamp, episode_marks, movie_marks,
 };
-pub use snapshot::SnapshotError;
+pub use snapshot::{Restored, SnapshotError};
 pub use time::{date, iso8601};
 pub use tmdb::{Live, Source};
 
@@ -138,6 +138,7 @@ pub struct Meta<S> {
     details_flights: Flights<(ItemKey, Language), Arc<Details>>,
     season_flights: Flights<(u32, u16, Language), Arc<Season>>,
     person_flights: Flights<(u32, Language), Arc<Person>>,
+    saving: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -221,6 +222,14 @@ fn write<T>(lock: &RwLock<Arc<T>>, value: T) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(value);
 }
 
+fn index_of(libraries: &Libraries) -> Index {
+    LibraryKind::ALL
+        .into_iter()
+        .flat_map(|kind| libraries.get(kind).items.iter())
+        .map(|item| (item.english().key, Arc::clone(item)))
+        .collect()
+}
+
 fn release_candidates(query: &Query, now: i64) -> Query {
     Query {
         sort: Sort::Date,
@@ -271,6 +280,7 @@ impl<S: Source> Meta<S> {
             details_flights: Flights::default(),
             season_flights: Flights::default(),
             person_flights: Flights::default(),
+            saving: Mutex::new(()),
         }
     }
 
@@ -461,6 +471,40 @@ impl<S: Source> Meta<S> {
 
     pub fn libraries(&self) -> Arc<Libraries> {
         read(&self.libraries)
+    }
+
+    pub fn libraries_due(&self, now: i64) -> i64 {
+        let libraries = self.libraries();
+        let interval = lifetime();
+        LibraryKind::ALL
+            .into_iter()
+            .map(|kind| {
+                libraries.get(kind).refreshed.map_or(now, |refreshed| {
+                    refreshed
+                        .saturating_add(interval)
+                        .min(now.saturating_add(interval))
+                })
+            })
+            .min()
+            .unwrap_or(now)
+    }
+
+    fn restore_libraries(&self, restored: Libraries) -> usize {
+        let current = self.libraries();
+        if LibraryKind::ALL
+            .into_iter()
+            .any(|kind| current.get(kind).refreshed.is_some())
+        {
+            return 0;
+        }
+        let titles = LibraryKind::ALL
+            .into_iter()
+            .map(|kind| restored.get(kind).items.len())
+            .sum();
+        let index = index_of(&restored);
+        write(&self.libraries, restored);
+        write(&self.index, index);
+        titles
     }
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, Error> {
@@ -1209,12 +1253,7 @@ impl<S: Source> Meta<S> {
                 .items
                 .retain(|item| !fresh.contains(&item.english().key));
         }
-        let mut index = Index::new();
-        for kind in LibraryKind::ALL {
-            for item in &libraries.get(kind).items {
-                index.insert(item.english().key, Arc::clone(item));
-            }
-        }
+        let index = index_of(&libraries);
         counts.movies = libraries.movies.items.len();
         counts.shows = libraries.shows.items.len();
         counts.anime = libraries.anime.items.len();

@@ -46,6 +46,10 @@ impl Localized {
     pub fn english(&self) -> &Summary {
         &self.entries[0].1
     }
+
+    pub(crate) fn entries(&self) -> &[(Language, Summary)] {
+        &self.entries
+    }
 }
 
 #[derive(Debug, Default)]

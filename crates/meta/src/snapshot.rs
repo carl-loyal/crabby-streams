@@ -3,16 +3,18 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use crabby_config::Language;
 use serde::{Deserialize, Serialize};
 
-use crate::key::{ItemKey, Kind};
-use crate::model::{Details, Genre, Person, Release, Season};
+use crate::key::{ItemKey, Kind, LibraryKind};
+use crate::library::{Libraries, Library, Localized};
+use crate::model::{Details, Genre, Person, Release, Season, Summary};
 use crate::{Meta, Source};
 
-const SNAPSHOT_FORMAT: u32 = 1;
+const SNAPSHOT_FORMAT: u32 = 2;
+const FORMAT_WITHOUT_LIBRARIES: u32 = 1;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const PARTIAL_EXTENSION: &str = "partial";
 
@@ -26,6 +28,13 @@ struct Stored<K, V> {
 type Entries<K, V> = Vec<Stored<K, V>>;
 
 #[derive(Serialize, Deserialize)]
+struct StoredLibrary {
+    kind: LibraryKind,
+    refreshed: i64,
+    items: Vec<Vec<(String, Summary)>>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Snapshot {
     format: u32,
     details: Entries<(ItemKey, String), Arc<Details>>,
@@ -34,6 +43,8 @@ struct Snapshot {
     genres: Entries<(Kind, String), Arc<[Genre]>>,
     anime_flags: Entries<ItemKey, bool>,
     releases: Entries<ItemKey, Release>,
+    #[serde(default)]
+    libraries: Vec<StoredLibrary>,
 }
 
 impl Snapshot {
@@ -45,6 +56,12 @@ impl Snapshot {
             + self.anime_flags.len()
             + self.releases.len()
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    pub entries: usize,
+    pub titles: usize,
 }
 
 #[derive(Debug)]
@@ -114,8 +131,61 @@ fn language(code: &str) -> Option<Language> {
     Language::from_code(code)
 }
 
+fn stored_libraries(libraries: &Libraries) -> Vec<StoredLibrary> {
+    LibraryKind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let library = libraries.get(kind);
+            Some(StoredLibrary {
+                kind,
+                refreshed: library.refreshed?,
+                items: library
+                    .items
+                    .iter()
+                    .map(|item| {
+                        item.entries()
+                            .iter()
+                            .map(|(language, summary)| (code(*language), summary.clone()))
+                            .collect()
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+fn named(mut summary: Summary) -> Summary {
+    summary.sort_name = crate::library::sort_name(&summary.title);
+    summary
+}
+
+fn localized(entries: Vec<(String, Summary)>) -> Option<Localized> {
+    let mut entries = entries
+        .into_iter()
+        .filter_map(|(code, summary)| Some((language(&code)?, named(summary))));
+    let (first, english) = entries.next()?;
+    (first == Language::En).then(|| Localized::new(english, entries.collect()))
+}
+
+fn restored_libraries(stored: Vec<StoredLibrary>) -> Libraries {
+    let mut libraries = Libraries::default();
+    for library in stored {
+        *libraries.get_mut(library.kind) = Library {
+            items: library
+                .items
+                .into_iter()
+                .filter_map(localized)
+                .map(Arc::new)
+                .collect(),
+            refreshed: Some(library.refreshed),
+        };
+    }
+    libraries
+}
+
 impl<S: Source> Meta<S> {
     pub fn save(&self, path: &Path, now: i64) -> Result<usize, SnapshotError> {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let snapshot = Snapshot {
             format: SNAPSHOT_FORMAT,
             details: stored(self.details.entries(now), |(key, language)| {
@@ -132,6 +202,7 @@ impl<S: Source> Meta<S> {
             }),
             anime_flags: stored(self.anime_flags.entries(now), |key| key),
             releases: stored(self.releases.entries(now), |key| key),
+            libraries: stored_libraries(&self.libraries()),
         };
         let partial = path.with_extension(PARTIAL_EXTENSION);
         let file = OpenOptions::new()
@@ -150,9 +221,9 @@ impl<S: Source> Meta<S> {
         Ok(snapshot.len())
     }
 
-    pub fn load(&self, path: &Path, now: i64) -> Result<usize, SnapshotError> {
+    pub fn load(&self, path: &Path, now: i64) -> Result<Restored, SnapshotError> {
         let snapshot: Snapshot = serde_json::from_slice(&fs::read(path)?)?;
-        if snapshot.format != SNAPSHOT_FORMAT {
+        if ![SNAPSHOT_FORMAT, FORMAT_WITHOUT_LIBRARIES].contains(&snapshot.format) {
             return Err(SnapshotError::Version(snapshot.format));
         }
         let mut restored_entries = 0;
@@ -189,6 +260,10 @@ impl<S: Source> Meta<S> {
         restored_entries += self
             .releases
             .restore(restored(snapshot.releases, Some), now);
-        Ok(restored_entries)
+        let titles = self.restore_libraries(restored_libraries(snapshot.libraries));
+        Ok(Restored {
+            entries: restored_entries,
+            titles,
+        })
     }
 }
