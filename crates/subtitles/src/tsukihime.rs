@@ -44,7 +44,7 @@ const VIDEO_EXTENSIONS: [&str; 8] = [
 const LONGEST_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
 const FAILED_PAUSE: Duration = Duration::from_secs(10 * 60);
 const MOVIE_MATCHES: [Match; 1] = [Match::Title];
-const EPISODE_MATCHES: [Match; 3] = [Match::Series, Match::Season, Match::Episode];
+const EPISODE_MATCHES: [Match; 4] = [Match::Series, Match::Year, Match::Season, Match::Episode];
 const INVALID_ANSWER: &str = "the answer of TsukiHime is not valid";
 const INVALID_ID: &str = "the subtitle id is not valid";
 const UNKNOWN_ARCHIVE: &str = "TsukiHime returned an unidentified archive type";
@@ -250,19 +250,28 @@ fn matching_files<'a>(video: &Video, files: &'a [Value], reference: &str) -> Vec
         }
         return best.map(|(file, _)| file).into_iter().collect();
     }
-    let expected: Vec<u32> = [video.anidb_episode, video.episode, video.absolute_episode]
+    let guessed: Vec<(&Value, Release)> = files
+        .iter()
+        .map(|file| (file, Release::guess(&filename(file), Kind::Episode)))
+        .filter(|(_, release)| {
+            release.seasons.is_empty()
+                || video
+                    .season
+                    .is_none_or(|season| release.seasons.contains(&season))
+        })
+        .collect();
+    [video.anidb_episode, video.absolute_episode, video.episode]
         .into_iter()
         .flatten()
-        .collect();
-    files
-        .iter()
-        .filter(|file| {
-            Release::guess(&filename(file), Kind::Episode)
-                .episodes
+        .find_map(|number| {
+            let found: Vec<&Value> = guessed
                 .iter()
-                .any(|episode| expected.contains(episode))
+                .filter(|(_, release)| release.episodes.contains(&number))
+                .map(|(file, _)| *file)
+                .collect();
+            (!found.is_empty()).then_some(found)
         })
-        .collect()
+        .unwrap_or_default()
 }
 
 fn is_uncached(info: &Value) -> bool {
@@ -788,6 +797,8 @@ mod tests {
 
     #[test]
     fn a_batch_gives_only_the_files_of_the_episode() {
+        let names =
+            |chosen: Vec<&Value>| -> Vec<String> { chosen.into_iter().map(filename).collect() };
         let mut video = episode();
         let files = vec![
             json!({"filename": "[Group] Other - 01.mkv"}),
@@ -800,13 +811,54 @@ mod tests {
             json!({"filename": "[Group] Sintel Stories - 03.mkv"}),
             json!({"filename": "[Group] Sintel Stories - 04.mkv"}),
         ];
-        assert_eq!(matching_files(&video, &files, "").len(), 1);
+        assert_eq!(
+            names(matching_files(&video, &files, "")),
+            ["[Group] Sintel Stories - 03.mkv"]
+        );
         video.anidb_episode = None;
         video.episode = Some(1);
         video.absolute_episode = Some(4);
-        let chosen = matching_files(&video, &files, "");
-        assert_eq!(chosen.len(), 1);
-        assert_eq!(filename(chosen[0]), "[Group] Sintel Stories - 04.mkv");
+        assert_eq!(
+            names(matching_files(&video, &files, "")),
+            ["[Group] Sintel Stories - 04.mkv"]
+        );
+    }
+
+    #[test]
+    fn the_anidb_number_wins_over_the_other_numbers() {
+        let video = Video {
+            season: Some(2),
+            episode: Some(1),
+            anidb_episode: Some(62),
+            absolute_episode: Some(62),
+            ..episode()
+        };
+        let files = vec![
+            json!({"filename": "[Group] Sintel Stories - 001.mkv"}),
+            json!({"filename": "[Group] Sintel Stories - 062.mkv"}),
+        ];
+        let chosen: Vec<String> = matching_files(&video, &files, "")
+            .into_iter()
+            .map(filename)
+            .collect();
+        assert_eq!(chosen, ["[Group] Sintel Stories - 062.mkv"]);
+    }
+
+    #[test]
+    fn a_file_of_another_season_is_not_used() {
+        let video = Video {
+            anidb_episode: None,
+            ..episode()
+        };
+        let files = vec![
+            json!({"filename": "Sintel.Stories.S01E03.mkv"}),
+            json!({"filename": "Sintel.Stories.S02E03.mkv"}),
+        ];
+        let chosen: Vec<String> = matching_files(&video, &files, "")
+            .into_iter()
+            .map(filename)
+            .collect();
+        assert_eq!(chosen, ["Sintel.Stories.S02E03.mkv"]);
     }
 
     #[test]
