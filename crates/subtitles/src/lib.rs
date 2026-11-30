@@ -5,6 +5,7 @@ mod matches;
 mod opensubtitles;
 mod score;
 mod service;
+mod subdl;
 mod video;
 
 use std::fmt;
@@ -25,6 +26,7 @@ pub use service::{
     BoxFuture, Candidate, Collected, Downloaded, Found, Provider, Query, Scored, Service,
     SourceName, Thresholds, rank, read_download, score,
 };
+pub use subdl::Subdl;
 pub use video::{Ids, Kind, Video};
 
 #[derive(Debug)]

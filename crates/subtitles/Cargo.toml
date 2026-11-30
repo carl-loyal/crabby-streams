@@ -9,6 +9,7 @@ publish.workspace = true
 crabby-config.workspace = true
 crabby-egress.workspace = true
 crabby-parse.workspace = true
+crabby-regex.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
 serde.workspace = true

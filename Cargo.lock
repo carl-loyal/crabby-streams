@@ -417,6 +417,7 @@ dependencies = [
  "crabby-config",
  "crabby-egress",
  "crabby-parse",
+ "crabby-regex",
  "flate2",
  "lzma-rust2",
  "serde",

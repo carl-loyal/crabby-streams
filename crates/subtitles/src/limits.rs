@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crabby_config::SubtitleLimits;
-use crabby_egress::{RateLimiter, Request, Response, send_limited, try_acquire_all};
+use crabby_egress::{RateLimiter, Request, Response, acquire_all, send_limited, try_acquire_all};
 use tokio::sync::Semaphore;
 
 use crate::Error;
@@ -68,6 +68,33 @@ impl Limits {
             self.take_download()?;
         }
         Ok(send_limited(&self.windows(), request).await?)
+    }
+
+    pub async fn request_once<'a>(
+        &self,
+        request: impl FnOnce() -> Result<Request<'a>, crabby_egress::Error>,
+    ) -> Result<Response, Error> {
+        self.send_once(false, request).await
+    }
+
+    pub async fn download_once<'a>(
+        &self,
+        request: impl FnOnce() -> Result<Request<'a>, crabby_egress::Error>,
+    ) -> Result<Response, Error> {
+        self.send_once(true, request).await
+    }
+
+    async fn send_once<'a>(
+        &self,
+        counted: bool,
+        request: impl FnOnce() -> Result<Request<'a>, crabby_egress::Error>,
+    ) -> Result<Response, Error> {
+        let _permit = self.concurrent.acquire().await.map_err(|_| Error::Closed)?;
+        if counted {
+            self.take_download()?;
+        }
+        acquire_all(&self.windows()).await;
+        Ok(request()?.send().await?)
     }
 
     pub fn take_download(&self) -> Result<(), Error> {
