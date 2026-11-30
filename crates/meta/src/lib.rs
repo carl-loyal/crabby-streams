@@ -390,6 +390,7 @@ impl<S: Source> Meta<S> {
         };
         query.push((skips::DURATION_MS, duration.as_millis().to_string()));
         query.push((skips::DETAILS, true.to_string()));
+        query.push((skips::MERGE_UNKNOWN, false.to_string()));
         let Some(answer) = self.source.segments(&query).await? else {
             return Ok(Vec::new());
         };

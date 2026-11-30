@@ -13,6 +13,7 @@ pub const SEASON: &str = "season";
 pub const EPISODE: &str = "episode";
 pub const DURATION_MS: &str = "duration_ms";
 pub const DETAILS: &str = "details";
+pub const MERGE_UNKNOWN: &str = "merge_unknown";
 const USAGE_LIMIT_CODE: &str = "usage_limit_exceeded";
 const MEDIA_LIMIT_CODE: &str = "specific_media_usage_limit_exceeded";
 const LIMIT_PAUSE: Duration = Duration::from_secs(60 * 60);
@@ -110,10 +111,10 @@ pub fn marks(response: &MediaResponse, local: Duration) -> Vec<Timestamp> {
         (Skip::Preview, &response.preview),
     ]
     .into_iter()
-    .filter_map(|(kind, entries)| {
+    .flat_map(|(kind, entries)| {
         entries
             .iter()
-            .find_map(|entry| accepted(entry, kind, local))
+            .filter_map(move |entry| accepted(entry, kind, local))
     })
     .collect()
 }

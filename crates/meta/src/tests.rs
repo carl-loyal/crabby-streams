@@ -150,16 +150,25 @@ impl Source for Mock {
             .collect();
         match (self.handler)("segments/media", &query) {
             Some(Value::String(answer)) if answer == LIMITED_ANSWER => Err(Error::Limited(None)),
+            Some(Value::String(answer)) if answer == SHORT_LIMIT_ANSWER => {
+                Err(Error::Limited(Some(SHORT_LIMIT)))
+            }
             Some(Value::String(answer)) if answer == DOWN_ANSWER => {
                 Err(Error::Unavailable("the test service is down".to_owned()))
             }
+            Some(Value::String(answer)) if answer == UNREACHABLE_ANSWER => Err(Error::Unreachable(
+                "the test service cannot be reached".to_owned(),
+            )),
             answer => Ok(answer),
         }
     }
 }
 
 const LIMITED_ANSWER: &str = "limited";
+const SHORT_LIMIT_ANSWER: &str = "short limit";
+const SHORT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 const DOWN_ANSWER: &str = "down";
+const UNREACHABLE_ANSWER: &str = "unreachable";
 
 fn german(query: &HashMap<String, String>) -> bool {
     query.get("language").map(String::as_str) == Some("de-DE")
@@ -2302,6 +2311,16 @@ fn segment_answers(path: &str, query: &HashMap<String, String>) -> Option<Value>
             "intro": [{"start_ms": 1000, "end_ms": 2000}],
         })),
         (Some("9"), None, None) => Some(json!("not an answer")),
+        (Some("10"), None, None) => Some(json!({
+            "group_duration_ms": 65_000,
+            "intro": [{"start_ms": 5000, "end_ms": 1000}, {"start_ms": 1000, "end_ms": 90_000}],
+            "recap": [{"start_ms": 1000, "end_ms": null}],
+            "credits": [{"start_ms": null, "end_ms": 59_000}],
+        })),
+        (Some("11"), None, None) => Some(json!({
+            "group_duration_ms": 65_001,
+            "intro": [{"start_ms": 1000, "end_ms": 2000}],
+        })),
         (Some("7"), Some("1"), Some("1")) => Some(json!({
             "type": "tv",
             "group_duration_ms": LOCAL_MILLISECONDS,
@@ -2333,13 +2352,30 @@ async fn movie_marks_follow_the_theintrodb_rules_for_empty_and_open_ends() {
         marks,
         vec![
             mark(Skip::Intro, 0, 2000),
+            mark(Skip::Intro, 3000, 4000),
             mark(Skip::Credits, 55_000, LOCAL_MILLISECONDS),
         ]
     );
     assert_eq!(
         source.requests(),
-        ["segments details=true&duration_ms=60000&tmdb_id=5"]
+        ["segments details=true&duration_ms=60000&merge_unknown=false&tmdb_id=5"]
     );
+}
+
+#[tokio::test]
+async fn invalid_entries_are_skipped_and_the_length_check_includes_its_limit() {
+    let source = Mock::new(segment_answers);
+    let meta = Meta::new(Arc::clone(&source));
+    let marks = meta
+        .skips(ItemKey::Movie(10), local(), NOW)
+        .await
+        .expect("the marks");
+    assert_eq!(marks, vec![mark(Skip::Intro, 1000, LOCAL_MILLISECONDS)]);
+    let beyond = meta
+        .skips(ItemKey::Movie(11), local(), NOW)
+        .await
+        .expect("an answer");
+    assert!(beyond.is_empty(), "{beyond:?}");
 }
 
 #[tokio::test]
@@ -2367,11 +2403,19 @@ async fn an_episode_is_asked_by_the_show_and_its_numbers() {
         .await
         .expect("no marks");
     assert!(unknown.is_empty());
+    let special = ItemKey::Episode {
+        show: 7,
+        season: 0,
+        episode: 3,
+    };
+    let special = meta.skips(special, local(), NOW).await.expect("no marks");
+    assert!(special.is_empty());
     assert_eq!(
         source.requests(),
         [
-            "segments details=true&duration_ms=60000&episode=1&season=1&tmdb_id=7",
-            "segments details=true&duration_ms=60000&episode=2&season=1&tmdb_id=7",
+            "segments details=true&duration_ms=60000&episode=1&merge_unknown=false&season=1&tmdb_id=7",
+            "segments details=true&duration_ms=60000&episode=2&merge_unknown=false&season=1&tmdb_id=7",
+            "segments details=true&duration_ms=60000&episode=3&merge_unknown=false&season=0&tmdb_id=7",
         ]
     );
 }
@@ -2429,20 +2473,114 @@ async fn a_limit_pauses_the_lookups_of_all_items_quietly() {
 }
 
 #[tokio::test]
-async fn an_outage_pauses_the_lookups_for_a_short_time() {
-    let source = Mock::new(|_, _| Some(json!(DOWN_ANSWER)));
+async fn a_limit_with_a_reset_pauses_for_exactly_that_time() {
+    let source = Mock::new(|_, _| Some(json!(SHORT_LIMIT_ANSWER)));
     let meta = Meta::new(Arc::clone(&source));
+    let reset = i64::try_from(SHORT_LIMIT.as_secs()).expect("a short limit");
     let first = meta.skips(ItemKey::Movie(5), local(), NOW).await;
-    assert!(matches!(first, Err(Error::Unavailable(_))), "{first:?}");
+    assert_eq!(first, Err(Error::Limited(Some(SHORT_LIMIT))));
     let paused = meta
-        .skips(ItemKey::Movie(5), local(), NOW + OUTAGE_PAUSE_SECONDS - 1)
+        .skips(ItemKey::Movie(6), local(), NOW + reset - 1)
         .await;
     assert_eq!(paused, Err(Error::Paused));
-    let after = meta
-        .skips(ItemKey::Movie(5), local(), NOW + OUTAGE_PAUSE_SECONDS)
-        .await;
-    assert!(matches!(after, Err(Error::Unavailable(_))), "{after:?}");
+    assert_eq!(source.count("segments"), 1);
+    let after = meta.skips(ItemKey::Movie(6), local(), NOW + reset).await;
+    assert_eq!(after, Err(Error::Limited(Some(SHORT_LIMIT))));
     assert_eq!(source.count("segments"), 2);
+}
+
+#[tokio::test]
+async fn an_outage_pauses_the_lookups_for_a_short_time() {
+    for answer in [DOWN_ANSWER, UNREACHABLE_ANSWER] {
+        let source = Mock::new(move |_, _| Some(json!(answer)));
+        let meta = Meta::new(Arc::clone(&source));
+        let first = meta.skips(ItemKey::Movie(5), local(), NOW).await;
+        assert!(
+            matches!(first, Err(Error::Unavailable(_) | Error::Unreachable(_))),
+            "{first:?}"
+        );
+        let paused = meta
+            .skips(ItemKey::Movie(5), local(), NOW + OUTAGE_PAUSE_SECONDS - 1)
+            .await;
+        assert_eq!(paused, Err(Error::Paused));
+        let after = meta
+            .skips(ItemKey::Movie(5), local(), NOW + OUTAGE_PAUSE_SECONDS)
+            .await;
+        assert_eq!(after, first);
+        assert_eq!(source.count("segments"), 2);
+    }
+}
+
+#[test]
+fn the_answer_of_theintrodb_maps_each_status() {
+    use crabby_egress::StatusCode;
+    use crabby_egress::header::{HeaderMap, HeaderName, HeaderValue};
+    let now = std::time::SystemTime::now();
+    let headers = |pairs: &[(&str, &str)]| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).expect("a header name"),
+                HeaderValue::from_str(value).expect("a header value"),
+            );
+        }
+        headers
+    };
+    let answer = |status: StatusCode, pairs: &[(&str, &str)], body: &[u8]| {
+        crate::tmdb::segment_answer(status, &headers(pairs), body, now)
+    };
+    let wait = |seconds: u64| {
+        Err(Error::Limited(Some(std::time::Duration::from_secs(
+            seconds,
+        ))))
+    };
+    let both = [
+        ("X-UsageLimit-Reset", "30000"),
+        ("X-RateLimit-Reset", "6.2"),
+    ];
+    let usage = br#"{"error":"Usage limit exceeded","code":"usage_limit_exceeded"}"#;
+    assert_eq!(answer(StatusCode::NOT_FOUND, &[], b"{}"), Ok(None));
+    assert_eq!(answer(StatusCode::BAD_REQUEST, &[], b"{}"), Ok(None));
+    assert_eq!(
+        answer(StatusCode::TOO_MANY_REQUESTS, &both, usage),
+        wait(30_000)
+    );
+    assert_eq!(answer(StatusCode::TOO_MANY_REQUESTS, &both, b"{}"), wait(7));
+    assert_eq!(
+        answer(
+            StatusCode::TOO_MANY_REQUESTS,
+            &[("X-RateLimit-Reset", "-3"), ("Retry-After", "4")],
+            b""
+        ),
+        wait(4)
+    );
+    assert_eq!(
+        answer(
+            StatusCode::TOO_MANY_REQUESTS,
+            &[("X-RateLimit-Reset", "soon")],
+            b""
+        ),
+        wait(60)
+    );
+    for status in [500, 503, 520] {
+        let status = StatusCode::from_u16(status).expect("a status");
+        assert!(
+            matches!(answer(status, &[], b""), Err(Error::Unavailable(_))),
+            "{status}"
+        );
+    }
+    assert!(matches!(
+        answer(StatusCode::FORBIDDEN, &[], b""),
+        Err(Error::Transport(_))
+    ));
+    assert_eq!(
+        answer(StatusCode::OK, &[], br#"{"intro":[]}"#),
+        Ok(Some(json!({"intro": []})))
+    );
+    assert_eq!(
+        answer(StatusCode::OK, &[], b"<html>"),
+        Err(Error::Malformed("the answer is not JSON"))
+    );
 }
 
 #[test]

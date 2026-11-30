@@ -7,8 +7,8 @@ use std::time::Duration;
 use crabby_config::credentials::Secret;
 use crabby_config::{Language, anime, segments, tmdb};
 use crabby_egress::{
-    Anonymous, Bytes, Credentialed, Persona, RateLimiter, StatusCode, header, retry_after,
-    send_limited,
+    Anonymous, Bytes, Credentialed, Persona, RateLimiter, StatusCode, acquire_all, header,
+    retry_after, send_limited,
 };
 use serde_json::Value;
 
@@ -26,12 +26,7 @@ const SEGMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SEGMENT_BYTES: u64 = 1024 * 1024;
 const USAGE_RESET_HEADER: &str = "x-usagelimit-reset";
 const RATE_RESET_HEADER: &str = "x-ratelimit-reset";
-const OUTAGE_STATUSES: [StatusCode; 3] = [
-    StatusCode::BAD_GATEWAY,
-    StatusCode::SERVICE_UNAVAILABLE,
-    StatusCode::GATEWAY_TIMEOUT,
-];
-const MAX_ERROR_BYTES: u64 = 64 * 1024;
+const EMPTY_STATUSES: [StatusCode; 2] = [StatusCode::NOT_FOUND, StatusCode::BAD_REQUEST];
 pub(crate) const MAX_MAPPING_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const IMAGE_TYPE_PREFIX: &str = "image/";
@@ -102,6 +97,8 @@ pub struct Live {
     limiter: RateLimiter,
     segment_client: Option<Credentialed>,
     segment_limiter: RateLimiter,
+    segment_spacing: RateLimiter,
+    segment_pause: crate::skips::Pause,
 }
 
 fn transport(error: crabby_egress::Error) -> Error {
@@ -133,6 +130,11 @@ impl Live {
                 NonZeroU32::new(segment_requests).unwrap_or(NonZeroU32::MIN),
                 SEGMENT_WINDOW,
             ),
+            segment_spacing: RateLimiter::new(
+                NonZeroU32::MIN,
+                SEGMENT_WINDOW / segment_requests.max(1),
+            ),
+            segment_pause: crate::skips::Pause::default(),
         })
     }
 }
@@ -211,13 +213,28 @@ impl Source for Live {
     }
 
     async fn segments(&self, query: &[(&'static str, String)]) -> Result<Option<Value>, Error> {
+        acquire_all(&[&self.segment_limiter, &self.segment_spacing]).await;
+        if self.segment_pause.active(unix_now()) {
+            return Err(Error::Paused);
+        }
+        let answer = self.ask_segments(query).await;
+        if let Err(error) = &answer
+            && let Some(wait) = crate::skips::pause_after(error)
+        {
+            self.segment_pause.start(unix_now(), wait);
+        }
+        answer
+    }
+}
+
+impl Live {
+    async fn ask_segments(&self, query: &[(&'static str, String)]) -> Result<Option<Value>, Error> {
         let url = format!("{}/{}", segments::THEINTRODB_URL, crate::skips::MEDIA_PATH);
-        self.segment_limiter.acquire().await;
         let mut request = match &self.segment_client {
             Some(client) => client.get(&url),
             None => self.anonymous.get(&url),
         }
-        .map_err(transport)?;
+        .map_err(segment_failure)?;
         for (name, value) in query {
             request = request.query(name, value);
         }
@@ -225,36 +242,59 @@ impl Source for Live {
             .timeout(SEGMENT_TIMEOUT)
             .send()
             .await
-            .map_err(transport)?;
+            .map_err(segment_failure)?;
         let status = response.status();
-        if status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            let headers = crate::skips::LimitHeaders {
-                usage_reset: reset(response.headers(), USAGE_RESET_HEADER),
-                rate_reset: reset(response.headers(), RATE_RESET_HEADER),
-                retry_after: retry_after(response.headers(), std::time::SystemTime::now()),
-            };
-            let body = response
-                .bytes_limited(MAX_ERROR_BYTES)
-                .await
-                .unwrap_or_default();
-            return Err(crate::skips::limited(&body, &headers));
-        }
-        if OUTAGE_STATUSES.contains(&status) {
-            return Err(Error::Unavailable(format!("TheIntroDB answered {status}")));
-        }
+        let headers = response.headers().clone();
         let body = response
-            .success()
-            .map_err(transport)?
             .bytes_limited(MAX_SEGMENT_BYTES)
             .await
-            .map_err(transport)?;
-        serde_json::from_slice(&body)
-            .map(Some)
-            .map_err(|_| Error::Malformed("the answer is not JSON"))
+            .map_err(segment_failure)?;
+        segment_answer(status, &headers, &body, std::time::SystemTime::now())
     }
+}
+
+fn segment_failure(error: crabby_egress::Error) -> Error {
+    if error.is_timeout() {
+        Error::Unavailable(error.to_string())
+    } else {
+        transport(error)
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+pub(crate) fn segment_answer(
+    status: StatusCode,
+    headers: &header::HeaderMap,
+    body: &[u8],
+    now: std::time::SystemTime,
+) -> Result<Option<Value>, Error> {
+    if EMPTY_STATUSES.contains(&status) {
+        return Ok(None);
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let limits = crate::skips::LimitHeaders {
+            usage_reset: reset(headers, USAGE_RESET_HEADER),
+            rate_reset: reset(headers, RATE_RESET_HEADER),
+            retry_after: retry_after(headers, now),
+        };
+        return Err(crate::skips::limited(body, &limits));
+    }
+    if status.is_server_error() {
+        return Err(Error::Unavailable(format!("TheIntroDB answered {status}")));
+    }
+    if !status.is_success() {
+        return Err(Error::Transport(format!("TheIntroDB answered {status}")));
+    }
+    serde_json::from_slice(body)
+        .map(Some)
+        .map_err(|_| Error::Malformed("the answer is not JSON"))
 }
 
 fn reset(headers: &header::HeaderMap, name: &str) -> Option<Duration> {

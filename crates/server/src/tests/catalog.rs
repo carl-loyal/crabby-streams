@@ -192,7 +192,7 @@ fn catalog(path: &str) -> Option<Value> {
 
 pub const SKIP_SOURCE_MILLISECONDS: i64 = 6_000;
 pub const SKIP_INTRO: (i64, i64) = (1_500, 2_500);
-pub const SKIP_CREDITS: (i64, i64) = (4_500, 6_500);
+pub const SKIP_CREDITS_START: i64 = 4_500;
 
 fn segments(query: &[(&'static str, String)]) -> Option<Value> {
     let asked = |name: &str| {
@@ -209,7 +209,7 @@ fn segments(query: &[(&'static str, String)]) -> Option<Value> {
             "type": "movie",
             "group_duration_ms": SKIP_SOURCE_MILLISECONDS,
             "intro": [{"start_ms": SKIP_INTRO.0, "end_ms": SKIP_INTRO.1}],
-            "credits": [{"start_ms": SKIP_CREDITS.0, "end_ms": null}],
+            "credits": [{"start_ms": SKIP_CREDITS_START, "end_ms": null}],
             "recap": [{"start_ms": null, "end_ms": 0}],
         })),
         (Some(id), Some("1"), Some("1")) if id == show => Some(json!({

@@ -173,7 +173,10 @@ async fn looked_up<B: Backend>(
                 .map(|stored| tidy(stored.segments, duration)),
             Err(Error::RecentlyFailed | Error::Paused) => None,
             Err(error) => {
-                eprintln!("{}: the TheIntroDB lookup failed: {error}", crate::NAME);
+                eprintln!(
+                    "{}: the segment lookup at TheIntroDB failed: {error}",
+                    crate::NAME
+                );
                 None
             }
         }
