@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tower::ServiceExt;
 
-use super::{router, seconds_until, web};
+use super::{Backoff, FIRST_METADATA_RETRY, router, seconds_until, web};
 use crate::app::{App, Backend};
 use crate::play::Playback;
 
@@ -1035,4 +1035,24 @@ fn a_saved_time_gives_the_wait_until_the_next_refresh() {
     assert!(seconds_until(50, 100, limit).is_zero());
     assert_eq!(seconds_until(i64::MAX, i64::MIN, limit), limit);
     assert!(seconds_until(i64::MIN, i64::MAX, limit).is_zero());
+}
+
+#[test]
+fn a_failed_refresh_is_retried_soon_and_then_less_often() {
+    let limit = FIRST_METADATA_RETRY * 5;
+    let mut backoff = Backoff::new(limit);
+    let waits: Vec<_> = (0..4).map(|_| backoff.next()).collect();
+    assert_eq!(
+        waits,
+        [
+            FIRST_METADATA_RETRY,
+            FIRST_METADATA_RETRY * 2,
+            FIRST_METADATA_RETRY * 4,
+            limit
+        ]
+    );
+    backoff.reset();
+    assert_eq!(backoff.next(), FIRST_METADATA_RETRY);
+    let short = FIRST_METADATA_RETRY / 2;
+    assert_eq!(Backoff::new(short).next(), short);
 }

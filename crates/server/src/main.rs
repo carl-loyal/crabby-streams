@@ -52,7 +52,7 @@ const DATABASE_FILE: &str = "state.sqlite";
 const METADATA_CACHE_FILE: &str = "metadata-cache.json";
 const MAPPING_FILE: &str = "anime-mapping.json";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
-const METADATA_RETRY: Duration = Duration::from_secs(600);
+const FIRST_METADATA_RETRY: Duration = Duration::from_secs(30);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
@@ -406,7 +406,7 @@ struct Backoff {
 impl Backoff {
     fn new(limit: Duration) -> Self {
         Self {
-            current: METADATA_RETRY.min(limit),
+            current: FIRST_METADATA_RETRY.min(limit),
             limit,
         }
     }
@@ -418,7 +418,7 @@ impl Backoff {
     }
 
     fn reset(&mut self) {
-        self.current = METADATA_RETRY.min(self.limit);
+        self.current = FIRST_METADATA_RETRY.min(self.limit);
     }
 }
 
