@@ -339,7 +339,8 @@ fn numbered_files<'a>(
                 if anidb != absolute && count(absolute) > 0 && count(anidb) <= count(absolute)
         );
     let relative = video.episode.filter(|_| numbering == Numbering::Wanted);
-    let order = if continuous || numbering == Numbering::Joined {
+    let joined = numbering == Numbering::Joined && episodes.is_none();
+    let order = if continuous || joined {
         [video.absolute_episode, video.anidb_episode, relative]
     } else {
         [video.anidb_episode, video.absolute_episode, relative]
@@ -963,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_repeated_in_the_batch_keeps_the_anidb_order() {
+    fn a_number_repeated_in_the_batch_is_not_taken_as_continuous() {
         let video = Video {
             season: Some(2),
             episode: Some(2),
@@ -1085,6 +1086,25 @@ mod tests {
             .map(filename)
             .collect();
         assert_eq!(chosen, ["Sintel.Stories.S01E15.mkv"]);
+    }
+
+    #[test]
+    fn a_long_sequel_entry_named_as_its_first_season_uses_the_anidb_number() {
+        let video = Video {
+            season: Some(2),
+            episode: Some(3),
+            anidb_episode: Some(3),
+            absolute_episode: Some(15),
+            ..episode()
+        };
+        let files: Vec<Value> = (1..=24)
+            .map(|number| json!({"filename": format!("Sintel.Stories.S01E{number:02}.mkv")}))
+            .collect();
+        let chosen: Vec<String> = matching_files(&video, &files, "", Some(24))
+            .into_iter()
+            .map(filename)
+            .collect();
+        assert_eq!(chosen, ["Sintel.Stories.S01E03.mkv"]);
     }
 
     #[test]
