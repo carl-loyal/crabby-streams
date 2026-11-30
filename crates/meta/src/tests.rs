@@ -720,30 +720,50 @@ async fn a_restored_library_does_not_repeat_moved_items() {
 #[tokio::test]
 async fn a_list_that_adds_nothing_stops_early() {
     let anime_path = "discover/tv?with_keywords=210024&sort_by=popularity.desc";
-    let mock = Mock::new(move |path, query| {
-        if path != anime_path {
-            return lists(path, query);
-        }
-        let page = page(query);
-        let items: Vec<Value> = (0..PAGE_SIZE)
-            .map(|offset| {
-                listed(
-                    40_000 + page * PAGE_SIZE + offset,
-                    Kind::Show,
-                    &[18],
-                    "en",
-                    false,
-                )
-            })
-            .collect();
-        Some(json!({"page": page, "results": items, "total_pages": POPULAR_PAGES}))
-    });
+    let mock = Mock::pausing(
+        move |path, query| {
+            if path != anime_path {
+                return lists(path, query);
+            }
+            let page = page(query);
+            let items: Vec<Value> = (0..PAGE_SIZE)
+                .map(|offset| {
+                    listed(
+                        40_000 + page * PAGE_SIZE + offset,
+                        Kind::Show,
+                        &[18],
+                        "en",
+                        false,
+                    )
+                })
+                .collect();
+            Some(json!({"page": page, "results": items, "total_pages": POPULAR_PAGES}))
+        },
+        Vec::new(),
+    );
     let meta = Meta::new(Arc::clone(&mock));
     meta.refresh_libraries(NOW).await.expect("the libraries");
+    assert_eq!(
+        mock.most_pages_in_flight.load(Ordering::SeqCst),
+        LIST_REQUESTS_IN_FLIGHT
+    );
     let pages = mock.count(&format!("{anime_path} en"));
     let window = usize::try_from(pages_ahead(ANIME.len())).expect("a small window");
     assert!(pages >= MAX_IDLE_PAGES, "{pages}");
     assert!(pages < MAX_IDLE_PAGES + window, "{pages}");
+}
+
+#[tokio::test]
+async fn no_page_after_the_last_page_of_a_list_is_requested() {
+    let anime_path = "discover/tv?with_keywords=210024&sort_by=popularity.desc";
+    let mock = Mock::new(complete_lists);
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    assert_eq!(mock.count(&format!("{anime_path} en")), 1);
+    let broken = Mock::with_broken(complete_lists, vec![anime_path]);
+    let meta = Meta::new(Arc::clone(&broken));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    assert_eq!(broken.count(&format!("{anime_path} en")), PAGE_ATTEMPTS);
 }
 
 #[tokio::test]

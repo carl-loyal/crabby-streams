@@ -1207,6 +1207,7 @@ impl<S: Source> Meta<S> {
         for (target, paths) in groups {
             let mut exhausted = vec![false; paths.len()];
             let mut idle = vec![0usize; paths.len()];
+            let mut totals: Vec<Option<u32>> = vec![None; paths.len()];
             let mut first = 1u32;
             let ahead = pages_ahead(paths.len());
             let full = |libraries: &Libraries, kind: LibraryKind| {
@@ -1216,11 +1217,17 @@ impl<S: Source> Meta<S> {
                 && exhausted.contains(&false)
                 && first <= TMDB_PAGE_LIMIT
             {
-                let last = first.saturating_add(ahead - 1).min(TMDB_PAGE_LIMIT);
+                let window = if totals.contains(&None) { 1 } else { ahead };
+                let last = first.saturating_add(window - 1).min(TMDB_PAGE_LIMIT);
+                let exhausted_now = &exhausted;
+                let totals_now = &totals;
                 let wanted: Vec<(u32, usize)> = (first..=last)
                     .flat_map(|page| {
                         (0..paths.len())
-                            .filter(|position| !exhausted[*position])
+                            .filter(move |position| {
+                                !exhausted_now[*position]
+                                    && totals_now[*position].is_none_or(|total| page <= total)
+                            })
                             .map(move |position| (page, position))
                     })
                     .collect();
@@ -1243,6 +1250,7 @@ impl<S: Source> Meta<S> {
                             total_pages,
                             partial,
                         }) => {
+                            totals[position] = Some(total_pages);
                             if partial {
                                 counts.partial_pages += 1;
                                 incomplete.insert(target);
@@ -1275,6 +1283,7 @@ impl<S: Source> Meta<S> {
                         }
                         Err(error) => {
                             exhausted[position] = true;
+                            totals[position] = Some(0);
                             failed.insert(target);
                             failed.insert(LibraryKind::Anime);
                             counts.failed_pages += 1;
