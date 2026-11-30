@@ -482,7 +482,10 @@ impl External {
             && let Some(Ok(fetched)) = known.peek()
             && kept(&fetched, now)
         {
-            return fetched.downloaded.as_ref().map(|(_, track)| track.clone());
+            return fetched.downloaded.as_ref().map(|(_, track)| Track {
+                index: index(&opened.info),
+                ..track.clone()
+            });
         }
         let searched = searched(flight, wait.duration()).await?;
         let below = below_minimum(&opened.info, language);

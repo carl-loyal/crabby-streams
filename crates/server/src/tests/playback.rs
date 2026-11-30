@@ -2380,7 +2380,7 @@ async fn a_failed_search_is_remembered_for_a_while() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_language_of_the_viewer_is_served() {
+async fn an_index_past_the_external_subtitle_is_not_served() {
     let (client, searches, downloads) = external_client().await;
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
