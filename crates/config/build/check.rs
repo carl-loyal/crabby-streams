@@ -30,6 +30,7 @@ const MAX_INDEXER_CONCURRENT_REQUESTS: u64 = 64;
 const MAX_INDEXER_REQUESTS_PER_DAY: u64 = 100_000;
 const MAX_AVAILABILITY_SCORE: u64 = 100_000;
 const MAX_CACHE_ENTRIES: u64 = 1_000_000;
+const MAX_IMAGE_DISK_MEGABYTES: u64 = 1024 * 1024;
 const MAX_LIBRARY_ITEMS: u64 = 100_000;
 const MAX_REFRESH_HOURS: u64 = 24 * 30;
 const MAX_BATCH: u64 = 1000;
@@ -364,6 +365,11 @@ fn check_server(problems: &mut Problems, settings: &Settings) {
         "cache.image-entries",
         cache.image_entries,
         MAX_CACHE_ENTRIES,
+    );
+    problems.bounded(
+        "cache.image-disk-megabytes",
+        cache.image_disk_megabytes,
+        MAX_IMAGE_DISK_MEGABYTES,
     );
 }
 

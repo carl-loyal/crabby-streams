@@ -229,6 +229,7 @@ pub struct Cache {
     pub ranking_items: u32,
     pub link_entries: u32,
     pub image_entries: u32,
+    pub image_disk_megabytes: u32,
 }
 
 #[derive(Deserialize)]

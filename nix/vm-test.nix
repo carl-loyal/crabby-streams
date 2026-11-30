@@ -154,6 +154,10 @@ in
     assert user not in ("", "root"), user
     machine.succeed("test -d /var/lib/private/crabby-streams")
     machine.succeed("test $(stat -c %a /var/lib/private/crabby-streams) = 700")
+    machine.wait_until_succeeds(
+        "journalctl -u crabby-streams | grep -q 'the image store has 0 files with 0 MB'"
+    )
+    machine.succeed("test $(stat -c %a /var/cache/private/crabby-streams/images) = 700")
 
     security = machine.succeed("systemd-analyze security crabby-streams.service")
     level = re.search(r"Overall exposure level for crabby-streams.service: ([0-9.]+)", security)

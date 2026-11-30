@@ -8,12 +8,13 @@ mod library;
 mod model;
 mod skips;
 mod snapshot;
+mod stored;
 mod time;
 mod tmdb;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use crabby_config::Language;
@@ -38,6 +39,7 @@ pub use skips::{
     Timestamp, episode_marks, movie_marks,
 };
 pub use snapshot::{Restored, SavedMapping, SnapshotError, save_mapping};
+pub use stored::{ImageStore, StoredUsage};
 pub use time::{date, iso8601};
 pub use tmdb::{Live, Source};
 
@@ -143,6 +145,7 @@ pub struct Meta<S> {
     detail_errors: Cache<(ItemKey, Language), ()>,
     genre_errors: Cache<(Kind, Language), ()>,
     images: Cache<(&'static str, String), Bytes>,
+    stored_images: OnceLock<Arc<ImageStore>>,
     image_fetches: tokio::sync::Semaphore,
     skips: skips::Skips,
     series: Cache<u32, Option<Arc<SeriesResponse>>>,
@@ -292,6 +295,7 @@ impl<S: Source> Meta<S> {
             detail_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             genre_errors: Cache::new(ERRORS_CAPACITY, ERROR_LIFETIME_SECONDS),
             images: Cache::new(IMAGE_ENTRIES, lifetime),
+            stored_images: OnceLock::new(),
             image_fetches: tokio::sync::Semaphore::new(MAX_IMAGE_FETCHES),
             skips: skips::Skips::default(),
             series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
@@ -468,6 +472,18 @@ impl<S: Source> Meta<S> {
         if let Some(bytes) = self.images.get(&cache_key, now) {
             return Ok(Some(bytes));
         }
+        let store = self.stored_images.get().cloned();
+        if let Some(store) = store.clone() {
+            let name = file.to_owned();
+            if let Ok(Some(bytes)) =
+                tokio::task::spawn_blocking(move || store.read(size, &name)).await
+            {
+                if bytes.len() <= MAX_CACHED_IMAGE {
+                    self.images.insert(cache_key, bytes.clone(), now);
+                }
+                return Ok(Some(bytes));
+            }
+        }
         let _permit = self
             .image_fetches
             .acquire()
@@ -477,6 +493,10 @@ impl<S: Source> Meta<S> {
             return Ok(Some(bytes));
         }
         let found = self.source.image(size, file).await?;
+        if let (Some(store), Some(bytes)) = (store, found.clone()) {
+            let name = file.to_owned();
+            let _ = tokio::task::spawn_blocking(move || store.write(size, &name, &bytes)).await;
+        }
         match found {
             Some(bytes) if bytes.len() <= MAX_CACHED_IMAGE => {
                 let exact = Bytes::copy_from_slice(&bytes);
@@ -489,6 +509,10 @@ impl<S: Source> Meta<S> {
 
     pub fn mapping(&self) -> Arc<Mapping> {
         read(&self.mapping)
+    }
+
+    pub fn store_images(&self, store: ImageStore) -> bool {
+        self.stored_images.set(Arc::new(store)).is_ok()
     }
 
     pub fn libraries(&self) -> Arc<Libraries> {

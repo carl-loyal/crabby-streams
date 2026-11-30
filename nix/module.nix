@@ -120,6 +120,8 @@ in
         Group = "crabby-streams";
         StateDirectory = "crabby-streams";
         StateDirectoryMode = "0700";
+        CacheDirectory = "crabby-streams";
+        CacheDirectoryMode = "0700";
         LoadCredential = lib.mapAttrsToList (name: path: "${name}:${path}") cfg.credentials;
         UMask = "0077";
         LimitNOFILE = filesPerConnection * settings."max-connections" + reservedFiles;

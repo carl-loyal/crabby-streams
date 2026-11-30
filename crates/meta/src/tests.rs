@@ -2021,6 +2021,80 @@ async fn small_images_are_cached() {
     assert_eq!(mock.count("image"), 1);
 }
 
+fn image_folder(name: &str) -> std::path::PathBuf {
+    let folder =
+        std::env::temp_dir().join(format!("crabby-meta-{}-images-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder
+}
+
+fn mode(path: &std::path::Path) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(path).expect("the file").permissions(),
+    ) & 0o777
+}
+
+#[test]
+fn stored_images_survive_a_reopen_and_the_oldest_leave_first() {
+    let root = image_folder("store");
+    let budget = 10;
+    let store = ImageStore::open(root.clone(), budget).expect("the store");
+    assert_eq!(mode(&root), 0o700);
+    store
+        .write("w92", "a.jpg", b"aaaa")
+        .expect("the first image");
+    store
+        .write("w92", "b.jpg", b"bbbb")
+        .expect("the second image");
+    store.write("w92", "a.jpg", b"zzzz").expect("a known image");
+    assert_eq!(store.read("w92", "a.jpg"), Some(Bytes::from("aaaa")));
+    assert_eq!(mode(&root.join("w92")), 0o700);
+    assert_eq!(mode(&root.join("w92").join("a.jpg")), 0o600);
+    store
+        .write("w92", "c.jpg", b"cccc")
+        .expect("the third image");
+    assert_eq!(store.read("w92", "a.jpg"), None);
+    assert!(!root.join("w92").join("a.jpg").exists());
+    assert_eq!(store.usage(), StoredUsage { files: 2, bytes: 8 });
+    store
+        .write("w92", "big.jpg", &[0; 11])
+        .expect("a skipped image");
+    assert_eq!(store.read("w92", "big.jpg"), None);
+    std::fs::write(root.join("w92").join("d.7.partial"), b"dd").expect("a partial file");
+    drop(store);
+    let reopened = ImageStore::open(root.clone(), budget).expect("the reopened store");
+    assert_eq!(reopened.usage().files, 2);
+    assert_eq!(reopened.read("w92", "b.jpg"), Some(Bytes::from("bbbb")));
+    assert!(!root.join("w92").join("d.7.partial").exists());
+    let smaller = ImageStore::open(root.clone(), 4).expect("a smaller store");
+    assert_eq!(smaller.usage().files, 1);
+    std::fs::remove_dir_all(&root).expect("the removed store");
+}
+
+#[tokio::test]
+async fn stored_images_answer_after_a_restart_without_requests() {
+    let root = image_folder("restart");
+    let mock = Mock::new(|_, _| None);
+    let meta = Meta::new(Arc::clone(&mock));
+    assert!(meta.store_images(ImageStore::open(root.clone(), 1024).expect("the store")));
+    meta.image(ImageKind::Backdrop, "wide.jpg", None, false, NOW)
+        .await
+        .expect("an image");
+    assert_eq!(mock.count("image"), 1);
+    let restarted_mock = Mock::new(|_, _| None);
+    let restarted = Meta::new(Arc::clone(&restarted_mock));
+    restarted.store_images(ImageStore::open(root.clone(), 1024).expect("the store"));
+    assert_eq!(
+        restarted
+            .image(ImageKind::Backdrop, "wide.jpg", None, false, NOW)
+            .await
+            .expect("an image"),
+        Some(Bytes::from("w1280/wide.jpg"))
+    );
+    assert_eq!(restarted_mock.count("image"), 0);
+    std::fs::remove_dir_all(&root).expect("the removed store");
+}
+
 const LOCAL_MILLISECONDS: u64 = 60_000;
 
 fn local() -> std::time::Duration {

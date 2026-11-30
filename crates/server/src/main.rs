@@ -30,9 +30,12 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use crabby_auth::{Auth, Egress, Refreshed, Transport};
-use crabby_config::{Encoder, anime, credentials, library, media, oidc, usenet};
+use crabby_config::{Encoder, anime, cache, credentials, library, media, oidc, usenet};
 use crabby_media::Hardware;
-use crabby_meta::{FetchedMapping, Live, Meta, Restored, SavedMapping, Source, save_mapping};
+use crabby_meta::{
+    FetchedMapping, ImageStore, Live, Meta, Restored, SavedMapping, Source, StoredUsage,
+    save_mapping,
+};
 use crabby_sources::Resolver;
 use crabby_store::Store;
 use crabby_usenet::{NewsServer, Pool};
@@ -48,6 +51,9 @@ const NAME: &str = env!("CARGO_PKG_NAME");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE_ERROR: u8 = 2;
 const STATE_VARIABLE: &str = "STATE_DIRECTORY";
+const CACHE_VARIABLE: &str = "CACHE_DIRECTORY";
+const IMAGE_FOLDER: &str = "images";
+const BYTES_PER_MEGABYTE: u64 = 1024 * 1024;
 const DATABASE_FILE: &str = "state.sqlite";
 const METADATA_CACHE_FILE: &str = "metadata-cache.json";
 const MAPPING_FILE: &str = "anime-mapping.json";
@@ -112,12 +118,37 @@ impl std::fmt::Display for NoStateDirectory {
 
 impl Error for NoStateDirectory {}
 
-fn state_directory() -> Result<PathBuf, NoStateDirectory> {
-    let directories = std::env::var_os(STATE_VARIABLE).ok_or(NoStateDirectory)?;
+fn first_directory(variable: &str) -> Option<PathBuf> {
+    let directories = std::env::var_os(variable)?;
     std::env::split_paths(&directories)
         .next()
         .filter(|path| path.is_absolute())
-        .ok_or(NoStateDirectory)
+}
+
+fn state_directory() -> Result<PathBuf, NoStateDirectory> {
+    first_directory(STATE_VARIABLE).ok_or(NoStateDirectory)
+}
+
+async fn open_image_store<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>) {
+    let Some(cache) = first_directory(CACHE_VARIABLE) else {
+        eprintln!("{NAME}: the variable {CACHE_VARIABLE} is not set, so images are not stored");
+        return;
+    };
+    let root = cache.join(IMAGE_FOLDER);
+    let opened =
+        tokio::task::spawn_blocking(move || ImageStore::open(root, cache::IMAGE_DISK_BYTES)).await;
+    match opened {
+        Ok(Ok(store)) => {
+            let StoredUsage { files, bytes } = store.usage();
+            meta.store_images(store);
+            eprintln!(
+                "{NAME}: the image store has {files} files with {} MB",
+                bytes / BYTES_PER_MEGABYTE
+            );
+        }
+        Ok(Err(error)) => eprintln!("{NAME}: the image store cannot be used: {error}"),
+        Err(error) => eprintln!("{NAME}: the image store open stopped: {error}"),
+    }
 }
 
 async fn load_metadata<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>, path: PathBuf) {
@@ -554,6 +585,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         stop: stop_receiver.clone(),
     };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));
+    let stocker = tokio::spawn(open_image_store(Arc::clone(&meta)));
     let mapper = tokio::spawn(mapping_loop(
         Arc::clone(&meta),
         mapping_file,
@@ -600,6 +632,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         refresher.abort();
         eprintln!("{NAME}: the refresh did not stop in time");
     }
+    let _ = stocker.await;
     let _ = mapper.await;
     let _ = maintainer.await;
     let _ = cleaner.await;

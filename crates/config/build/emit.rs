@@ -8,6 +8,7 @@ use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
 const INDENT: &str = "    ";
 const DURATION: &str = "::std::time::Duration";
+const BYTES_PER_MEGABYTE: u64 = 1024 * 1024;
 
 #[derive(Default)]
 struct Code {
@@ -349,6 +350,11 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.number("RANKING_ITEMS", "usize", cache.ranking_items);
         code.number("LINK_ENTRIES", "usize", cache.link_entries);
         code.number("IMAGE_ENTRIES", "usize", cache.image_entries);
+        code.number(
+            "IMAGE_DISK_BYTES",
+            "u64",
+            u64::from(cache.image_disk_megabytes) * BYTES_PER_MEGABYTE,
+        );
     });
 
     let timeouts = &settings.timeouts;
