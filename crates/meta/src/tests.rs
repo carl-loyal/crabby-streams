@@ -1,9 +1,9 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crabby_config::Language;
-use crabby_config::library::ITEM_CAP;
+use crabby_config::library::{ANIME, ITEM_CAP, MOVIES, SHOWS};
 use crabby_egress::Bytes;
 use crabby_store::WatchState;
 use serde_json::{Value, json};
@@ -24,6 +24,8 @@ struct Mock {
     requests: Mutex<Vec<String>>,
     broken: Vec<&'static str>,
     pausing: bool,
+    pages_in_flight: AtomicUsize,
+    most_pages_in_flight: AtomicUsize,
 }
 
 impl Mock {
@@ -36,6 +38,8 @@ impl Mock {
             requests: Mutex::new(Vec::new()),
             broken: Vec::new(),
             pausing: false,
+            pages_in_flight: AtomicUsize::new(0),
+            most_pages_in_flight: AtomicUsize::new(0),
         })
     }
 
@@ -49,6 +53,8 @@ impl Mock {
             requests: Mutex::new(Vec::new()),
             broken,
             pausing: false,
+            pages_in_flight: AtomicUsize::new(0),
+            most_pages_in_flight: AtomicUsize::new(0),
         })
     }
 
@@ -62,6 +68,8 @@ impl Mock {
             requests: Mutex::new(Vec::new()),
             broken,
             pausing: true,
+            pages_in_flight: AtomicUsize::new(0),
+            most_pages_in_flight: AtomicUsize::new(0),
         })
     }
 
@@ -88,8 +96,17 @@ impl Source for Mock {
             .lock()
             .expect("the requests")
             .push(format!("{path} {language}"));
+        let paged = query.contains_key("page");
+        if paged {
+            let current = self.pages_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_pages_in_flight
+                .fetch_max(current, Ordering::SeqCst);
+        }
         if self.pausing {
             tokio::task::yield_now().await;
+        }
+        if paged {
+            self.pages_in_flight.fetch_sub(1, Ordering::SeqCst);
         }
         if self.broken.contains(&path) {
             return Err(Error::Transport("the test source is broken".to_owned()));
@@ -275,6 +292,8 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         requests: Mutex::new(Vec::new()),
         broken: Vec::new(),
         pausing: false,
+        pages_in_flight: AtomicUsize::new(0),
+        most_pages_in_flight: AtomicUsize::new(0),
     });
     let meta = Meta::new(Arc::clone(&mock));
     assert_eq!(
@@ -295,6 +314,8 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         requests: Mutex::new(Vec::new()),
         broken: Vec::new(),
         pausing: false,
+        pages_in_flight: AtomicUsize::new(0),
+        most_pages_in_flight: AtomicUsize::new(0),
     }));
     assert!(empty.refresh_mapping().await.is_err());
 }
@@ -717,7 +738,41 @@ async fn a_list_that_adds_nothing_stops_early() {
     });
     let meta = Meta::new(Arc::clone(&mock));
     meta.refresh_libraries(NOW).await.expect("the libraries");
-    assert_eq!(mock.count(&format!("{anime_path} en")), MAX_IDLE_PAGES);
+    let pages = mock.count(&format!("{anime_path} en"));
+    let window = usize::try_from(pages_ahead(ANIME.len())).expect("a small window");
+    assert!(pages >= MAX_IDLE_PAGES, "{pages}");
+    assert!(pages < MAX_IDLE_PAGES + window, "{pages}");
+}
+
+#[tokio::test]
+async fn list_pages_are_fetched_together_within_the_bound() {
+    let mock = Mock::pausing(complete_lists, Vec::new());
+    let meta = Meta::new(Arc::clone(&mock));
+    let counts = meta.refresh_libraries(NOW).await.expect("the libraries");
+    let most = mock.most_pages_in_flight.load(Ordering::SeqCst);
+    let widest = [MOVIES.len(), SHOWS.len(), ANIME.len()]
+        .into_iter()
+        .max()
+        .expect("the groups");
+    assert!(most > Language::ALL.len(), "{most}");
+    assert!(
+        most <= LIST_REQUESTS_IN_FLIGHT.max(widest * Language::ALL.len()),
+        "{most}"
+    );
+    let sequential = Meta::new(Mock::new(complete_lists));
+    assert_eq!(
+        sequential
+            .refresh_libraries(NOW)
+            .await
+            .expect("the libraries"),
+        counts
+    );
+    for kind in LibraryKind::ALL {
+        assert_eq!(
+            meta.library(kind, Language::De, &Query::default()),
+            sequential.library(kind, Language::De, &Query::default())
+        );
+    }
 }
 
 #[tokio::test]

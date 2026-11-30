@@ -60,6 +60,7 @@ const RELEASE_LIBRARIES: [LibraryKind; 2] = [LibraryKind::Movies, LibraryKind::A
 const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
 const MAX_IDLE_PAGES: usize = 3;
+const LIST_REQUESTS_IN_FLIGHT: usize = 8;
 const MAX_NEXT_UP_SEASONS: usize = 4;
 const SERIES_CAPACITY: usize = 64;
 const SERIES_LIFETIME_SECONDS: i64 = 60 * 60;
@@ -232,6 +233,13 @@ fn write<T>(lock: &RwLock<Arc<T>>, value: T) {
     *lock
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(value);
+}
+
+fn pages_ahead(paths: usize) -> u32 {
+    let per_page = paths.max(1).saturating_mul(Language::ALL.len());
+    u32::try_from(LIST_REQUESTS_IN_FLIGHT / per_page)
+        .unwrap_or(1)
+        .max(1)
 }
 
 fn index_of(libraries: &Libraries) -> Index {
@@ -1100,27 +1108,29 @@ impl<S: Source> Meta<S> {
     ) -> Result<ListedPage, Error> {
         let kind = library::list_kind(path);
         let page_text = page.to_string();
-        let english_query = [
-            ("language", language_code(Language::En)),
-            ("page", page_text.as_str()),
-        ];
-        let english = tmdb::list_page(&self.get(path, &english_query).await?, Some(kind));
+        let queries: Vec<[(&str, &str); 2]> = Language::ALL
+            .iter()
+            .map(|language| {
+                [
+                    ("language", language_code(*language)),
+                    ("page", page_text.as_str()),
+                ]
+            })
+            .collect();
+        let answers = join::all(queries.iter().map(|query| self.get(path, query)).collect()).await;
+        let mut english = None;
         let mut others: Vec<(Language, Vec<Summary>)> = Vec::new();
         let mut partial = false;
-        for language in Language::ALL
-            .iter()
-            .copied()
-            .filter(|language| *language != Language::En)
-        {
-            let query = [
-                ("language", language_code(language)),
-                ("page", page_text.as_str()),
-            ];
-            match self.get(path, &query).await {
-                Ok(value) => others.push((language, tmdb::list_page(&value, Some(kind)).items)),
-                Err(_) => partial = true,
+        for (language, answer) in Language::ALL.iter().copied().zip(answers) {
+            match (language, answer) {
+                (Language::En, answer) => english = Some(tmdb::list_page(&answer?, Some(kind))),
+                (_, Ok(value)) => {
+                    others.push((language, tmdb::list_page(&value, Some(kind)).items))
+                }
+                (_, Err(_)) => partial = true,
             }
         }
+        let english = english.ok_or(Error::Malformed("no English list page"))?;
         let mut summaries = english.items;
         self.classify(&mut summaries, now, |item| {
             previous
@@ -1188,20 +1198,37 @@ impl<S: Source> Meta<S> {
         for (target, paths) in groups {
             let mut exhausted = vec![false; paths.len()];
             let mut idle = vec![0usize; paths.len()];
-            let mut page = 1u32;
+            let mut first = 1u32;
+            let ahead = pages_ahead(paths.len());
             let full = |libraries: &Libraries, kind: LibraryKind| {
                 libraries.get(kind).items.len() >= ITEM_CAP
             };
-            while !full(&libraries, target) && exhausted.contains(&false) && page <= TMDB_PAGE_LIMIT
+            while !full(&libraries, target)
+                && exhausted.contains(&false)
+                && first <= TMDB_PAGE_LIMIT
             {
-                for (position, path) in paths.iter().enumerate() {
+                let last = first.saturating_add(ahead - 1).min(TMDB_PAGE_LIMIT);
+                let wanted: Vec<(u32, usize)> = (first..=last)
+                    .flat_map(|page| {
+                        (0..paths.len())
+                            .filter(|position| !exhausted[*position])
+                            .map(move |position| (page, position))
+                    })
+                    .collect();
+                let fetched = join::all(
+                    wanted
+                        .iter()
+                        .map(|(page, position)| {
+                            self.list_page_retried(paths[*position], *page, &previous_index, now)
+                        })
+                        .collect(),
+                )
+                .await;
+                for ((page, position), result) in wanted.into_iter().zip(fetched) {
                     if exhausted[position] || full(&libraries, target) {
                         continue;
                     }
-                    match self
-                        .list_page_retried(path, page, &previous_index, now)
-                        .await
-                    {
+                    match result {
                         Ok(ListedPage {
                             items,
                             total_pages,
@@ -1245,7 +1272,7 @@ impl<S: Source> Meta<S> {
                         }
                     }
                 }
-                page += 1;
+                first = last.saturating_add(1);
             }
         }
         if seen.is_empty() {
