@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 pub const ARRIVAL: u32 = 101;
 pub const BRAVE: u32 = 102;
+pub const FARAWAY_FILM: u32 = 103;
 pub const COASTLINE: u32 = 201;
+pub const FARAWAY_SERIES: u32 = 202;
 pub const ANIME_SHOW: u32 = 301;
 pub const PERSON: u32 = 9;
 pub const ARRIVAL_MINUTES: i64 = 116;
@@ -23,7 +25,10 @@ pub struct Catalog {
 }
 
 impl Source for Catalog {
-    async fn tmdb(&self, path: &str, _: &[(&str, &str)]) -> Result<Option<Value>, Error> {
+    async fn tmdb(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>, Error> {
+        if path == "search/multi" {
+            return Ok(Some(search(query)));
+        }
         Ok(catalog(path))
     }
 
@@ -100,6 +105,30 @@ fn with_genres(mut item: Value, genres: Value) -> Value {
     item
 }
 
+fn search(query: &[(&str, &str)]) -> Value {
+    let term = query
+        .iter()
+        .find(|(name, _)| *name == "query")
+        .map(|(_, value)| value.to_lowercase())
+        .unwrap_or_default();
+    let mut found: Vec<Value> = [
+        movie(ARRIVAL, "Arrival Test", &[878], "2016-11-11"),
+        show(ANIME_SHOW, "Anime Show", &[16], "ja", "2021-04-01"),
+        movie(FARAWAY_FILM, "Faraway Film", &[18], "2018-05-04"),
+        show(FARAWAY_SERIES, "Faraway Series", &[18], "en", "2017-02-03"),
+    ]
+    .into_iter()
+    .filter(|item| {
+        item.get("title")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.to_lowercase().contains(&term))
+    })
+    .collect();
+    found.push(json!({"media_type": "person", "id": PERSON, "name": "Pat Person", "profile_path": "/pat.jpg"}));
+    list(found)
+}
+
 fn catalog(path: &str) -> Option<Value> {
     let arrival = || movie(ARRIVAL, "Arrival Test", &[878], "2016-11-11");
     let brave = || movie(BRAVE, "Brave Test", &[16, 12], "2012-06-22");
@@ -174,11 +203,6 @@ fn catalog(path: &str) -> Option<Value> {
                 json!([{"season_number": 1, "episode_count": 1, "name": "Season 1"}]);
             details
         }
-        "search/multi" => list(vec![
-            arrival(),
-            anime(),
-            json!({"media_type": "person", "id": PERSON, "name": "Pat Person", "profile_path": "/pat.jpg"}),
-        ]),
         "person/9" => json!({
             "id": PERSON,
             "name": "Pat Person",

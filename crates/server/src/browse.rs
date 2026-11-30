@@ -92,11 +92,6 @@ impl Params {
         (shown, total)
     }
 
-    fn wants_video(&self) -> bool {
-        let media = self.list("mediatypes");
-        media.is_empty() || media.iter().any(|kind| kind.eq_ignore_ascii_case(VIDEO))
-    }
-
     fn types(&self) -> Types {
         let lower = |name: &str| -> HashSet<String> {
             self.list(name)
@@ -107,6 +102,7 @@ impl Params {
         Types {
             included: lower("includeitemtypes"),
             excluded: lower("excludeitemtypes"),
+            media: lower("mediatypes"),
         }
     }
 
@@ -141,15 +137,33 @@ impl Params {
 struct Types {
     included: HashSet<String>,
     excluded: HashSet<String>,
+    media: HashSet<String>,
+}
+
+fn media_type(name: &str) -> Option<&'static str> {
+    matches!(name, "movie" | "episode" | "video").then_some(VIDEO)
 }
 
 impl Types {
+    fn any_media(self) -> Self {
+        Self {
+            media: HashSet::new(),
+            ..self
+        }
+    }
+
+    fn has_media(&self, name: &str) -> bool {
+        self.media.is_empty() || media_type(name).is_some_and(|media| self.media.contains(media))
+    }
+
     fn wants(&self, name: &str) -> bool {
-        (self.included.is_empty() || self.included.contains(name)) && !self.excluded.contains(name)
+        (self.included.is_empty() || self.included.contains(name))
+            && !self.excluded.contains(name)
+            && self.has_media(name)
     }
 
     fn named(&self, name: &str) -> bool {
-        self.included.contains(name) && !self.excluded.contains(name)
+        self.included.contains(name) && !self.excluded.contains(name) && self.has_media(name)
     }
 
     fn title_kind(&self) -> Option<Option<Kind>> {
@@ -743,7 +757,7 @@ pub async fn image_list<B: Backend>(
 pub async fn latest<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: Uri) -> Response {
     let params = Params::new(&uri);
     let context = Context::load(&app, &viewer).await;
-    let Some(kind) = params.types().title_kind() else {
+    let Some(kind) = params.types().any_media().title_kind() else {
         return Json(Vec::<Value>::new()).into_response();
     };
     let (libraries, kind) = match params.key("parentid") {
@@ -776,11 +790,11 @@ pub async fn latest<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: 
 
 pub async fn resume<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: Uri) -> Response {
     let params = Params::new(&uri);
-    if !params.wants_video() {
+    let types = params.types();
+    if !types.wants("movie") && !types.wants("episode") {
         return page(Vec::new(), 0, params.start());
     }
     let context = Context::load(&app, &viewer).await;
-    let types = params.types();
     let parent = params.key("parentid");
     let keys: Vec<ItemKey> = context
         .marks
@@ -986,7 +1000,10 @@ async fn genre_list<B: Backend>(context: &Context<'_, B>, kinds: &[Kind]) -> Vec
 pub async fn genres<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: Uri) -> Response {
     let params = Params::new(&uri);
     let context = Context::load(&app, &viewer).await;
-    let kinds = match (params.key("parentid"), params.types().title_kind()) {
+    let kinds = match (
+        params.key("parentid"),
+        params.types().any_media().title_kind(),
+    ) {
         (Some(ItemKey::Library(LibraryKind::Movies)), _) | (None, Some(Some(Kind::Movie))) => {
             vec![Kind::Movie]
         }

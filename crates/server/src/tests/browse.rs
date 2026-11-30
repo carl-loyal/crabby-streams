@@ -97,7 +97,7 @@ async fn the_views_hide_anime_unless_the_user_enables_it() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         !client
-            .names("/Search/Hints?searchTerm=test")
+            .names("/Search/Hints?searchTerm=anime")
             .await
             .contains(&"Anime Show".to_owned())
     );
@@ -504,6 +504,46 @@ async fn search_covers_titles_and_people() {
     );
     let person = client.get("/Persons/Pat%20Person").await;
     assert_eq!(person["Id"], json!(id(ItemKey::Person(PERSON))));
+}
+
+#[tokio::test]
+async fn search_puts_a_series_only_in_the_shows_section() {
+    let client = Client::new().await;
+    let search = "/Items?searchTerm=faraway&Recursive=true";
+    assert_eq!(
+        client
+            .names(&format!("{search}&IncludeItemTypes=Movie"))
+            .await,
+        ["Faraway Film"]
+    );
+    assert_eq!(
+        client
+            .names(&format!("{search}&IncludeItemTypes=Series"))
+            .await,
+        ["Faraway Series"]
+    );
+    assert!(
+        client
+            .names(&format!(
+                "{search}&MediaTypes=Video&ExcludeItemTypes=Movie,Episode,TvChannel"
+            ))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        client.names(&format!("{search}&MediaTypes=Video")).await,
+        ["Faraway Film"]
+    );
+    assert_eq!(
+        client
+            .names("/Search/Hints?searchTerm=faraway&IncludePeople=false&MediaTypes=Video")
+            .await,
+        ["Faraway Film"]
+    );
+    assert_eq!(
+        client.names(search).await,
+        ["Faraway Film", "Faraway Series"]
+    );
 }
 
 #[tokio::test]
