@@ -18,6 +18,7 @@ const MAC_FOLDER: &str = "__MACOSX/";
 const MAC_RESOURCE_PREFIX: &str = "._";
 const DOWNLOAD_TRIES: usize = 4;
 const DOWNLOAD_DEADLINES: u32 = 2;
+const SHORTEST_TRY_PARTS: u32 = 2;
 const EPISODE_NEEDS: Matches = Matches::of(&[Match::Season, Match::Episode]);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -357,8 +358,7 @@ impl Service {
                 continue;
             };
             let left = ends.saturating_duration_since(Instant::now());
-            if tries == DOWNLOAD_TRIES || left.is_zero() {
-                failures.push((source, Error::TimedOut));
+            if tries == DOWNLOAD_TRIES || left < deadline / SHORTEST_TRY_PARTS {
                 break;
             }
             let paused = provider.paused_for();
@@ -733,11 +733,14 @@ mod tests {
             .download(ranked, &video)
             .await
             .expect_err("no subtitle");
-        assert_eq!(failed.failures.len(), DOWNLOAD_TRIES + 1);
-        assert!(matches!(
-            failed.failures.last(),
-            Some((SourceName::Subdl, Error::TimedOut))
-        ));
+        assert_eq!(failed.failures.len(), DOWNLOAD_TRIES);
+        assert!(
+            failed
+                .failures
+                .iter()
+                .all(|(source, error)| *source == SourceName::Subdl
+                    && matches!(error, Error::NotText))
+        );
     }
 
     #[test]

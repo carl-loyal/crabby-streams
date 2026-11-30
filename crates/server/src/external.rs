@@ -22,6 +22,7 @@ const SEARCH_LIFETIME_SECONDS: i64 = 6 * 3600;
 const FAILED_LIFETIME_SECONDS: i64 = 5 * 60;
 const SEARCH_GRACE: Duration = Duration::from_secs(2);
 const PLAYBACK_WAIT: Duration = Duration::from_secs(2);
+const NO_SUBTITLE: &str = "no subtitle could be downloaded";
 const CODEC: &str = "subrip";
 const UNPROFILED_FORMAT: &str = "srt";
 const WANTED_HEARING_IMPAIRED: bool = false;
@@ -231,6 +232,19 @@ async fn fetch(
     }
 }
 
+const fn is_lasting(error: &crabby_subtitles::Error) -> bool {
+    matches!(
+        error,
+        crabby_subtitles::Error::Paused(_)
+            | crabby_subtitles::Error::QuotaReached
+            | crabby_subtitles::Error::UnknownSource
+    )
+}
+
+fn kept(fetched: &Fetched, now: i64) -> bool {
+    fetched.script.is_some() || now.saturating_sub(fetched.at) < FAILED_LIFETIME_SECONDS
+}
+
 fn query(video: &Video, language: Language) -> Query<'_> {
     Query {
         video,
@@ -324,7 +338,11 @@ impl External {
                         source.name()
                     );
                 }
-                let lifetime = if collected.failures.is_empty() {
+                let lifetime = if collected
+                    .failures
+                    .iter()
+                    .all(|(_, error)| is_lasting(error))
+                {
                     SEARCH_LIFETIME_SECONDS
                 } else {
                     FAILED_LIFETIME_SECONDS
@@ -365,6 +383,12 @@ impl External {
     ) -> Result<Arc<Script>, String> {
         let key = opened.key;
         let flight_key = (key, language, opened.release.identity.clone());
+        if let Some(flight) = self.scripts.get(&flight_key)
+            && let Some(Ok(fetched)) = flight.peek()
+            && kept(&fetched, now)
+        {
+            return fetched.script.clone().ok_or_else(|| NO_SUBTITLE.to_owned());
+        }
         let search = self.begin(meta, key, language, now);
         let work = fetch(
             Arc::clone(&self.service),
@@ -372,24 +396,20 @@ impl External {
             opened.release.clone(),
             language,
         );
-        let mut flight = self.scripts.renew(
-            flight_key,
-            |fetched| {
-                fetched.script.is_some() || now.saturating_sub(fetched.at) < FAILED_LIFETIME_SECONDS
-            },
-            async move {
+        let mut flight = self
+            .scripts
+            .renew(flight_key, |fetched| kept(fetched, now), async move {
                 Ok(Arc::new(Fetched {
                     script: work.await,
                     at: now,
                 }))
-            },
-        );
+            });
         flight
             .wait()
             .await
             .unwrap_or_else(|| Err("the subtitle download stopped".to_owned()))?
             .script
             .clone()
-            .ok_or_else(|| "no subtitle could be downloaded".to_owned())
+            .ok_or_else(|| NO_SUBTITLE.to_owned())
     }
 }

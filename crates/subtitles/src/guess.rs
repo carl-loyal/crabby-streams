@@ -355,6 +355,20 @@ fn release_start(tokens: &[&str]) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
+fn title_end(all: &[&str], title: &[&str]) -> Option<usize> {
+    if title.is_empty() {
+        return None;
+    }
+    all.windows(title.len())
+        .position(|window| {
+            window
+                .iter()
+                .zip(title)
+                .all(|(token, word)| token.eq_ignore_ascii_case(word))
+        })
+        .map(|position| position + title.len())
+}
+
 fn fallback_title(name: &str) -> String {
     let words: Vec<&str> = name
         .split(TITLE_SEPARATORS)
@@ -427,7 +441,8 @@ impl Release {
             parsed
                 .as_ref()
                 .and_then(|parsed| parsed.titles.first())
-                .map_or(all.len(), |title| tokens(title).len().min(all.len()))
+                .and_then(|title| title_end(&all, &tokens(title)))
+                .unwrap_or(all.len())
         });
         let mut release = parsed.unwrap_or_else(|| {
             let mut fallback = Release {
@@ -737,6 +752,12 @@ mod tests {
         let release = Release::guess("[Group] Sintel Stories - 05 [x264 AAC]", Kind::Episode);
         assert_eq!(release.video_codec, Some(VideoCodec::H264));
         assert_eq!(release.audio_codec, Some(AudioCodec::Aac));
+    }
+
+    #[test]
+    fn a_leading_group_does_not_move_the_tags_into_the_title() {
+        let release = Release::guess("[Sub Group] Sintel Extended - 05", Kind::Episode);
+        assert_eq!(release.edition, None);
     }
 
     #[test]
