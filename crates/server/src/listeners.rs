@@ -45,14 +45,24 @@ pub enum Accepted {
     Unix(UnixStream),
 }
 
+fn at_path(error: io::Error, path: &Path) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
 pub async fn bind_unix(path: &Path) -> io::Result<UnixListener> {
+    bind_unix_at(path)
+        .await
+        .map_err(|error| at_path(error, path))
+}
+
+async fn bind_unix_at(path: &Path) -> io::Result<UnixListener> {
     let found = fs::symlink_metadata(path).is_ok_and(|file| file.file_type().is_socket());
     if found {
         match UnixStream::connect(path).await {
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
-                    format!("a server listens on {} already", path.display()),
+                    "a server listens on the socket already",
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {

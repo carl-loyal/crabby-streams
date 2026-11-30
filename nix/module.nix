@@ -90,7 +90,8 @@ in
       ];
       description = ''
         The addresses and the Unix socket paths of the server. Systemd opens
-        these sockets and keeps them open when the server restarts.
+        these sockets and keeps them open when the server restarts. A change
+        of this option starts to apply when crabby-streams.socket restarts.
       '';
     };
 
@@ -121,6 +122,7 @@ in
       description = "Sockets of the crabby-streams media server";
       wantedBy = [ "sockets.target" ];
       listenStreams = cfg.listen;
+      socketConfig.FreeBind = true;
     };
 
     systemd.services.crabby-streams = {
@@ -128,6 +130,7 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       requires = [ "crabby-streams.socket" ];
+      stopIfChanged = false;
       after = [
         "network-online.target"
         "crabby-streams.socket"

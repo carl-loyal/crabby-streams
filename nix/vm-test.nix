@@ -130,6 +130,10 @@ in
         unixSocket
       ];
     };
+
+    specialisation.changed.configuration = {
+      systemd.services.crabby-streams.environment.CRABBY_SWITCH_TEST = "1";
+    };
   };
 
   testScript = ''
@@ -211,6 +215,19 @@ in
     )
     machine.wait_for_open_port(8096)
     machine.succeed("curl -sf http://127.0.0.1:8096/health")
+
+    socket_since = "systemctl show -P ActiveEnterTimestampMonotonic crabby-streams.socket"
+    before_switch = machine.succeed(socket_since).strip()
+    old = machine.succeed("systemctl show -P MainPID crabby-streams.service").strip()
+    machine.succeed(
+        "/run/current-system/specialisation/changed/bin/switch-to-configuration test"
+    )
+    machine.succeed("systemctl is-active crabby-streams.service")
+    new = machine.succeed("systemctl show -P MainPID crabby-streams.service").strip()
+    assert new not in ("0", old), new
+    after_switch = machine.succeed(socket_since).strip()
+    assert after_switch == before_switch, after_switch
+    machine.succeed("curl -sf --max-time 120 --unix-socket ${unixSocket} http://localhost/health")
 
     machine.succeed("systemctl stop crabby-streams.service")
     machine.succeed("systemctl is-active crabby-streams.socket")

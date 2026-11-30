@@ -16,9 +16,9 @@ use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
+use tokio::time::{Instant, Sleep};
 
 use crate::listeners::{Accepted, Listeners};
-use tokio::time::{Instant, Sleep};
 
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
