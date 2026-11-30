@@ -609,6 +609,30 @@ async fn a_library_search_finds_titles_of_its_kind_that_no_list_has() {
 }
 
 #[tokio::test]
+async fn a_started_episode_is_only_in_continue_watching() {
+    let client = Client::new().await;
+    client
+        .call(
+            "POST",
+            &format!("/UserPlayedItems/{}", episode(1)),
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(client.names("/Shows/NextUp").await, ["Second"]);
+    let update = json!({ "PlaybackPositionTicks": TEN_MINUTES }).to_string();
+    let (status, _) = client
+        .call(
+            "POST",
+            &format!("/UserItems/{}/UserData", episode(2)),
+            Body::from(update),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(client.names("/Shows/NextUp").await.is_empty());
+    assert_eq!(client.names("/UserItems/Resume").await, ["Second"]);
+}
+
+#[tokio::test]
 async fn browse_needs_a_signed_in_device() {
     let client = Client::new().await;
     for path in ["/UserViews", "/Items", "/Shows/NextUp", "/UserItems/Resume"] {

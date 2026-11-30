@@ -1446,6 +1446,11 @@ impl<S: Source> Meta<S> {
             .filter(|(_, state)| state.played)
             .map(|(key, _)| *key)
             .collect();
+        let started: HashSet<ItemKey> = watched
+            .iter()
+            .filter(|(_, state)| !state.played && state.position_ticks > 0)
+            .map(|(key, _)| *key)
+            .collect();
         let mut shows: HashMap<u32, Progress> = HashMap::new();
         for (key, state) in watched {
             let ItemKey::Episode {
@@ -1489,7 +1494,9 @@ impl<S: Source> Meta<S> {
             if details.summary.anime && !anime_visible {
                 continue;
             }
-            if let Some(next) = self.next_episode(&details, season, episode, &context).await {
+            if let Some(next) = self.next_episode(&details, season, episode, &context).await
+                && !started.contains(&next.key())
+            {
                 found.push(next);
             }
         }

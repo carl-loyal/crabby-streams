@@ -1199,6 +1199,45 @@ fn played(season: u16, episode: u16, last_played: i64) -> (ItemKey, WatchState) 
     )
 }
 
+fn started(season: u16, episode: u16) -> (ItemKey, WatchState) {
+    let (key, state) = played(season, episode, 300);
+    (
+        key,
+        WatchState {
+            position_ticks: 1,
+            played: false,
+            play_count: 0,
+            ..state
+        },
+    )
+}
+
+#[tokio::test]
+async fn next_up_leaves_a_started_episode_to_continue_watching() {
+    let meta = Meta::new(Mock::new(show));
+    let next = meta
+        .next_up(
+            &[played(1, 1, 100), started(1, 2)],
+            Language::En,
+            true,
+            10,
+            NOW,
+        )
+        .await;
+    assert!(next.is_empty());
+    let later = meta
+        .next_up(
+            &[played(1, 1, 100), started(1, 3)],
+            Language::En,
+            true,
+            10,
+            NOW,
+        )
+        .await;
+    assert_eq!(later.len(), 1);
+    assert_eq!((later[0].season, later[0].number), (1, 2));
+}
+
 #[tokio::test]
 async fn next_up_gives_the_next_aired_episode() {
     let meta = Meta::new(Mock::new(show));
