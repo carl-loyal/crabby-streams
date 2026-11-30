@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use crabby_meta::{ImageKind, ItemKey, content_type};
+use crabby_meta::{ImageKind, ItemKey, content_type, served_type};
 
 use crate::app::{App, Backend, Viewer};
 use crate::jellyfin::{self, Binding};
@@ -22,12 +22,6 @@ const LOGO_WIDTH: u32 = 4;
 const LOGO_HEIGHT: u32 = 1;
 const ONLY_INDEX: u32 = 0;
 const REPORT_INTERVAL_SECONDS: i64 = 60;
-const PNG_SIGNATURE: &[u8] = b"\x89PNG";
-const JPEG_SIGNATURE: &[u8] = &[0xFF, 0xD8, 0xFF];
-const SVG_TYPE: &str = "image/svg+xml";
-const PNG_TYPE: &str = "image/png";
-const JPEG_TYPE: &str = "image/jpeg";
-const SVG_START: u8 = b'<';
 
 static LAST_REPORT: AtomicI64 = AtomicI64::new(i64::MIN);
 
@@ -51,17 +45,6 @@ fn slot(name: &str) -> Option<Slot> {
         .iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(name))
         .map(|(_, slot)| *slot)
-}
-
-fn served_type(bytes: &[u8], declared: &str) -> Option<&'static str> {
-    if bytes.starts_with(PNG_SIGNATURE) {
-        return Some(PNG_TYPE);
-    }
-    if bytes.starts_with(JPEG_SIGNATURE) {
-        return Some(JPEG_TYPE);
-    }
-    let text = bytes.trim_ascii_start();
-    (declared == SVG_TYPE && text.first() == Some(&SVG_START)).then_some(SVG_TYPE)
 }
 
 fn report(error: &impl std::fmt::Display, now: i64) {

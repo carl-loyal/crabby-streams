@@ -25,7 +25,7 @@ use crabby_store::WatchState;
 use serde_json::Value;
 
 pub use anime::{AnimeEpisode, AnimeIds, Mapping, Numbering, Verdict, verdict};
-pub use image::{ImageKind, content_type};
+pub use image::{ImageKind, content_type, served_type};
 pub use key::{Guid, ItemKey, Kind, LibraryKind};
 pub use library::{
     Libraries, Library, Localized, Page, Query, Sort, library_for, name_key, sort_name,
@@ -51,6 +51,7 @@ const GENRES_CAPACITY: usize = 16;
 const ERRORS_CAPACITY: usize = 4096;
 const MAX_CACHED_IMAGE: usize = 64 * 1024;
 const MAX_IMAGE_FETCHES: usize = 16;
+const MAX_STORED_IMAGE_READS: usize = 16;
 const ERROR_LIFETIME_SECONDS: i64 = 300;
 const SKIP_ERROR_LIFETIME_SECONDS: i64 = 10 * 60;
 const LOOKUP_SLACK: usize = 8;
@@ -153,6 +154,7 @@ pub struct Meta<S> {
     images: Cache<(&'static str, String), Bytes>,
     stored_images: OnceLock<Arc<ImageStore>>,
     image_fetches: tokio::sync::Semaphore,
+    stored_image_reads: tokio::sync::Semaphore,
     skips: skips::Skips,
     series: Cache<u32, Option<Arc<SeriesResponse>>>,
     skip_errors: Cache<ItemKey, ()>,
@@ -303,6 +305,7 @@ impl<S: Source> Meta<S> {
             images: Cache::new(IMAGE_ENTRIES, lifetime),
             stored_images: OnceLock::new(),
             image_fetches: tokio::sync::Semaphore::new(MAX_IMAGE_FETCHES),
+            stored_image_reads: tokio::sync::Semaphore::new(MAX_STORED_IMAGE_READS),
             skips: skips::Skips::default(),
             series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
             skip_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
@@ -470,25 +473,22 @@ impl<S: Source> Meta<S> {
         original: bool,
         now: i64,
     ) -> Result<Option<Bytes>, Error> {
-        if content_type(file).is_none() {
+        let Some(declared) = content_type(file) else {
             return Ok(None);
-        }
+        };
         let size = kind.size(width, original);
         let cache_key = (size, file.to_owned());
         if let Some(bytes) = self.images.get(&cache_key, now) {
             return Ok(Some(bytes));
         }
         let store = self.stored_images.get().cloned();
-        if let Some(store) = store.clone() {
-            let name = file.to_owned();
-            if let Ok(Some(bytes)) =
-                tokio::task::spawn_blocking(move || store.read(size, &name)).await
-            {
-                if bytes.len() <= MAX_CACHED_IMAGE {
-                    self.images.insert(cache_key, bytes.clone(), now);
-                }
-                return Ok(Some(bytes));
+        if let Some(store) = store.clone()
+            && let Some(bytes) = self.stored_image(store, size, file, declared).await
+        {
+            if bytes.len() <= MAX_CACHED_IMAGE {
+                self.images.insert(cache_key, bytes.clone(), now);
             }
+            return Ok(Some(bytes));
         }
         let _permit = self
             .image_fetches
@@ -511,6 +511,29 @@ impl<S: Source> Meta<S> {
             }
             other => Ok(other),
         }
+    }
+
+    async fn stored_image(
+        &self,
+        store: Arc<ImageStore>,
+        size: &'static str,
+        file: &str,
+        declared: &'static str,
+    ) -> Option<Bytes> {
+        let _permit = self.stored_image_reads.acquire().await.ok()?;
+        let name = file.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let bytes = store.read(size, &name)?;
+            if served_type(&bytes, declared).is_some() {
+                Some(bytes)
+            } else {
+                store.remove(size, &name);
+                None
+            }
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub fn mapping(&self) -> Arc<Mapping> {

@@ -27,11 +27,13 @@ const LOGO_SIZES: &[(u32, &str)] = &[
     (300, "w300"),
     (500, "w500"),
 ];
-const EXTENSIONS: [(&str, &str); 3] = [
-    ("jpg", "image/jpeg"),
-    ("png", "image/png"),
-    ("svg", "image/svg+xml"),
-];
+const PNG_SIGNATURE: &[u8] = b"\x89PNG";
+const JPEG_SIGNATURE: &[u8] = &[0xFF, 0xD8, 0xFF];
+const SVG_TYPE: &str = "image/svg+xml";
+const PNG_TYPE: &str = "image/png";
+const JPEG_TYPE: &str = "image/jpeg";
+const SVG_START: u8 = b'<';
+const EXTENSIONS: [(&str, &str); 3] = [("jpg", JPEG_TYPE), ("png", PNG_TYPE), ("svg", SVG_TYPE)];
 const MAX_NAME_LETTERS: usize = 64;
 
 impl ImageKind {
@@ -65,6 +67,17 @@ impl ImageKind {
             None => sizes.last().map_or(self.default_size(), |(_, name)| name),
         }
     }
+}
+
+pub fn served_type(bytes: &[u8], declared: &str) -> Option<&'static str> {
+    if bytes.starts_with(PNG_SIGNATURE) {
+        return Some(PNG_TYPE);
+    }
+    if bytes.starts_with(JPEG_SIGNATURE) {
+        return Some(JPEG_TYPE);
+    }
+    let text = bytes.trim_ascii_start();
+    (declared == SVG_TYPE && text.first() == Some(&SVG_START)).then_some(SVG_TYPE)
 }
 
 pub fn content_type(file: &str) -> Option<&'static str> {

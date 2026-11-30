@@ -139,10 +139,14 @@ async fn open_image_store<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>)
         tokio::task::spawn_blocking(move || ImageStore::open(root, cache::IMAGE_DISK_BYTES)).await;
     match opened {
         Ok(Ok(store)) => {
-            let StoredUsage { files, bytes } = store.usage();
+            let StoredUsage {
+                files,
+                bytes,
+                skipped,
+            } = store.usage();
             meta.store_images(store);
             eprintln!(
-                "{NAME}: the image store has {files} files with {} MB",
+                "{NAME}: the image store has {files} files with {} MB, {skipped} entries were skipped",
                 bytes / BYTES_PER_MEGABYTE
             );
         }

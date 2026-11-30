@@ -1,5 +1,5 @@
-use std::collections::{HashMap, VecDeque};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, DirBuilder, DirEntry, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ const PRIVATE_FILE_MODE: u32 = 0o600;
 struct Index {
     sizes: HashMap<PathBuf, u64>,
     order: VecDeque<PathBuf>,
+    pending: HashSet<PathBuf>,
     total: u64,
 }
 
@@ -27,25 +28,23 @@ impl Index {
         self.total += size;
     }
 
-    fn remove(&mut self, path: &Path) {
+    fn forget(&mut self, path: &Path) {
         if let Some(size) = self.sizes.remove(path) {
             self.total -= size;
             self.order.retain(|stored| stored != path);
         }
     }
 
-    fn evict(&mut self, budget: u64) -> Vec<PathBuf> {
-        let mut evicted = Vec::new();
+    fn evict(&mut self, budget: u64) {
         while self.total > budget {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
             if let Some(size) = self.sizes.remove(&oldest) {
                 self.total -= size;
-                evicted.push(oldest);
+                let _ = fs::remove_file(oldest);
             }
         }
-        evicted
     }
 }
 
@@ -53,13 +52,20 @@ impl Index {
 pub struct StoredUsage {
     pub files: usize,
     pub bytes: u64,
+    pub skipped: usize,
 }
 
 pub struct ImageStore {
     root: PathBuf,
     budget: u64,
+    skipped: usize,
     index: Mutex<Index>,
     partials: AtomicU64,
+}
+
+struct Found {
+    files: Vec<(SystemTime, u64, PathBuf)>,
+    skipped: usize,
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
@@ -69,52 +75,67 @@ fn private_directory(path: &Path) -> io::Result<()> {
         .create(path)
 }
 
-fn found_files(root: &Path) -> io::Result<Vec<(SystemTime, u64, PathBuf)>> {
-    let mut found = Vec::new();
-    for folder in fs::read_dir(root)? {
-        let folder = folder?;
-        if !folder.file_type()?.is_dir() {
-            continue;
-        }
-        for file in fs::read_dir(folder.path())? {
-            let file = file?;
-            let path = file.path();
-            let metadata = file.metadata()?;
-            if !metadata.is_file() {
-                continue;
-            }
-            if path
-                .extension()
-                .is_some_and(|extension| extension == PARTIAL_EXTENSION)
-            {
-                fs::remove_file(&path)?;
-                continue;
-            }
-            found.push((metadata.modified()?, metadata.len(), path));
-        }
-    }
-    found.sort();
-    Ok(found)
+fn partial(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == PARTIAL_EXTENSION)
 }
 
-fn remove_all(paths: Vec<PathBuf>) {
-    for path in paths {
-        let _ = fs::remove_file(path);
+fn usable(entry: &DirEntry) -> io::Result<Option<(SystemTime, u64, PathBuf)>> {
+    let metadata = entry.metadata()?;
+    if !metadata.is_file() {
+        return Ok(None);
     }
+    let path = entry.path();
+    if partial(&path) || metadata.len() == 0 {
+        fs::remove_file(&path)?;
+        return Ok(None);
+    }
+    Ok(Some((metadata.modified()?, metadata.len(), path)))
+}
+
+fn scan_folder(folder: &Path, found: &mut Found) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        found.skipped += 1;
+        return;
+    };
+    for entry in entries {
+        match entry.and_then(|entry| usable(&entry)) {
+            Ok(Some(file)) => found.files.push(file),
+            Ok(None) => {}
+            Err(_) => found.skipped += 1,
+        }
+    }
+}
+
+fn found_files(root: &Path) -> io::Result<Found> {
+    let mut found = Found {
+        files: Vec::new(),
+        skipped: 0,
+    };
+    for folder in fs::read_dir(root)? {
+        match folder.and_then(|folder| Ok((folder.file_type()?, folder.path()))) {
+            Ok((kind, path)) if kind.is_dir() => scan_folder(&path, &mut found),
+            Ok(_) => {}
+            Err(_) => found.skipped += 1,
+        }
+    }
+    found.files.sort();
+    Ok(found)
 }
 
 impl ImageStore {
     pub fn open(root: PathBuf, budget: u64) -> io::Result<Self> {
         private_directory(&root)?;
+        let found = found_files(&root)?;
         let mut index = Index::default();
-        for (_, size, path) in found_files(&root)? {
+        for (_, size, path) in found.files {
             index.add(path, size);
         }
-        let evicted = index.evict(budget);
-        remove_all(evicted);
+        index.evict(budget);
         Ok(Self {
             root,
             budget,
+            skipped: found.skipped,
             index: Mutex::new(index),
             partials: AtomicU64::new(0),
         })
@@ -133,6 +154,7 @@ impl ImageStore {
         StoredUsage {
             files: index.sizes.len(),
             bytes: index.total,
+            skipped: self.skipped,
         }
     }
 
@@ -141,27 +163,44 @@ impl ImageStore {
         if !self.index().sizes.contains_key(&path) {
             return None;
         }
-        fs::read(&path).ok().map(Bytes::from)
+        match fs::read(&path) {
+            Ok(bytes) => Some(Bytes::from(bytes)),
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound {
+                    self.index().forget(&path);
+                }
+                None
+            }
+        }
+    }
+
+    pub fn remove(&self, size: &str, file: &str) {
+        let path = self.path(size, file);
+        let mut index = self.index();
+        if index.sizes.contains_key(&path) {
+            index.forget(&path);
+            let _ = fs::remove_file(&path);
+        }
     }
 
     pub fn write(&self, size: &str, file: &str, bytes: &[u8]) -> io::Result<()> {
         let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if length > self.budget {
+        if length == 0 || length > self.budget {
             return Ok(());
         }
         let path = self.path(size, file);
-        let evicted = {
+        {
             let mut index = self.index();
-            if index.sizes.contains_key(&path) {
+            if index.sizes.contains_key(&path) || !index.pending.insert(path.clone()) {
                 return Ok(());
             }
-            index.add(path.clone(), length);
-            index.evict(self.budget)
-        };
-        remove_all(evicted);
+        }
         let written = self.write_file(&path, bytes);
-        if written.is_err() {
-            self.index().remove(&path);
+        let mut index = self.index();
+        index.pending.remove(&path);
+        if written.is_ok() {
+            index.add(path, length);
+            index.evict(self.budget);
         }
         written
     }

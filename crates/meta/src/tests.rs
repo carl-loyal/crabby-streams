@@ -123,7 +123,7 @@ impl Source for Mock {
             .lock()
             .expect("the requests")
             .push(format!("image {size} {file}"));
-        Ok(Some(Bytes::from(format!("{size}/{file}"))))
+        Ok(Some(jpeg(&format!("{size}/{file}"))))
     }
 
     async fn skipme(&self, path: &'static str, body: Value) -> Result<Value, Error> {
@@ -2019,7 +2019,7 @@ async fn small_images_are_cached() {
         .image(ImageKind::Poster, "abc.jpg", Some(200), false, NOW)
         .await
         .expect("an image");
-    assert_eq!(first, Some(Bytes::from("w342/abc.jpg")));
+    assert_eq!(first, Some(jpeg("w342/abc.jpg")));
     meta.image(ImageKind::Poster, "abc.jpg", Some(250), false, NOW)
         .await
         .expect("an image");
@@ -2031,6 +2031,12 @@ async fn small_images_are_cached() {
         None
     );
     assert_eq!(mock.count("image"), 1);
+}
+
+fn jpeg(text: &str) -> Bytes {
+    let mut bytes = vec![0xFF, 0xD8, 0xFF];
+    bytes.extend_from_slice(text.as_bytes());
+    Bytes::from(bytes)
 }
 
 fn image_folder(name: &str) -> std::path::PathBuf {
@@ -2067,19 +2073,35 @@ fn stored_images_survive_a_reopen_and_the_oldest_leave_first() {
         .expect("the third image");
     assert_eq!(store.read("w92", "a.jpg"), None);
     assert!(!root.join("w92").join("a.jpg").exists());
-    assert_eq!(store.usage(), StoredUsage { files: 2, bytes: 8 });
+    assert_eq!(
+        store.usage(),
+        StoredUsage {
+            files: 2,
+            bytes: 8,
+            skipped: 0
+        }
+    );
     store
         .write("w92", "big.jpg", &[0; 11])
         .expect("a skipped image");
     assert_eq!(store.read("w92", "big.jpg"), None);
     std::fs::write(root.join("w92").join("d.7.partial"), b"dd").expect("a partial file");
     drop(store);
+    for (name, age) in [("b.jpg", 20), ("c.jpg", 10)] {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("w92").join(name))
+            .expect("a stored file")
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age))
+            .expect("a file time");
+    }
     let reopened = ImageStore::open(root.clone(), budget).expect("the reopened store");
     assert_eq!(reopened.usage().files, 2);
     assert_eq!(reopened.read("w92", "b.jpg"), Some(Bytes::from("bbbb")));
     assert!(!root.join("w92").join("d.7.partial").exists());
     let smaller = ImageStore::open(root.clone(), 4).expect("a smaller store");
     assert_eq!(smaller.usage().files, 1);
+    assert_eq!(smaller.read("w92", "c.jpg"), Some(Bytes::from("cccc")));
     std::fs::remove_dir_all(&root).expect("the removed store");
 }
 
@@ -2101,9 +2123,50 @@ async fn stored_images_answer_after_a_restart_without_requests() {
             .image(ImageKind::Backdrop, "wide.jpg", None, false, NOW)
             .await
             .expect("an image"),
-        Some(Bytes::from("w1280/wide.jpg"))
+        Some(jpeg("w1280/wide.jpg"))
     );
     assert_eq!(restarted_mock.count("image"), 0);
+    std::fs::remove_dir_all(&root).expect("the removed store");
+}
+
+#[tokio::test]
+async fn a_stored_image_that_is_not_an_image_is_fetched_again() {
+    let root = image_folder("broken");
+    let stored = root.join("w1280").join("wide.jpg");
+    std::fs::create_dir_all(stored.parent().expect("the folder")).expect("the folder");
+    std::fs::write(&stored, b"<html>").expect("a broken file");
+    let mock = Mock::new(|_, _| None);
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.store_images(ImageStore::open(root.clone(), 1024).expect("the store"));
+    assert_eq!(
+        meta.image(ImageKind::Backdrop, "wide.jpg", None, false, NOW)
+            .await
+            .expect("an image"),
+        Some(jpeg("w1280/wide.jpg"))
+    );
+    assert_eq!(mock.count("image"), 1);
+    assert_eq!(
+        std::fs::read(&stored).expect("the replaced file"),
+        jpeg("w1280/wide.jpg")
+    );
+    std::fs::remove_dir_all(&root).expect("the removed store");
+}
+
+#[test]
+fn a_missing_or_empty_stored_image_is_forgotten() {
+    let root = image_folder("missing");
+    let folder = root.join("w92");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    std::fs::write(folder.join("empty.jpg"), b"").expect("an empty file");
+    std::fs::write(folder.join("gone.jpg"), b"gone").expect("a file");
+    let store = ImageStore::open(root.clone(), 1024).expect("the store");
+    assert!(!folder.join("empty.jpg").exists());
+    assert_eq!(store.usage().files, 1);
+    std::fs::remove_file(folder.join("gone.jpg")).expect("a removed file");
+    assert_eq!(store.read("w92", "gone.jpg"), None);
+    assert_eq!(store.usage().files, 0);
+    store.write("w92", "gone.jpg", b"back").expect("a new file");
+    assert_eq!(store.read("w92", "gone.jpg"), Some(Bytes::from("back")));
     std::fs::remove_dir_all(&root).expect("the removed store");
 }
 
