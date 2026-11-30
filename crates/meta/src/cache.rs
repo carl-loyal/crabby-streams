@@ -80,6 +80,12 @@ impl<K: Clone + Eq + Hash, V: Clone> Cache<K, V> {
         Some(value)
     }
 
+    pub fn age(&self, key: &K, now: i64) -> Option<i64> {
+        let inner = self.inner();
+        let entry = inner.entries.get(key)?;
+        self.fresh(entry.stored, now).then_some(now - entry.stored)
+    }
+
     pub fn insert(&self, key: K, value: V, now: i64) {
         let mut inner = self.inner();
         inner.next += 1;

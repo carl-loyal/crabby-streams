@@ -56,6 +56,7 @@ const MAX_EXTRA_TITLES: usize = 200;
 const MAX_RELEASE_CHECKS: usize = 200;
 const RELEASE_WARM_BATCH: usize = 8;
 const RELEASE_LIFETIME_REFRESHES: i64 = 2;
+const RECENT_RELEASE_SHARE: i64 = 2;
 const RELEASE_LIBRARIES: [LibraryKind; 2] = [LibraryKind::Movies, LibraryKind::Anime];
 const TMDB_PAGE_LIMIT: u32 = 500;
 const PAGE_ATTEMPTS: usize = 2;
@@ -1054,8 +1055,15 @@ impl<S: Source> Meta<S> {
             )
             .await
             .items;
-        let mut loaded = 0;
-        for batch in candidates.chunks(RELEASE_WARM_BATCH) {
+        let recent = lifetime() / RECENT_RELEASE_SHARE;
+        let (known, stale): (Vec<Summary>, Vec<Summary>) =
+            candidates.into_iter().partition(|summary| {
+                self.releases
+                    .age(&summary.key, now)
+                    .is_some_and(|age| age < recent)
+            });
+        let mut loaded = known.len();
+        for batch in stale.chunks(RELEASE_WARM_BATCH) {
             let found = join::all(
                 batch
                     .iter()

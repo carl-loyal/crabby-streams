@@ -1919,6 +1919,29 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
 }
 
 #[tokio::test]
+async fn recent_release_dates_are_not_looked_up_again() {
+    let mock = Mock::new(releases);
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    let before = movie_lookups(&mock);
+    assert_eq!(meta.warm_releases(NOW).await, 5);
+    let rewarmed = NOW + lifetime() - 10;
+    assert_eq!(meta.warm_releases(rewarmed).await, 5);
+    assert_eq!(movie_lookups(&mock) - before, 5);
+    let restarted = rewarmed + lifetime() / RECENT_RELEASE_SHARE - 10;
+    assert!(
+        meta.details
+            .get(&(ItemKey::Movie(3), Language::En), restarted)
+            .is_none()
+    );
+    assert_eq!(meta.warm_releases(restarted).await, 5);
+    assert_eq!(movie_lookups(&mock) - before, 5);
+    let older = rewarmed + lifetime() / RECENT_RELEASE_SHARE;
+    assert_eq!(meta.warm_releases(older).await, 5);
+    assert_eq!(movie_lookups(&mock) - before, 10);
+}
+
+#[tokio::test]
 async fn a_movie_without_details_is_released_ninety_days_after_its_list_date() {
     let meta = Meta::new(Mock::with_broken(releases, vec!["movie/3", "movie/4"]));
     meta.refresh_libraries(NOW).await.expect("the libraries");
