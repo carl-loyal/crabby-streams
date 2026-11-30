@@ -164,11 +164,16 @@ async fn video<S: Source>(meta: &Meta<S>, key: ItemKey, now: i64) -> Option<Vide
                 .map(u32::from);
             let mapping = meta.mapping();
             let anidb = mapping.episode(show, season, episode);
-            video.ids.anidb = anidb.and_then(|found| found.ids.anidb).map(u64::from);
-            video.anidb_episode = anidb.and_then(|found| match found.numbering {
-                Numbering::Relative(number) => Some(u32::from(number)),
-                Numbering::Absolute => video.absolute_episode,
-            });
+            video.anidb_episode = anidb
+                .and_then(|found| match found.numbering {
+                    Numbering::Relative(number) => Some(number),
+                    Numbering::Absolute => absolute_number(&details.seasons, season, episode),
+                })
+                .map(u32::from);
+            video.ids.anidb = anidb
+                .and_then(|found| found.ids.anidb)
+                .filter(|_| video.anidb_episode.is_some())
+                .map(u64::from);
         }
         ItemKey::Movie(id) => {
             video.kind = VideoKind::Movie;

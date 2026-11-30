@@ -152,7 +152,6 @@ enum Next {
 struct Gathered {
     items: Vec<Value>,
     seen: HashSet<String>,
-    succeeded: bool,
     failure: Option<Error>,
 }
 
@@ -719,7 +718,6 @@ impl Subdl {
                 return Ok(0);
             }
         };
-        gathered.succeeded = true;
         let before = gathered.items.len();
         for item in items {
             let key = first_text(item.get("subtitlePage"), item.get("name"));

@@ -37,6 +37,7 @@ const SUBTITLE_CODECS: [&str; 5] = ["ass", "srt", "ssa", "sub", "vtt"];
 const ENGLISH_CODES: [&str; 2] = ["en", "eng"];
 const GERMAN_CODES: [&str; 2] = ["de", "deu"];
 const GERMAN_BIBLIOGRAPHIC: &str = "ger";
+const ENGLISH_NAME: &str = "english";
 const VIDEO_EXTENSIONS: [&str; 8] = [
     ".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv",
 ];
@@ -95,9 +96,14 @@ fn is_path_part(text: &str) -> bool {
 
 fn code_of(code: &str) -> Option<Code> {
     let normalized = code.trim().to_lowercase().replace(UNDERSCORE, "-");
-    if normalized == GERMAN_BIBLIOGRAPHIC {
+    let named = match normalized.as_str() {
+        GERMAN_BIBLIOGRAPHIC => Some(Language::De),
+        ENGLISH_NAME => Some(Language::En),
+        _ => None,
+    };
+    if let Some(language) = named {
         return Some(Code {
-            language: Language::De,
+            language,
             plain: true,
         });
     }
@@ -194,7 +200,14 @@ fn is_word(letter: char) -> bool {
 }
 
 fn tokens(text: &str) -> HashSet<&str> {
-    text.split(|letter: char| !is_word(letter)).collect()
+    let parts: Vec<&str> = text.split(|letter: char| !is_word(letter)).collect();
+    let last = parts.len().saturating_sub(1);
+    parts
+        .iter()
+        .enumerate()
+        .filter(|(index, part)| !part.is_empty() || *index == 0 || *index == last)
+        .map(|(_, part)| *part)
+        .collect()
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -376,13 +389,7 @@ fn storage_url(id: &str) -> Option<String> {
 }
 
 fn refusal_pause(status: StatusCode, header: Option<Duration>) -> Option<Duration> {
-    match status {
-        StatusCode::OK => None,
-        StatusCode::TOO_MANY_REQUESTS => {
-            Some(header.map_or(FAILED_PAUSE, |wait| wait.max(FAILED_PAUSE)))
-        }
-        _ => Some(FAILED_PAUSE),
-    }
+    (status != StatusCode::OK).then(|| header.map_or(FAILED_PAUSE, |wait| wait.max(FAILED_PAUSE)))
 }
 
 impl TsukiHime {
@@ -501,6 +508,7 @@ impl TsukiHime {
         let mut seen = HashSet::new();
         let mut found = Vec::new();
         let mut failure = None;
+        let mut cut = false;
         for (torrent, detail) in torrents.iter().zip(details) {
             match detail {
                 Some(Ok(Some(detail))) => {
@@ -509,11 +517,13 @@ impl TsukiHime {
                 Some(Err(error)) => {
                     failure.get_or_insert(error);
                 }
-                Some(Ok(None)) | None => {}
+                None => cut = true,
+                Some(Ok(None)) => {}
             }
         }
         match failure {
             Some(error) if found.is_empty() => Err(error),
+            None if cut && found.is_empty() => Err(Error::TimedOut),
             _ => Ok(found),
         }
     }
@@ -623,7 +633,8 @@ mod tests {
         assert_eq!(code_of("ger-de"), None);
         assert_eq!(code_of("en-419"), None);
         assert_eq!(code_of("pt-br"), None);
-        assert_eq!(code_of("english"), None);
+        assert_eq!(code_of("English"), plain(Language::En));
+        assert_eq!(code_of("german"), None);
         assert_eq!(code_of(""), None);
     }
 
@@ -775,6 +786,8 @@ mod tests {
         assert_eq!(without_extension("x264-GROUP"), "x264-GROUP");
         assert_eq!(tokens("a..b."), HashSet::from(["a", "b", ""]));
         assert_eq!(tokens(""), HashSet::from([""]));
+        assert_eq!(tokens("[a] b"), HashSet::from(["", "a", "b"]));
+        assert_eq!(tokens("a..b"), HashSet::from(["a", "b"]));
         assert!((overlap("a.b", "b.c") - 0.5).abs() < f64::EPSILON);
     }
 
@@ -817,6 +830,13 @@ mod tests {
             Some(FAILED_PAUSE)
         );
         assert_eq!(refusal_pause(StatusCode::FOUND, None), Some(FAILED_PAUSE));
+        assert_eq!(
+            refusal_pause(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some(Duration::from_secs(7200))
+            ),
+            Some(Duration::from_secs(7200))
+        );
         assert_eq!(
             refusal_pause(StatusCode::TOO_MANY_REQUESTS, Some(Duration::from_secs(5))),
             Some(FAILED_PAUSE)
