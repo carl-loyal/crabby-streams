@@ -151,11 +151,10 @@ in
       services.crabby-streams = {
         description = "Debrid media server with a Jellyfin API";
         wantedBy = [ "multi-user.target" ];
-        wants = [ "network-online.target" ];
         requires = [ "crabby-streams.socket" ];
         stopIfChanged = false;
         after = [
-          "network-online.target"
+          "network.target"
           "crabby-streams.socket"
         ];
 

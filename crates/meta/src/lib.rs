@@ -77,6 +77,7 @@ const PERSON_APPENDS: &str = "combined_credits,external_ids";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Transport(String),
+    Unreachable(String),
     Malformed(&'static str),
     NotFound,
     RecentlyFailed,
@@ -88,6 +89,12 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(reason) => write!(formatter, "the metadata request failed: {reason}"),
+            Self::Unreachable(reason) => {
+                write!(
+                    formatter,
+                    "the metadata service cannot be reached: {reason}"
+                )
+            }
             Self::Malformed(reason) => write!(formatter, "the metadata is not valid: {reason}"),
             Self::NotFound => formatter.write_str("the item is not on TMDB"),
             Self::RecentlyFailed => formatter.write_str("the metadata request failed recently"),
@@ -98,6 +105,12 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    pub fn remembered(&self) -> bool {
+        !matches!(self, Self::Limited(_) | Self::Unreachable(_))
+    }
+}
 
 fn lifetime() -> i64 {
     i64::try_from(REFRESH.as_secs()).unwrap_or(i64::MAX)
@@ -335,10 +348,7 @@ impl<S: Source> Meta<S> {
         };
         let started = std::time::Instant::now();
         let result = self.look_up_skips(key, duration, language, now).await;
-        if result
-            .as_ref()
-            .is_err_and(|error| !matches!(error, Error::Limited(_)))
-        {
+        if result.as_ref().is_err_and(Error::remembered) {
             let elapsed = i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX);
             self.skip_errors
                 .insert(key, (), now.saturating_add(elapsed));
@@ -424,7 +434,7 @@ impl<S: Source> Meta<S> {
         let series = match self.series_skips(show, language, now).await {
             Ok(series) => series,
             Err(error) => {
-                if !matches!(error, Error::Limited(_)) {
+                if error.remembered() {
                     self.series_errors.insert(show, (), now);
                 }
                 return Err(error);
@@ -627,7 +637,9 @@ impl<S: Source> Meta<S> {
                     Ok(Some(value)) => tmdb::keywords(&value),
                     Ok(None) => Vec::new(),
                     Err(error) => {
-                        self.anime_errors.insert(item.key, (), now);
+                        if error.remembered() {
+                            self.anime_errors.insert(item.key, (), now);
+                        }
                         return Err(error);
                     }
                 };
@@ -707,7 +719,9 @@ impl<S: Source> Meta<S> {
         let (value, fallback) = match self.localized(&path, appends, language).await {
             Ok(found) => found,
             Err(error) => {
-                self.detail_errors.insert((key, language), (), now);
+                if error.remembered() {
+                    self.detail_errors.insert((key, language), (), now);
+                }
                 return Err(error);
             }
         };
@@ -831,7 +845,9 @@ impl<S: Source> Meta<S> {
         let (value, fallback) = match self.localized(&path, "", language).await {
             Ok(found) => found,
             Err(error) => {
-                self.genre_errors.insert((kind, language), (), now);
+                if error.remembered() {
+                    self.genre_errors.insert((kind, language), (), now);
+                }
                 return Err(error);
             }
         };

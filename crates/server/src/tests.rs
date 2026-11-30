@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tower::ServiceExt;
 
-use super::{Backoff, FIRST_METADATA_RETRY, router, seconds_until, web};
+use super::{
+    Backoff, FIRST_METADATA_RETRY, FIRST_UNREACHABLE_RETRY, Refresh, UNREACHABLE_RETRY_LIMIT,
+    router, seconds_until, web,
+};
 use crate::app::{App, Backend};
 use crate::play::Playback;
 
@@ -1041,18 +1044,33 @@ fn a_saved_time_gives_the_wait_until_the_next_refresh() {
 fn a_failed_refresh_is_retried_soon_and_then_less_often() {
     let limit = FIRST_METADATA_RETRY * 5;
     let mut backoff = Backoff::new(limit);
-    let waits: Vec<_> = (0..4).map(|_| backoff.next()).collect();
+    let waits: Vec<_> = (0..4).map(|_| backoff.next(Refresh::Failed)).collect();
     assert_eq!(
         waits,
         [
-            FIRST_METADATA_RETRY,
-            FIRST_METADATA_RETRY * 2,
-            FIRST_METADATA_RETRY * 4,
-            limit
+            Some(FIRST_METADATA_RETRY),
+            Some(FIRST_METADATA_RETRY * 2),
+            Some(FIRST_METADATA_RETRY * 4),
+            Some(limit)
         ]
     );
-    backoff.reset();
-    assert_eq!(backoff.next(), FIRST_METADATA_RETRY);
+    assert_eq!(backoff.next(Refresh::Done), None);
+    assert_eq!(backoff.next(Refresh::Failed), Some(FIRST_METADATA_RETRY));
     let short = FIRST_METADATA_RETRY / 2;
-    assert_eq!(Backoff::new(short).next(), short);
+    assert_eq!(Backoff::new(short).next(Refresh::Failed), Some(short));
+}
+
+#[test]
+fn an_unreachable_network_is_retried_within_a_minute() {
+    let mut backoff = Backoff::new(FIRST_METADATA_RETRY * 1000);
+    let waits: Vec<_> = (0..6).map(|_| backoff.next(Refresh::Unreachable)).collect();
+    assert_eq!(waits[0], Some(FIRST_UNREACHABLE_RETRY));
+    assert_eq!(waits[1], Some(FIRST_UNREACHABLE_RETRY * 2));
+    assert_eq!(waits[5], Some(UNREACHABLE_RETRY_LIMIT));
+    assert_eq!(backoff.next(Refresh::Failed), Some(FIRST_METADATA_RETRY));
+    assert_eq!(backoff.next(Refresh::Done), None);
+    assert_eq!(
+        backoff.next(Refresh::Unreachable),
+        Some(FIRST_UNREACHABLE_RETRY)
+    );
 }

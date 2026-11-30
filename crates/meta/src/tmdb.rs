@@ -101,7 +101,11 @@ pub struct Live {
 }
 
 fn transport(error: crabby_egress::Error) -> Error {
-    Error::Transport(error.to_string())
+    if error.is_connect() {
+        Error::Unreachable(error.to_string())
+    } else {
+        Error::Transport(error.to_string())
+    }
 }
 
 impl Live {

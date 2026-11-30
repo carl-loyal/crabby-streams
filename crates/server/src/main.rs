@@ -60,6 +60,8 @@ const METADATA_CACHE_FILE: &str = "metadata-cache.json";
 const MAPPING_FILE: &str = "anime-mapping.json";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const FIRST_METADATA_RETRY: Duration = Duration::from_secs(30);
+const FIRST_UNREACHABLE_RETRY: Duration = Duration::from_secs(5);
+const UNREACHABLE_RETRY_LIMIT: Duration = Duration::from_secs(60);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
@@ -375,11 +377,26 @@ async fn load_mapping<S: Source + Send + Sync + 'static>(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refresh {
+    Done,
+    Failed,
+    Unreachable,
+}
+
+fn failed(error: &crabby_meta::Error) -> Refresh {
+    if matches!(error, crabby_meta::Error::Unreachable(_)) {
+        Refresh::Unreachable
+    } else {
+        Refresh::Failed
+    }
+}
+
 async fn refresh_mapping<S: Source>(
     meta: &Meta<S>,
     path: &Path,
     attempted: &watch::Sender<bool>,
-) -> bool {
+) -> Refresh {
     let refreshed = meta.refresh_mapping().await;
     attempted.send_replace(true);
     match refreshed {
@@ -393,11 +410,11 @@ async fn refresh_mapping<S: Source>(
                 }
                 Err(error) => eprintln!("{NAME}: the anime mapping save stopped: {error}"),
             }
-            true
+            Refresh::Done
         }
         Err(error) => {
             eprintln!("{NAME}: the anime mapping refresh failed: {error}");
-            false
+            failed(&error)
         }
     }
 }
@@ -406,9 +423,9 @@ async fn refresh_libraries<S: Source>(
     meta: &Meta<S>,
     store: &Store,
     mapping: &mut watch::Receiver<bool>,
-) -> bool {
+) -> Refresh {
     let now = web::now();
-    let complete = match meta.refresh_libraries(now).await {
+    let refreshed = match meta.refresh_libraries(now).await {
         Ok(counts) => {
             eprintln!(
                 "{NAME}: the libraries have {} movies, {} shows and {} anime titles \
@@ -419,18 +436,24 @@ async fn refresh_libraries<S: Source>(
                 counts.failed_pages,
                 counts.partial_pages
             );
-            counts.failed_pages == 0
+            if counts.failed_pages == 0 {
+                Refresh::Done
+            } else {
+                Refresh::Failed
+            }
         }
         Err(error) => {
             eprintln!("{NAME}: the library refresh failed: {error}");
-            false
+            failed(&error)
         }
     };
     if let Err(error) = store.prune_failures(now).await {
         eprintln!("{NAME}: the failure marks cannot be pruned: {error}");
     }
-    warm_releases(meta, mapping).await;
-    complete
+    if refreshed != Refresh::Unreachable {
+        warm_releases(meta, mapping).await;
+    }
+    refreshed
 }
 
 async fn warm_releases<S: Source>(meta: &Meta<S>, mapping: &mut watch::Receiver<bool>) {
@@ -443,26 +466,40 @@ async fn warm_releases<S: Source>(meta: &Meta<S>, mapping: &mut watch::Receiver<
 }
 
 struct Backoff {
-    current: Duration,
+    failed: Duration,
+    unreachable: Duration,
     limit: Duration,
 }
 
 impl Backoff {
     fn new(limit: Duration) -> Self {
         Self {
-            current: FIRST_METADATA_RETRY.min(limit),
+            failed: FIRST_METADATA_RETRY.min(limit),
+            unreachable: FIRST_UNREACHABLE_RETRY.min(limit),
             limit,
         }
     }
 
-    fn next(&mut self) -> Duration {
-        let wait = self.current;
-        self.current = self.current.saturating_mul(2).min(self.limit);
-        wait
-    }
-
-    fn reset(&mut self) {
-        self.current = FIRST_METADATA_RETRY.min(self.limit);
+    fn next(&mut self, refresh: Refresh) -> Option<Duration> {
+        match refresh {
+            Refresh::Done => {
+                *self = Self::new(self.limit);
+                None
+            }
+            Refresh::Failed => {
+                let wait = self.failed;
+                self.failed = self.failed.saturating_mul(2).min(self.limit);
+                Some(wait)
+            }
+            Refresh::Unreachable => {
+                let wait = self.unreachable;
+                self.unreachable = self
+                    .unreachable
+                    .saturating_mul(2)
+                    .min(UNREACHABLE_RETRY_LIMIT.min(self.limit));
+                Some(wait)
+            }
+        }
     }
 }
 
@@ -490,10 +527,9 @@ async fn mapping_loop<S: Source>(
     let mut retry = Backoff::new(anime::MAPPING_REFRESH);
     loop {
         mapping.tick().await;
-        if refresh_mapping(&meta, &path, &attempted).await {
-            retry.reset();
-        } else {
-            mapping.reset_after(retry.next());
+        let refreshed = refresh_mapping(&meta, &path, &attempted).await;
+        if let Some(wait) = retry.next(refreshed) {
+            mapping.reset_after(wait);
         }
     }
 }
@@ -514,11 +550,10 @@ async fn library_loop<S: Source + Send + Sync + 'static>(
     }
     loop {
         libraries.tick().await;
-        if refresh_libraries(&meta, &store, &mut mapping).await {
-            retry.reset();
-            save_metadata(Arc::clone(&meta), cache.clone()).await;
-        } else {
-            libraries.reset_after(retry.next());
+        let refreshed = refresh_libraries(&meta, &store, &mut mapping).await;
+        match retry.next(refreshed) {
+            None => save_metadata(Arc::clone(&meta), cache.clone()).await,
+            Some(wait) => libraries.reset_after(wait),
         }
     }
 }

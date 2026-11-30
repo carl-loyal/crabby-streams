@@ -308,6 +308,21 @@ async fn the_anonymous_client_does_not_follow_a_redirect_to_an_address() {
 }
 
 #[tokio::test]
+async fn a_refused_connection_is_a_connect_error() {
+    let (closed, closed_address) = listen(ALLOWED_ADDRESS).await;
+    drop(closed);
+    let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");
+    let error = client
+        .get(&format!("http://{closed_address}/"))
+        .expect("valid")
+        .send()
+        .await
+        .expect_err("no server");
+    assert!(error.is_connect(), "{error:?}");
+    assert!(!Error::Status(crate::StatusCode::BAD_GATEWAY).is_connect());
+}
+
+#[tokio::test]
 async fn each_request_uses_the_chrome_profile() {
     let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
     let request = answer_once(allowed, ok_response());

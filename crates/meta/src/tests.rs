@@ -24,6 +24,7 @@ struct Mock {
     requests: Mutex<Vec<String>>,
     broken: Vec<&'static str>,
     pausing: bool,
+    unreachable: AtomicBool,
     pages_in_flight: AtomicUsize,
     most_pages_in_flight: AtomicUsize,
 }
@@ -38,6 +39,7 @@ impl Mock {
             requests: Mutex::new(Vec::new()),
             broken: Vec::new(),
             pausing: false,
+            unreachable: AtomicBool::new(false),
             pages_in_flight: AtomicUsize::new(0),
             most_pages_in_flight: AtomicUsize::new(0),
         })
@@ -53,6 +55,7 @@ impl Mock {
             requests: Mutex::new(Vec::new()),
             broken,
             pausing: false,
+            unreachable: AtomicBool::new(false),
             pages_in_flight: AtomicUsize::new(0),
             most_pages_in_flight: AtomicUsize::new(0),
         })
@@ -68,6 +71,7 @@ impl Mock {
             requests: Mutex::new(Vec::new()),
             broken,
             pausing: true,
+            unreachable: AtomicBool::new(false),
             pages_in_flight: AtomicUsize::new(0),
             most_pages_in_flight: AtomicUsize::new(0),
         })
@@ -110,6 +114,9 @@ impl Source for Mock {
         }
         if self.broken.contains(&path) {
             return Err(Error::Transport("the test source is broken".to_owned()));
+        }
+        if self.unreachable.load(Ordering::SeqCst) {
+            return Err(Error::Unreachable("the test network is down".to_owned()));
         }
         Ok((self.handler)(path, &query))
     }
@@ -292,6 +299,7 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         requests: Mutex::new(Vec::new()),
         broken: Vec::new(),
         pausing: false,
+        unreachable: AtomicBool::new(false),
         pages_in_flight: AtomicUsize::new(0),
         most_pages_in_flight: AtomicUsize::new(0),
     });
@@ -314,6 +322,7 @@ async fn a_mapping_refresh_replaces_the_mapping() {
         requests: Mutex::new(Vec::new()),
         broken: Vec::new(),
         pausing: false,
+        unreachable: AtomicBool::new(false),
         pages_in_flight: AtomicUsize::new(0),
         most_pages_in_flight: AtomicUsize::new(0),
     }));
@@ -1371,6 +1380,23 @@ async fn a_failed_lookup_answers_every_waiter_once() {
         Err(Error::RecentlyFailed)
     );
     assert_eq!(meta.person_flights.running(), 0);
+}
+
+#[tokio::test]
+async fn an_unreachable_network_is_not_remembered_for_an_item() {
+    let mock = Mock::new(single);
+    mock.unreachable.store(true, Ordering::SeqCst);
+    let meta = Meta::new(Arc::clone(&mock));
+    assert!(matches!(
+        meta.details(MATRIX, Language::En, NOW).await,
+        Err(Error::Unreachable(_))
+    ));
+    assert!(matches!(
+        meta.refresh_libraries(NOW).await,
+        Err(Error::Unreachable(_))
+    ));
+    mock.unreachable.store(false, Ordering::SeqCst);
+    assert!(meta.details(MATRIX, Language::En, NOW + 1).await.is_ok());
 }
 
 #[tokio::test]
