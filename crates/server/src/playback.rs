@@ -19,6 +19,7 @@ use crate::external::{self, Track};
 use crate::items::{self, TICKS_PER_SECOND};
 use crate::play::{Choice, Opened, Request as Remembered};
 use crate::web;
+use crabby_config::Language;
 
 const MAX_BODY: usize = 256 * 1024;
 const NO_STREAM: i64 = -1;
@@ -334,6 +335,43 @@ fn deliveries(
     found
 }
 
+fn replaceable(info: &MediaInfo, index: usize) -> bool {
+    info.streams
+        .iter()
+        .any(|stream| stream.index == index && !crabby_media::is_forced(stream))
+}
+
+fn whole_file(
+    info: &MediaInfo,
+    request: &Request<'_>,
+    shown: Option<usize>,
+    language: Language,
+) -> bool {
+    let mut probed = request.clone();
+    let delivery = match shown {
+        Some(index) => {
+            probed.subtitle = Some(index);
+            decide(info, &probed)
+        }
+        None => {
+            let placeholder = external::placeholder(language);
+            probed.subtitle = Some(placeholder.index);
+            let mut with_placeholder = info.clone();
+            with_placeholder.streams.push(placeholder);
+            decide(&with_placeholder, &probed)
+        }
+    };
+    delivery
+        .ok()
+        .and_then(|decision| decision.subtitle)
+        .is_some_and(|subtitle| {
+            matches!(
+                subtitle.method,
+                DeliveryMethod::External | DeliveryMethod::Hls
+            )
+        })
+}
+
 fn keyframes_fit<M>(opened: &Opened<M>, decision: &Decision) -> bool {
     let (Some(output), Some(duration)) = (&decision.output, opened.info.duration) else {
         return true;
@@ -571,7 +609,6 @@ pub async fn playback_info<B: Backend>(
             return failure(NO_COMPATIBLE_STREAM);
         }
     };
-    let track = app.subtitles.track(search, &opened, viewer.language).await;
     let defaults = default_tracks(
         &opened.info,
         &Preference {
@@ -583,31 +620,47 @@ pub async fn playback_info<B: Backend>(
     );
     let mut request = Request::new(&asked.profile);
     request.audio = asked.audio.unwrap_or(defaults.audio);
-    request.subtitle = asked.subtitle.unwrap_or_else(|| match &track {
-        Some(track)
-            if external::wanted(
-                &opened.info,
-                request.audio,
-                defaults.subtitle,
-                viewer.language,
-                opened.original_language.as_deref(),
-            ) =>
-        {
-            Some(track.index)
-        }
+    request.max_bitrate = asked.max_bitrate.or(asked.profile.max_streaming_bitrate);
+    request.max_audio_channels = asked.max_audio_channels;
+    request.burn_in = asked.burn_in;
+    request.allow = asked.allow;
+    request.encoder = crabby_media::usable_encoder();
+    let wanted = external::wanted(
+        &opened.info,
+        request.audio,
+        defaults.subtitle,
+        viewer.language,
+        opened.original_language.as_deref(),
+    );
+    let replaced = defaults
+        .subtitle
+        .filter(|index| replaceable(&opened.info, *index));
+    let shown = if wanted { None } else { replaced };
+    let whole_file = asked.profiled
+        && asked.subtitle.is_none()
+        && search.is_some()
+        && (wanted || replaced.is_some())
+        && whole_file(&opened.info, &request, shown, viewer.language);
+    let wait = if whole_file {
+        external::Wait::Search
+    } else {
+        external::Wait::Playback
+    };
+    let track = app
+        .subtitles
+        .track(search, &opened, viewer.language, wait)
+        .await;
+    let preferred = match &track {
+        Some(track) if wanted || whole_file => Some(track.index),
         _ => defaults.subtitle,
-    });
+    };
+    request.subtitle = asked.subtitle.unwrap_or(preferred);
     let external_choice = request
         .subtitle
         .filter(|index| *index >= external::FIRST_INDEX);
     if external_choice.is_some() {
         request.subtitle = None;
     }
-    request.max_bitrate = asked.max_bitrate.or(asked.profile.max_streaming_bitrate);
-    request.max_audio_channels = asked.max_audio_channels;
-    request.burn_in = asked.burn_in;
-    request.allow = asked.allow;
-    request.encoder = crabby_media::usable_encoder();
     let decision = chosen(&opened.info, &request, asked.profiled).and_then(|decision| {
         if keyframes_fit(&opened, &decision) {
             return Ok(decision);

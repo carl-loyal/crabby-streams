@@ -21,6 +21,7 @@ use crabby_subtitles::{
 };
 
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
+const DUBBED: &[u8] = include_bytes!("../../tests/data/dubbed.mkv");
 const BARE: &[u8] = include_bytes!("../../tests/data/bare.mkv");
 const CLIP_SECONDS: i64 = 6;
 const LEASE_AGE_SECONDS: i64 = 11 * 60;
@@ -152,6 +153,7 @@ pub struct Clips {
     better: AtomicBool,
     negative: AtomicBool,
     bare: AtomicBool,
+    dubbed: AtomicBool,
     touched: Mutex<Vec<String>>,
     kept: Arc<Mutex<Vec<String>>>,
     forgotten: Mutex<Vec<String>>,
@@ -161,6 +163,8 @@ impl Clips {
     fn bytes(&self) -> &'static [u8] {
         if self.bare.load(Ordering::SeqCst) {
             BARE
+        } else if self.dubbed.load(Ordering::SeqCst) {
+            DUBBED
         } else {
             CLIP
         }
@@ -2243,6 +2247,71 @@ async fn a_weak_subtitle_is_not_offered_beside_a_readable_one() {
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(downloads.load(Ordering::Relaxed), 0);
+}
+
+fn embedding_profile() -> Value {
+    json!({
+        "DeviceProfile": {
+            "MaxStreamingBitrate": 120_000_000,
+            "DirectPlayProfiles": [{"Container": "mkv", "Type": "Video", "VideoCodec": "h264"}],
+            "TranscodingProfiles": [{
+                "Container": "ts", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac",
+                "Protocol": "hls", "Context": "Streaming"
+            }],
+            "SubtitleProfiles": [
+                {"Format": "srt", "Method": "Embed"},
+                {"Format": "vtt", "Method": "External"}
+            ],
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_file_client_gets_the_external_subtitle_first() {
+    let (client, _, downloads) = external_client().await;
+    client.harness.releases.dubbed.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_some());
+    assert_eq!(
+        source["DefaultSubtitleStreamIndex"],
+        json!(external::FIRST_INDEX)
+    );
+    let mut chosen = segment_profile("ts");
+    chosen["SubtitleStreamIndex"] = json!(SUBTITLE_INDEX);
+    let (_, source) = client.session(movie, &chosen).await;
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_embedding_client_keeps_the_subtitle_of_the_file() {
+    let (client, _, _) = external_client().await;
+    client.harness.releases.dubbed.store(true, Ordering::SeqCst);
+    let (_, source) = client
+        .session(ItemKey::Movie(ARRIVAL), &embedding_profile())
+        .await;
+    assert!(external_stream(&source).is_some());
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
+    let embedded = source["MediaStreams"]
+        .as_array()
+        .expect("streams")
+        .iter()
+        .find(|stream| stream["Index"] == json!(SUBTITLE_INDEX))
+        .expect("the subtitle of the file")
+        .clone();
+    assert_eq!(embedded["DeliveryMethod"], json!("Embed"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_file_client_falls_back_to_the_file_without_a_good_subtitle() {
+    let (client, _, _) = subtitle_client(Failing::Weak).await;
+    client.harness.releases.dubbed.store(true, Ordering::SeqCst);
+    let (_, source) = client
+        .session(ItemKey::Movie(ARRIVAL), &segment_profile("ts"))
+        .await;
+    assert!(external_stream(&source).is_none());
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
 }
 
 #[tokio::test(flavor = "multi_thread")]

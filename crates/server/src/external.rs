@@ -54,6 +54,21 @@ pub struct Track {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    Playback,
+    Search,
+}
+
+impl Wait {
+    fn duration(self) -> Duration {
+        match self {
+            Self::Playback => PLAYBACK_WAIT,
+            Self::Search => crabby_config::subtitles::SEARCH_DEADLINE + SEARCH_GRACE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BelowMinimum {
     Skipped,
     Offered,
@@ -254,8 +269,7 @@ async fn fetch(
     language: Language,
     below: BelowMinimum,
 ) -> Option<Arc<Script>> {
-    let waited = crabby_config::subtitles::SEARCH_DEADLINE + SEARCH_GRACE;
-    let Some(searched) = searched(search, waited).await else {
+    let Some(searched) = searched(search, Wait::Search.duration()).await else {
         eprintln!("{}: no subtitle search answered", crate::NAME);
         return None;
     };
@@ -329,19 +343,34 @@ pub fn format(profile: &DeviceProfile, profiled: bool) -> Option<String> {
         .find(|format| TextFormat::from_name(format).is_some_and(|text| text != TextFormat::Json))
 }
 
-pub fn stream(track: &Track) -> StreamInfo {
+fn text_stream(language: Language, title: Option<String>, hearing_impaired: bool) -> StreamInfo {
     StreamInfo {
-        index: track.index,
+        index: index(language),
         codec: CODEC.to_owned(),
         profile: None,
-        language: Some(stream_language(track.language).to_owned()),
-        title: Some(track.source.name().to_owned()),
+        language: Some(stream_language(language).to_owned()),
+        title,
         default: false,
         forced: false,
-        hearing_impaired: track.hearing_impaired,
+        hearing_impaired,
         bit_rate: None,
         kind: Kind::Subtitle(crabby_media::Subtitle { text: true }),
     }
+}
+
+pub fn stream(track: &Track) -> StreamInfo {
+    StreamInfo {
+        index: track.index,
+        ..text_stream(
+            track.language,
+            Some(track.source.name().to_owned()),
+            track.hearing_impaired,
+        )
+    }
+}
+
+pub fn placeholder(language: Language) -> StreamInfo {
+    text_stream(language, None, WANTED_HEARING_IMPAIRED)
 }
 
 pub fn below_minimum(info: &MediaInfo, language: Language) -> BelowMinimum {
@@ -443,8 +472,9 @@ impl External {
         flight: Option<SearchFlight>,
         opened: &Opened<M>,
         language: Language,
+        wait: Wait,
     ) -> Option<Track> {
-        let searched = searched(flight, PLAYBACK_WAIT).await?;
+        let searched = searched(flight, wait.duration()).await?;
         let below = below_minimum(&opened.info, language);
         let (_, ranked) = ranked(&self.service, &searched, &opened.release, language, below);
         let best = ranked.first()?;
