@@ -2160,6 +2160,7 @@ async fn stored_images_answer_after_a_restart_without_requests() {
     meta.image(ImageKind::Backdrop, "wide.jpg", None, false, NOW)
         .await
         .expect("an image");
+    meta.settle_image_writes().await;
     assert_eq!(mock.count("image"), 1);
     let restarted_mock = Mock::new(|_, _| None);
     let restarted = Meta::new(Arc::clone(&restarted_mock));
@@ -2190,9 +2191,46 @@ async fn a_stored_image_that_is_not_an_image_is_fetched_again() {
             .expect("an image"),
         Some(jpeg("w1280/wide.jpg"))
     );
+    meta.settle_image_writes().await;
     assert_eq!(mock.count("image"), 1);
     assert_eq!(
         std::fs::read(&stored).expect("the replaced file"),
+        jpeg("w1280/wide.jpg")
+    );
+    std::fs::remove_dir_all(&root).expect("the removed store");
+}
+
+#[tokio::test]
+async fn a_full_write_queue_still_answers_and_stores_the_image_later() {
+    let root = image_folder("queue");
+    let stored = root.join("w1280").join("wide.jpg");
+    let mock = Mock::new(|_, _| None);
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.store_images(ImageStore::open(root.clone(), 1024).expect("the store"));
+    let queue = Arc::clone(&meta.pending_image_writes)
+        .try_acquire_many_owned(PENDING_IMAGE_KIBIBYTES)
+        .expect("the whole queue");
+    assert_eq!(
+        meta.image(ImageKind::Backdrop, "wide.jpg", None, false, NOW)
+            .await
+            .expect("an image"),
+        Some(jpeg("w1280/wide.jpg"))
+    );
+    drop(queue);
+    meta.settle_image_writes().await;
+    assert!(!stored.exists());
+    meta.image(
+        ImageKind::Backdrop,
+        "wide.jpg",
+        None,
+        false,
+        NOW + 1_000_000,
+    )
+    .await
+    .expect("an image");
+    meta.settle_image_writes().await;
+    assert_eq!(
+        std::fs::read(&stored).expect("the stored file"),
         jpeg("w1280/wide.jpg")
     );
     std::fs::remove_dir_all(&root).expect("the removed store");

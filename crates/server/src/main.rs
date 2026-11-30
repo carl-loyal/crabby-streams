@@ -703,12 +703,16 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
     mapper.abort();
     maintainer.abort();
     cleaner.abort();
-    if tokio::time::timeout(SHUTDOWN_GRACE, &mut refresher)
-        .await
-        .is_err()
-    {
+    let (refreshed, settled) = tokio::join!(
+        tokio::time::timeout(SHUTDOWN_GRACE, &mut refresher),
+        tokio::time::timeout(SHUTDOWN_GRACE, meta.settle_image_writes()),
+    );
+    if refreshed.is_err() {
         refresher.abort();
         eprintln!("{NAME}: the refresh did not stop in time");
+    }
+    if settled.is_err() {
+        eprintln!("{NAME}: the image writes did not stop in time");
     }
     let _ = stocker.await;
     let _ = mapper.await;

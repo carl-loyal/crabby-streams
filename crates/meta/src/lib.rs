@@ -52,6 +52,9 @@ const ERRORS_CAPACITY: usize = 4096;
 const MAX_CACHED_IMAGE: usize = 64 * 1024;
 const MAX_IMAGE_FETCHES: usize = 16;
 const MAX_STORED_IMAGE_READS: usize = 16;
+const PENDING_IMAGE_KIBIBYTES: u32 = 64 * 1024;
+const KIBIBYTE: usize = 1024;
+const MAX_IMAGE_WRITES: usize = 4;
 const ERROR_LIFETIME_SECONDS: i64 = 300;
 const SKIP_ERROR_LIFETIME_SECONDS: i64 = 10 * 60;
 const LOOKUP_SLACK: usize = 8;
@@ -168,6 +171,8 @@ pub struct Meta<S> {
     images: Cache<(&'static str, String), Bytes>,
     stored_images: OnceLock<Arc<ImageStore>>,
     image_fetches: tokio::sync::Semaphore,
+    pending_image_writes: Arc<tokio::sync::Semaphore>,
+    image_writers: Arc<tokio::sync::Semaphore>,
     stored_image_reads: tokio::sync::Semaphore,
     skips: skips::Skips,
     series: Cache<u32, Option<Arc<SeriesResponse>>>,
@@ -319,6 +324,10 @@ impl<S: Source> Meta<S> {
             images: Cache::new(IMAGE_ENTRIES, lifetime),
             stored_images: OnceLock::new(),
             image_fetches: tokio::sync::Semaphore::new(MAX_IMAGE_FETCHES),
+            pending_image_writes: Arc::new(tokio::sync::Semaphore::new(
+                PENDING_IMAGE_KIBIBYTES as usize,
+            )),
+            image_writers: Arc::new(tokio::sync::Semaphore::new(MAX_IMAGE_WRITES)),
             stored_image_reads: tokio::sync::Semaphore::new(MAX_STORED_IMAGE_READS),
             skips: skips::Skips::default(),
             series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
@@ -512,9 +521,22 @@ impl<S: Source> Meta<S> {
         let found = self.source.image(size, file).await?;
         if let (Some(store), Some(bytes)) = (store, found.clone())
             && served_type(&bytes, declared).is_some()
+            && let Ok(kibibytes) = u32::try_from(bytes.len().div_ceil(KIBIBYTE))
+            && let Ok(pending) =
+                Arc::clone(&self.pending_image_writes).try_acquire_many_owned(kibibytes)
         {
+            let writers = Arc::clone(&self.image_writers);
             let name = file.to_owned();
-            let _ = tokio::task::spawn_blocking(move || store.write(size, &name, &bytes)).await;
+            drop(tokio::spawn(async move {
+                if let Ok(writing) = writers.acquire_owned().await {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = store.write(size, &name, &bytes);
+                        drop(writing);
+                    })
+                    .await;
+                }
+                drop(pending);
+            }));
         }
         match found {
             Some(bytes) if bytes.len() <= MAX_CACHED_IMAGE => {
@@ -551,6 +573,14 @@ impl<S: Source> Meta<S> {
 
     pub fn mapping(&self) -> Arc<Mapping> {
         read(&self.mapping)
+    }
+
+    pub async fn settle_image_writes(&self) {
+        drop(
+            self.pending_image_writes
+                .acquire_many(PENDING_IMAGE_KIBIBYTES)
+                .await,
+        );
     }
 
     pub fn store_images(&self, store: ImageStore) -> bool {
