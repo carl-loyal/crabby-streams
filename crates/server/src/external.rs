@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -180,10 +181,15 @@ fn ranked(
     language: Language,
 ) -> (Video, Vec<Scored>) {
     let video = with_release(searched, release);
+    let mut paused: HashMap<SourceName, bool> = HashMap::new();
     let usable: Vec<Candidate> = searched
         .candidates
         .iter()
-        .filter(|candidate| !service.is_paused(candidate.source))
+        .filter(|candidate| {
+            !*paused
+                .entry(candidate.source)
+                .or_insert_with(|| service.is_paused(candidate.source))
+        })
         .cloned()
         .collect();
     let ranked = service.rank(&query(&video, language), &usable);

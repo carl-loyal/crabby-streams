@@ -127,8 +127,8 @@ impl Limits {
     pub fn paused_for(&self) -> Duration {
         self.windows
             .iter()
-            .map(RateLimiter::paused_for)
-            .chain(self.downloads.iter().map(RateLimiter::ready_in))
+            .chain(&self.downloads)
+            .map(RateLimiter::ready_in)
             .max()
             .unwrap_or(Duration::ZERO)
     }
@@ -166,6 +166,15 @@ mod tests {
         assert_eq!(Instant::now() - start, SECOND);
         crabby_egress::acquire_all(&paced.windows()).await;
         assert_eq!(Instant::now() - start, MINUTE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_request_window_counts_as_a_pause() {
+        let paced = limits(None, Some(2), None);
+        assert_eq!(paced.paused_for(), Duration::ZERO);
+        crabby_egress::acquire_all(&paced.windows()).await;
+        crabby_egress::acquire_all(&paced.windows()).await;
+        assert_eq!(paced.paused_for(), MINUTE);
     }
 
     #[tokio::test(start_paused = true)]

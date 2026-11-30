@@ -40,6 +40,8 @@ const SEARCH_INVALID: &str = "the search answer is not valid";
 const DOWNLOAD_INVALID: &str = "the download answer is not valid";
 const ANSWER_ERRORS: [&str; 3] = [LOGIN_INVALID, SEARCH_INVALID, DOWNLOAD_INVALID];
 const MESSAGE: &str = "message";
+const REFUSAL_INVALID: &str = "the refusal is not valid";
+const MALFORMED_REFUSAL_PAUSE: Duration = Duration::from_secs(10 * 60);
 const LONGEST_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
 const LOGIN_ATTEMPTS: usize = 2;
 
@@ -327,10 +329,12 @@ impl OpenSubtitles {
                 Err(Error::QuotaReached)
             }
             StatusCode::BAD_REQUEST => {
-                let answer: Result<Value, Error> = read_json(response, LOGIN_INVALID).await;
-                let refused = answer.is_ok_and(|answer| answer.get(MESSAGE).is_some());
-                self.limits
-                    .pause(if refused { REFUSED_PAUSE } else { ERROR_PAUSE });
+                let answer: Result<Value, Error> = read_json(response, REFUSAL_INVALID).await;
+                self.limits.pause(match answer {
+                    Ok(answer) if answer.get(MESSAGE).is_some() => REFUSED_PAUSE,
+                    Ok(_) => MALFORMED_REFUSAL_PAUSE,
+                    Err(_) => ERROR_PAUSE,
+                });
                 Err(Error::Status(StatusCode::BAD_REQUEST))
             }
             StatusCode::BAD_GATEWAY => {

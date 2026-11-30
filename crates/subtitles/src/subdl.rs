@@ -47,6 +47,9 @@ const DAY_SECONDS: u64 = 86_400;
 const DAILY_LIMIT_ERRORS: [&str; 2] = ["daily_limit", "api_download_limit_exceeded"];
 const RATE_LIMIT_ERROR: &str = "rate_limit";
 const BUSY_ERROR: &str = "service_busy";
+const NAMED_AND_CLAIMED: u8 = 0;
+const NAMED_ONLY: u8 = 1;
+const CLAIMED_ONLY: u8 = 2;
 const AUTHENTICATION_WORDS: [&str; 3] = ["key", "auth", "forbidden"];
 const UNSAFE_TITLE_LETTERS: [char; 14] = [
     '<', '>', '{', '}', '[', ']', '\'', '"', '`', '\u{b4}', '\u{2019}', ';', '\\', '/',
@@ -108,7 +111,9 @@ impl Policy {
         self.title_fallback = flag("title_fallback_enabled", self.title_fallback);
         self.unpack = flag("unpack_enabled", self.unpack);
         if let Some(pages) = policy.get("max_pages").and_then(Value::as_i64) {
-            self.most_pages = u64::try_from(pages.clamp(1, 2)).unwrap_or(FIRST_PAGE);
+            self.most_pages = u64::try_from(pages)
+                .unwrap_or(FIRST_PAGE)
+                .clamp(FIRST_PAGE, MOST_PAGES);
         }
         self
     }
@@ -259,7 +264,7 @@ fn language_of(code: &str) -> Option<Language> {
         .copied()
 }
 
-fn base_parameters(video: &Video, language: Language) -> Option<(Parameters, Identity)> {
+fn base_parameters(video: &Video, language: Language) -> (Parameters, Identity) {
     let (imdb, title) = match video.kind {
         Kind::Episode => (video.ids.series_imdb.as_deref(), video.series.as_str()),
         Kind::Movie => (video.ids.imdb.as_deref(), video.title.as_str()),
@@ -272,20 +277,21 @@ fn base_parameters(video: &Video, language: Language) -> Option<(Parameters, Ide
         ("releases", SWITCHED_ON.to_owned()),
         (UNPACK, SWITCHED_ON.to_owned()),
     ];
+    let mut identity = Identity {
+        by_id: false,
+        by_title: false,
+    };
     if let Some(imdb) = imdb {
         parameters.push((IMDB_ID, imdb.to_owned()));
+        identity.by_id = true;
     } else {
         let title = sanitize_title(title);
-        if title.is_empty() {
-            return None;
+        if !title.is_empty() {
+            parameters.push((FILM_NAME, title));
+            identity.by_title = true;
         }
-        parameters.push((FILM_NAME, title));
     }
-    let identity = Identity {
-        by_id: imdb.is_some(),
-        by_title: imdb.is_none(),
-    };
-    Some((parameters, identity))
+    (parameters, identity)
 }
 
 fn with(base: &Parameters, extra: &[(&'static str, Option<String>)]) -> Parameters {
@@ -359,10 +365,13 @@ fn verdict(
         }
         StatusCode::NOT_FOUND => (None, Next::Fail(Failure::Rejected(status))),
         StatusCode::TOO_MANY_REQUESTS => match answer.get("error").and_then(Value::as_str) {
-            Some(error) if DAILY_LIMIT_ERRORS.contains(&error) => (
-                Some(until_reset(now)),
-                Next::Fail(Failure::Source(Error::QuotaReached)),
-            ),
+            Some(error) if DAILY_LIMIT_ERRORS.contains(&error) => {
+                let reset = until_reset(now);
+                (
+                    Some(reset),
+                    Next::Fail(Failure::Source(Error::Paused(reset))),
+                )
+            }
             Some(RATE_LIMIT_ERROR) if attempts < MOST_ATTEMPTS => {
                 (Some(retry_wait(header, RATE_LIMIT_WAIT)), Next::Retry)
             }
@@ -372,7 +381,9 @@ fn verdict(
             Some(BUSY_ERROR) => (Some(PROVIDER_ERROR_PAUSE), fail(status)),
             _ => (Some(THROTTLED_PAUSE), fail(status)),
         },
-        status if status.is_client_error() => (None, Next::Fail(Failure::Rejected(status))),
+        status if status.is_client_error() || status.is_redirection() => {
+            (None, Next::Fail(Failure::Rejected(status)))
+        }
         status => (Some(UNAVAILABLE_PAUSE), fail(status)),
     }
 }
@@ -453,9 +464,13 @@ fn unpack_entry<'a>(
                 .and_then(Value::as_str)
                 .and_then(single_episode);
             let rank = if is_wanted(named) {
-                if claimed { 0 } else { 1 }
+                if claimed {
+                    NAMED_AND_CLAIMED
+                } else {
+                    NAMED_ONLY
+                }
             } else if claimed && named.is_none() {
-                2
+                CLAIMED_ONLY
             } else {
                 return None;
             };
@@ -656,6 +671,11 @@ impl Subdl {
             let (pause, next) = verdict(status, &answer, header, attempts, busy, SystemTime::now());
             if let Some(pause) = pause {
                 self.limits.pause(pause);
+                if matches!(next, Next::Retry | Next::RetryBusy)
+                    && pause >= crabby_config::subtitles::SEARCH_DEADLINE
+                {
+                    return Err(Failure::Rejected(status));
+                }
             }
             match next {
                 Next::Retry => attempts += 1,
@@ -692,8 +712,13 @@ impl Subdl {
                     self.limits.pause(UNAVAILABLE_PAUSE);
                     return Err(Error::Status(StatusCode::NOT_FOUND));
                 }
-                Err(Failure::Rejected(status)) => return Ok(Err(Error::Status(status))),
-                Err(Failure::Source(Error::Egress(error))) => return Ok(Err(Error::Egress(error))),
+                Err(Failure::Rejected(status)) if page == FIRST_PAGE => {
+                    return Ok(Err(Error::Status(status)));
+                }
+                Err(Failure::Source(Error::Egress(error))) if page == FIRST_PAGE => {
+                    return Ok(Err(Error::Egress(error)));
+                }
+                Err(Failure::Rejected(_) | Failure::Source(Error::Egress(_))) => break,
                 Err(Failure::Source(error)) => return Err(error),
             };
             if page == FIRST_PAGE {
@@ -745,9 +770,11 @@ impl Subdl {
 
     async fn find(&self, query: &Query<'_>) -> Result<Vec<Candidate>, Error> {
         let video = query.video;
-        let Some((base, mut identity)) = base_parameters(video, query.language) else {
+        let (base, mut identity) = base_parameters(video, query.language);
+        let named = identity.by_id || identity.by_title;
+        if !named && (video.kind == Kind::Episode || video.ids.tmdb.is_none()) {
             return Ok(Vec::new());
-        };
+        }
         let mut gathered = Gathered::default();
         let season = video.season.map(|season| season.to_string());
         let tv = Some(TV.to_owned());
@@ -791,10 +818,12 @@ impl Subdl {
                 }
             }
             Kind::Movie => {
-                let movie = with(&base, &[(KIND, Some(MOVIE.to_owned()))]);
-                self.gather(&mut gathered, &movie, true).await?;
-                if !self.policy().enabled {
-                    return Ok(Vec::new());
+                if named {
+                    let movie = with(&base, &[(KIND, Some(MOVIE.to_owned()))]);
+                    self.gather(&mut gathered, &movie, true).await?;
+                    if !self.policy().enabled {
+                        return Ok(Vec::new());
+                    }
                 }
                 if gathered.items.is_empty()
                     && let Some(tmdb) = video.ids.tmdb
@@ -894,7 +923,7 @@ mod tests {
     #[test]
     fn episode_parameters_keep_the_order_of_bazarr() {
         let video = episode();
-        let (base, identity) = base_parameters(&video, Language::En).expect("parameters");
+        let (base, identity) = base_parameters(&video, Language::En);
         assert_eq!(
             identity,
             Identity {
@@ -937,7 +966,7 @@ mod tests {
         let mut video = episode();
         video.ids.series_imdb = None;
         video.series = "Grey's \u{2019}Anatomy\u{2019}  [Sub]".to_owned();
-        let (base, identity) = base_parameters(&video, Language::De).expect("parameters");
+        let (base, identity) = base_parameters(&video, Language::De);
         assert!(identity.by_title && !identity.by_id);
         assert_eq!(
             base.last(),
@@ -945,7 +974,9 @@ mod tests {
         );
         assert_eq!(base[2].1, "DE");
         video.series = "'[]'".to_owned();
-        assert!(base_parameters(&video, Language::En).is_none());
+        let (base, identity) = base_parameters(&video, Language::En);
+        assert!(!identity.by_title && !identity.by_id);
+        assert!(base.iter().all(|(name, _)| *name != FILM_NAME));
     }
 
     #[test]
@@ -972,7 +1003,14 @@ mod tests {
         );
         assert!(matches!(
             quota.1,
-            Next::Fail(Failure::Source(Error::QuotaReached))
+            Next::Fail(Failure::Source(Error::Paused(pause)))
+                if pause == Duration::from_secs(3600) + QUOTA_RESET_MARGIN
+        ));
+        let moved = verdict(StatusCode::FOUND, &json!({}), None, 0, 0, now);
+        assert_eq!(moved.0, None);
+        assert!(matches!(
+            moved.1,
+            Next::Fail(Failure::Rejected(StatusCode::FOUND))
         ));
         let long_wait = Some(Duration::from_secs(600));
         let limited = verdict(
