@@ -21,6 +21,7 @@ use crabby_subtitles::{
 };
 
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
+const BARE: &[u8] = include_bytes!("../../tests/data/bare.mkv");
 const CLIP_SECONDS: i64 = 6;
 const LEASE_AGE_SECONDS: i64 = 11 * 60;
 const SLOW_SEARCH: std::time::Duration = std::time::Duration::from_millis(300);
@@ -97,18 +98,21 @@ enum Failure {
 }
 
 pub struct Clip {
+    bytes: &'static [u8],
     available: usize,
     failure: Failure,
 }
 
 impl Upstream for Clip {
     fn size(&self) -> u64 {
-        CLIP.len() as u64
+        self.bytes.len() as u64
     }
 
     async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), crabby_pipeline::Error> {
-        let data = Bytes::from_static(CLIP);
-        let end = usize::try_from(end).unwrap_or(CLIP.len()).min(CLIP.len());
+        let data = Bytes::from_static(self.bytes);
+        let end = usize::try_from(end)
+            .unwrap_or(self.bytes.len())
+            .min(self.bytes.len());
         while let Ok(at) = usize::try_from(sink.offset())
             && at < end
         {
@@ -147,12 +151,21 @@ pub struct Clips {
     slow: AtomicBool,
     better: AtomicBool,
     negative: AtomicBool,
+    bare: AtomicBool,
     touched: Mutex<Vec<String>>,
     kept: Arc<Mutex<Vec<String>>>,
     forgotten: Mutex<Vec<String>>,
 }
 
 impl Clips {
+    fn bytes(&self) -> &'static [u8] {
+        if self.bare.load(Ordering::SeqCst) {
+            BARE
+        } else {
+            CLIP
+        }
+    }
+
     fn forgotten(&self) -> Vec<String> {
         self.forgotten.lock().expect("the forgotten links").clone()
     }
@@ -274,7 +287,11 @@ impl Releases for Clips {
         let kept = Arc::clone(&self.kept);
         let title = found.title.clone();
         Ok(Opening {
-            media: Clip { available, failure },
+            media: Clip {
+                bytes: self.bytes(),
+                available,
+                failure,
+            },
             expires: None,
             lease: Some(Lease::new(
                 move |_| {
@@ -1980,7 +1997,7 @@ async fn a_link_that_expires_at_each_probe_is_renewed_only_once() {
 }
 
 const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";
-const WEAK_RELEASE: &str = "Other.Film.1999.DVDRip-NONE";
+const WEAK_RELEASE: &str = "Other.Film.DVDRip-NONE";
 const EXTERNAL_TEXT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nExternal line\r\n";
 const UNUSED_EXTERNAL_INDEX: usize = external::FIRST_INDEX + 2;
 
@@ -2172,32 +2189,60 @@ async fn without_sources_no_external_subtitle_is_listed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_weak_subtitle_is_offered_only_when_the_file_has_none() {
+async fn a_weak_subtitle_is_offered_when_the_file_has_none() {
     let (client, searches, downloads) = subtitle_client(Failing::Weak).await;
+    client.harness.releases.bare.store(true, Ordering::SeqCst);
+    client.speaks(crabby_config::Language::De).await;
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
-    let (_, source) = client.session(movie, &segment_profile("ts")).await;
-    assert!(external_stream(&source).is_none());
-    client.speaks(crabby_config::Language::De).await;
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     let german = external::index(crabby_config::Language::De);
     let stream = external_stream(&source).expect("a weak external subtitle");
     assert_eq!(stream["Index"], json!(german));
     assert_eq!(stream["Language"], json!("ger"));
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(german));
-    let vtt = text(
-        client
-            .fetch(
-                "GET",
-                &format!("/Videos/{item}/{item}/Subtitles/{german}/Stream.vtt"),
-                None,
-            )
-            .await,
-    )
-    .await;
+    let response = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Subtitles/{german}/Stream.vtt"),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let vtt = text(response).await;
     assert!(vtt.contains("External line"), "{vtt}");
-    assert_eq!(searches.load(Ordering::Relaxed), 2);
+    assert_eq!(searches.load(Ordering::Relaxed), 1);
     assert_eq!(downloads.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_weak_subtitle_is_not_offered_beside_a_readable_one() {
+    let (client, _, downloads) = subtitle_client(Failing::Weak).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    let english = source["MediaStreams"]
+        .as_array()
+        .expect("streams")
+        .iter()
+        .any(|stream| {
+            stream["Index"] == json!(SUBTITLE_INDEX) && stream["Language"] == json!("eng")
+        });
+    assert!(english);
+    assert!(external_stream(&source).is_none());
+    client.speaks(crabby_config::Language::De).await;
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_none());
+    let german = external::index(crabby_config::Language::De);
+    let response = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Subtitles/{german}/Stream.vtt"),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

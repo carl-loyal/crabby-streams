@@ -23,6 +23,12 @@ const DOWNLOAD_TRIES: usize = 4;
 const DOWNLOAD_DEADLINES: u32 = 2;
 const SHORTEST_TRY_PARTS: u32 = 2;
 const EPISODE_NEEDS: Matches = Matches::of(&[Match::Season, Match::Episode]);
+const WORK_IDS: Matches = Matches::of(&[
+    Match::ImdbId,
+    Match::SeriesImdbId,
+    Match::TvdbId,
+    Match::SeriesTvdbId,
+]);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -252,6 +258,19 @@ fn matches_the_movie(matches: Matches, candidate: &Candidate) -> bool {
     unverifiable_hash || matches.contains(Match::Title) || matches.contains(Match::ImdbId)
 }
 
+fn of_another_year(video: &Video, prepared: &Prepared) -> bool {
+    let Some(year) = video.year else {
+        return false;
+    };
+    let identified = prepared.candidate.matches.intersection(WORK_IDS) != Matches::EMPTY;
+    !identified
+        && !prepared.guessed.is_empty()
+        && prepared
+            .guessed
+            .iter()
+            .all(|guessed| guessed.release().year.is_some_and(|found| found != year))
+}
+
 pub fn rank<'a>(
     query: &Query<'_>,
     candidates: impl IntoIterator<Item = &'a Prepared>,
@@ -425,8 +444,12 @@ impl Service {
         query: &Query<'_>,
         candidates: impl IntoIterator<Item = &'a Prepared>,
     ) -> Vec<Scored> {
-        let mut ranked = rank(query, candidates, 0);
-        if query.video.kind == Kind::Movie {
+        let video = query.video;
+        let same_work = candidates
+            .into_iter()
+            .filter(|prepared| !of_another_year(video, prepared));
+        let mut ranked = rank(query, same_work, 0);
+        if video.kind == Kind::Movie {
             ranked.retain(|scored| matches_the_movie(scored.matches, &scored.candidate));
         }
         ranked
@@ -616,12 +639,16 @@ mod tests {
     #[test]
     fn a_candidate_below_the_minimum_is_ranked_only_when_asked() {
         let service = Service::new(Vec::new(), Thresholds::from_settings());
-        let video = episode();
+        let video = Video {
+            original_series: false,
+            ..episode()
+        };
         let query = query(&video);
         let found = prepare(
             vec![
-                candidate(SourceName::TsukiHime, "weak", "Sintel.Stories.2011.S01E02"),
+                candidate(SourceName::TsukiHime, "weak", "Sintel.Stories.S01E02"),
                 candidate(SourceName::TsukiHime, "wrong", "Sintel.Stories.S01E05"),
+                candidate(SourceName::TsukiHime, "dated", "Sintel.Stories.1999.S01E02"),
             ],
             Kind::Episode,
         );
@@ -645,10 +672,21 @@ mod tests {
             ..Video::default()
         };
         let query = query(&video);
-        let mut identified = candidate(SourceName::OpenSubtitles, "identified", "Other.Film.1999");
-        identified.matches = Matches::of(&[Match::Title]);
-        let unknown = candidate(SourceName::OpenSubtitles, "unknown", "Other.Film.1999");
-        let found = prepare(vec![identified, unknown], Kind::Movie);
+        let titled = |id: &str, release: &str| {
+            let mut found = candidate(SourceName::OpenSubtitles, id, release);
+            found.matches = Matches::of(&[Match::Title]);
+            found
+        };
+        let mut known = titled("known", "Sintel.1984.DVDRip");
+        known.matches.insert(Match::ImdbId);
+        let found = prepare(
+            vec![
+                titled("identified", "Other.Film.DVDRip"),
+                titled("dated", "Sintel.1984.DVDRip"),
+                candidate(SourceName::OpenSubtitles, "unknown", "Other.Film.DVDRip"),
+            ],
+            Kind::Movie,
+        );
         assert!(service.rank(&query, &found).is_empty());
         let below = service.rank_below(&query, &found);
         let ids: Vec<&str> = below
@@ -656,6 +694,8 @@ mod tests {
             .map(|scored| scored.candidate.id.as_str())
             .collect();
         assert_eq!(ids, ["identified"]);
+        let known = prepare(vec![known], Kind::Movie);
+        assert_eq!(service.rank_below(&query, &known).len(), 1);
     }
 
     #[test]

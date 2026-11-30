@@ -7,6 +7,7 @@ use crabby_config::Language;
 use crabby_config::credentials::SubtitleKeys;
 use crabby_media::{
     DeviceProfile, Kind, MediaInfo, Script, StreamInfo, TextFormat, is_forced, same_language,
+    signs_only,
 };
 use crabby_meta::{ItemKey, Meta, Numbering, Source};
 use crabby_pipeline::{Flight, Flights};
@@ -251,19 +252,14 @@ async fn fetch(
     search: Option<SearchFlight>,
     release: Found,
     language: Language,
+    below: BelowMinimum,
 ) -> Option<Arc<Script>> {
     let waited = crabby_config::subtitles::SEARCH_DEADLINE + SEARCH_GRACE;
     let Some(searched) = searched(search, waited).await else {
         eprintln!("{}: no subtitle search answered", crate::NAME);
         return None;
     };
-    let (video, ranked) = ranked(
-        &service,
-        &searched,
-        &release,
-        language,
-        BelowMinimum::Offered,
-    );
+    let (video, ranked) = ranked(&service, &searched, &release, language, below);
     let downloaded = match service.download(ranked, &video).await {
         Ok(downloaded) => downloaded,
         Err(failed) => {
@@ -349,11 +345,14 @@ pub fn stream(track: &Track) -> StreamInfo {
 }
 
 pub fn below_minimum(info: &MediaInfo, language: Language) -> BelowMinimum {
-    let user = language.code();
+    let readable = [language.code(), Language::En.code()];
     let found = info.streams.iter().any(|stream| {
         matches!(stream.kind, Kind::Subtitle(_))
             && !is_forced(stream)
-            && same_language(stream.language.as_deref(), user)
+            && !signs_only(stream)
+            && readable
+                .iter()
+                .any(|code| same_language(stream.language.as_deref(), code))
     });
     if found {
         BelowMinimum::Skipped
@@ -478,6 +477,7 @@ impl External {
             search,
             opened.release.clone(),
             language,
+            below_minimum(&opened.info, language),
         );
         let mut flight = self
             .scripts

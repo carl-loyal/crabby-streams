@@ -100,7 +100,7 @@ pub fn is_forced(stream: &StreamInfo) -> bool {
     stream.forced || title_has(stream, &[FORCED])
 }
 
-fn signs_only(stream: &StreamInfo) -> bool {
+pub fn signs_only(stream: &StreamInfo) -> bool {
     title_has(stream, &SIGNS) && !title_has(stream, &[FULL])
 }
 

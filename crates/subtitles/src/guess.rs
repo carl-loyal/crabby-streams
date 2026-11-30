@@ -641,6 +641,12 @@ pub struct Guessed {
     release: Release,
 }
 
+impl Guessed {
+    pub const fn release(&self) -> &Release {
+        &self.release
+    }
+}
+
 pub fn guessed_names(names: &[String], kind: Kind) -> Vec<Guessed> {
     names
         .iter()
