@@ -883,25 +883,26 @@ impl<S: Source> Meta<S> {
                 hits.push(SearchHit::Title(Box::new(summary)));
             }
         }
-        if !anime_visible {
-            let titles: Vec<Summary> = hits
-                .iter()
-                .filter_map(|hit| match hit {
-                    SearchHit::Title(summary) => Some(Summary::clone(summary)),
-                    SearchHit::Person { .. } => None,
-                })
-                .collect();
-            let shown: HashSet<ItemKey> = self
-                .visible(titles, false, now)
-                .await
-                .iter()
-                .map(|summary| summary.key)
-                .collect();
-            hits.retain(|hit| match hit {
-                SearchHit::Title(summary) => shown.contains(&summary.key),
-                SearchHit::Person { .. } => true,
-            });
+        let mut titles: Vec<Summary> = hits
+            .iter()
+            .filter_map(|hit| match hit {
+                SearchHit::Title(summary) => Some(Summary::clone(summary)),
+                SearchHit::Person { .. } => None,
+            })
+            .collect();
+        self.classify(&mut titles, now, |_| true).await;
+        let mut classified = titles.into_iter();
+        for hit in &mut hits {
+            if let SearchHit::Title(summary) = hit
+                && let Some(found) = classified.next()
+            {
+                **summary = found;
+            }
         }
+        hits.retain(|hit| match hit {
+            SearchHit::Title(summary) => anime_visible || !summary.anime,
+            SearchHit::Person { .. } => true,
+        });
         Ok(hits)
     }
 

@@ -177,8 +177,8 @@ async fn a_library_lists_its_titles_with_sort_filters_and_pages() {
         ["Brave Test"]
     );
     assert_eq!(
-        client.names(&format!("{base}&SearchTerm=brave")).await,
-        ["Brave Test"]
+        client.names(&format!("{base}&SearchTerm=arrival")).await,
+        ["Arrival Test"]
     );
     assert_eq!(
         client
@@ -543,6 +543,68 @@ async fn search_puts_a_series_only_in_the_shows_section() {
     assert_eq!(
         client.names(search).await,
         ["Faraway Film", "Faraway Series"]
+    );
+}
+
+#[tokio::test]
+async fn a_library_search_finds_titles_of_its_kind_that_no_list_has() {
+    let client = Client::new().await;
+    let movies = library(LibraryKind::Movies);
+    let shows = library(LibraryKind::Shows);
+    let anime = library(LibraryKind::Anime);
+    for (parent, expected) in [(&movies, "Faraway Film"), (&shows, "Faraway Series")] {
+        assert_eq!(
+            client
+                .names(&format!(
+                    "/Items?ParentId={parent}&searchTerm=faraway&Recursive=true"
+                ))
+                .await,
+            [expected]
+        );
+        assert_eq!(
+            client
+                .names(&format!(
+                    "/Search/Hints?ParentId={parent}&searchTerm=faraway"
+                ))
+                .await,
+            [expected]
+        );
+    }
+    assert!(
+        client
+            .names(&format!(
+                "/Items?ParentId={movies}&searchTerm=faraway&IncludeItemTypes=Series"
+            ))
+            .await
+            .is_empty()
+    );
+    client
+        .harness
+        .auth
+        .store()
+        .upsert_user(
+            "subject-1",
+            "Alice <i>",
+            r#"{"categories":["anime"]}"#,
+            web::now(),
+        )
+        .await
+        .expect("the user");
+    assert_eq!(
+        client
+            .names(&format!("/Items?ParentId={anime}&searchTerm=anime"))
+            .await,
+        ["Anime Show"]
+    );
+    assert!(
+        client
+            .names(&format!("/Items?ParentId={shows}&searchTerm=anime"))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        client.names("/Items?searchTerm=anime").await,
+        ["Anime Show"]
     );
 }
 

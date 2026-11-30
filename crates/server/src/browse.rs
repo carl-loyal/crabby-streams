@@ -202,6 +202,10 @@ fn in_library(parent: Option<ItemKey>, library: LibraryKind) -> bool {
     }
 }
 
+fn in_search(library: Option<LibraryKind>, summary: &Summary) -> bool {
+    library.is_none_or(|library| crabby_meta::library_for(summary) == library)
+}
+
 fn visible_libraries(viewer: &Viewer) -> Vec<LibraryKind> {
     LibraryKind::ALL
         .into_iter()
@@ -573,6 +577,27 @@ impl<'a, B: Backend> Context<'a, B> {
             })
     }
 
+    async fn found(&self, term: &str, types: &Types, library: Option<LibraryKind>) -> Vec<Value> {
+        let dto = self.dto();
+        self.search(term)
+            .await
+            .into_iter()
+            .filter_map(|hit| match hit {
+                SearchHit::Title(summary)
+                    if types.wants_title(summary.kind()) && in_search(library, &summary) =>
+                {
+                    Some(dto.title(&summary))
+                }
+                SearchHit::Person { id, name, profile }
+                    if library.is_none() && types.named("person") =>
+                {
+                    Some(dto.person_hit(id, &name, profile.as_deref()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     async fn listing(&self, params: &Params) -> (Vec<Value>, usize) {
         let types = params.types();
         let mut seen = HashSet::new();
@@ -595,6 +620,9 @@ impl<'a, B: Backend> Context<'a, B> {
                     let Some(kind) = types.title_kind() else {
                         return (Vec::new(), 0);
                     };
+                    if let Some(term) = params.text("searchterm") {
+                        return params.window(self.found(term, &types, Some(library)).await);
+                    }
                     self.titles(params, &[library], library_kind(library, kind), None)
                         .await
                 }
@@ -630,22 +658,7 @@ impl<'a, B: Backend> Context<'a, B> {
             if !types.wants_search() {
                 return (Vec::new(), 0);
             }
-            let dto = self.dto();
-            let found = self
-                .search(term)
-                .await
-                .into_iter()
-                .filter_map(|hit| match hit {
-                    SearchHit::Title(summary) if types.wants_title(summary.kind()) => {
-                        Some(dto.title(&summary))
-                    }
-                    SearchHit::Person { id, name, profile } if types.named("person") => {
-                        Some(dto.person_hit(id, &name, profile.as_deref()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            return params.window(found);
+            return params.window(self.found(term, &types, None).await);
         }
         let Some(kind) = types.title_kind() else {
             return self.marked(params, &types).await;
@@ -926,7 +939,11 @@ pub async fn search_hints<B: Backend>(
     let params = Params::new(&uri);
     let context = Context::load(&app, &viewer).await;
     let types = params.types();
-    let people = params.flag("includepeople").unwrap_or(true);
+    let library = match params.key("parentid") {
+        Some(ItemKey::Library(library)) => Some(library),
+        _ => None,
+    };
+    let people = params.flag("includepeople").unwrap_or(true) && library.is_none();
     let media = params.flag("includemedia").unwrap_or(true);
     let found = match params.text("searchterm") {
         Some(term) => context.search(term).await,
@@ -935,7 +952,9 @@ pub async fn search_hints<B: Backend>(
     let hints: Vec<Value> = found
         .iter()
         .filter_map(|hit| match hit {
-            SearchHit::Title(summary) if media && types.wants_title(summary.kind()) => {
+            SearchHit::Title(summary)
+                if media && types.wants_title(summary.kind()) && in_search(library, summary) =>
+            {
                 let (type_name, folder) = match summary.kind() {
                     Kind::Movie => ("Movie", false),
                     Kind::Show => ("Series", true),
