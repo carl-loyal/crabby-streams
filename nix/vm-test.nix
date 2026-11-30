@@ -164,6 +164,14 @@ in
         "journalctl -u crabby-streams | grep -q 'loaded the saved anime mapping with 1 entries'"
     )
     machine.wait_until_succeeds(
+        "journalctl -u crabby-streams"
+        " | grep -q 'the saved anime mapping is used until the refresh in [0-9]* seconds'"
+    )
+    downloads = machine.succeed(
+        "journalctl -u crabby-streams | grep -c 'the anime mapping has 1 entries'"
+    ).strip()
+    assert downloads == "1", downloads
+    machine.wait_until_succeeds(
         "test $(journalctl -u crabby-streams"
         " | grep -c 'saved [0-9]* cached metadata entries and 2 library titles') -ge 2"
     )

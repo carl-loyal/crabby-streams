@@ -304,6 +304,7 @@ fn a_saved_mapping_is_used_after_a_restart() {
     let path =
         std::env::temp_dir().join(format!("crabby-meta-{}-mapping.json", std::process::id()));
     save_mapping(&path, MAPPING.as_bytes()).expect("the saved mapping");
+    assert!(!path.with_extension("partial").exists());
     let mode = std::fs::metadata(&path)
         .expect("the mapping file")
         .permissions();
@@ -336,6 +337,14 @@ fn a_saved_mapping_is_used_after_a_restart() {
     assert!(matches!(
         meta.load_mapping(&path),
         Err(SnapshotError::Format(_))
+    ));
+    let large = std::fs::File::create(&path).expect("a large mapping");
+    large
+        .set_len(crate::tmdb::MAX_MAPPING_BYTES + 1)
+        .expect("the large size");
+    assert!(matches!(
+        meta.load_mapping(&path),
+        Err(SnapshotError::TooLarge(_))
     ));
     std::fs::remove_file(&path).expect("the removed mapping");
     assert!(

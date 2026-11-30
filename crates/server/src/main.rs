@@ -314,7 +314,12 @@ async fn load_mapping<S: Source + Send + Sync + 'static>(
             let due = modified.saturating_add(
                 i64::try_from(anime::MAPPING_REFRESH.as_secs()).unwrap_or(i64::MAX),
             );
-            Some(seconds_until(due, web::now(), anime::MAPPING_REFRESH))
+            let wait = seconds_until(due, web::now(), anime::MAPPING_REFRESH);
+            eprintln!(
+                "{NAME}: the saved anime mapping is used until the refresh in {} seconds",
+                wait.as_secs()
+            );
+            Some(wait)
         }
         Ok(Ok(_)) => None,
         Ok(Err(error)) if error.missing() => None,
@@ -329,8 +334,14 @@ async fn load_mapping<S: Source + Send + Sync + 'static>(
     }
 }
 
-async fn refresh_mapping<S: Source>(meta: &Meta<S>, path: &Path) -> bool {
-    match meta.refresh_mapping().await {
+async fn refresh_mapping<S: Source>(
+    meta: &Meta<S>,
+    path: &Path,
+    attempted: &watch::Sender<bool>,
+) -> bool {
+    let refreshed = meta.refresh_mapping().await;
+    attempted.send_replace(true);
+    match refreshed {
         Ok(FetchedMapping { entries, bytes }) => {
             eprintln!("{NAME}: the anime mapping has {entries} entries");
             let path = path.to_owned();
@@ -431,12 +442,11 @@ async fn mapping_loop<S: Source>(
     let mut retry = Backoff::new(anime::MAPPING_REFRESH);
     loop {
         mapping.tick().await;
-        if refresh_mapping(&meta, &path).await {
+        if refresh_mapping(&meta, &path, &attempted).await {
             retry.reset();
         } else {
             mapping.reset_after(retry.next());
         }
-        attempted.send_replace(true);
     }
 }
 

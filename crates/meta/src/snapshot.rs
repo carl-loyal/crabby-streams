@@ -86,16 +86,18 @@ pub enum SnapshotError {
     Io(io::Error),
     Format(serde_json::Error),
     Version(u32),
+    TooLarge(u64),
 }
 
 impl fmt::Display for SnapshotError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => write!(formatter, "the cache file cannot be used: {error}"),
-            Self::Format(error) => write!(formatter, "the cache file is not valid: {error}"),
+            Self::Io(error) => write!(formatter, "the file cannot be used: {error}"),
+            Self::Format(error) => write!(formatter, "the file is not valid: {error}"),
             Self::Version(format) => {
-                write!(formatter, "the cache file has the unknown format {format}")
+                write!(formatter, "the file has the unknown format {format}")
             }
+            Self::TooLarge(size) => write!(formatter, "the file is too large: {size} bytes"),
         }
     }
 }
@@ -268,7 +270,11 @@ impl<S: Source> Meta<S> {
     }
 
     pub fn load_mapping(&self, path: &Path) -> Result<SavedMapping, SnapshotError> {
-        let modified = fs::metadata(path)?
+        let file = fs::metadata(path)?;
+        if file.len() > crate::tmdb::MAX_MAPPING_BYTES {
+            return Err(SnapshotError::TooLarge(file.len()));
+        }
+        let modified = file
             .modified()?
             .duration_since(UNIX_EPOCH)
             .map_or(0, |age| i64::try_from(age.as_secs()).unwrap_or(i64::MAX));
