@@ -481,6 +481,7 @@ impl External {
         wait: Wait,
         now: i64,
     ) -> Option<Track> {
+        flight.as_ref()?;
         let flight_key = (opened.key, language, opened.release.identity.clone());
         if let Some(known) = self.scripts.get(&flight_key)
             && let Some(Ok(fetched)) = known.peek()

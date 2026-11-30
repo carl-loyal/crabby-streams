@@ -2284,6 +2284,32 @@ fn embedding_profile() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_client_without_external_subtitles_ignores_a_kept_download() {
+    let (client, _, downloads) = external_client().await;
+    client.harness.releases.dubbed.store(true, Ordering::SeqCst);
+    client.speaks(crabby_config::Language::De).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let german = external::index(crabby_config::Language::De);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(german));
+    let response = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Subtitles/{german}/Stream.vtt"),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+    let mut embed_only = embedding_profile();
+    embed_only["DeviceProfile"]["SubtitleProfiles"] = json!([{"Format": "srt", "Method": "Embed"}]);
+    let (_, source) = client.session(movie, &embed_only).await;
+    assert!(external_stream(&source).is_none());
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_whole_file_client_gets_the_external_subtitle_first() {
     let (client, _, downloads) = external_client().await;
     client.harness.releases.dubbed.store(true, Ordering::SeqCst);
