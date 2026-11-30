@@ -101,6 +101,12 @@ async fn the_views_hide_anime_unless_the_user_enables_it() {
             .await
             .contains(&"Anime Show".to_owned())
     );
+    assert!(
+        client
+            .names("/Items?searchTerm=anime&IncludeItemTypes=Series&Recursive=true")
+            .await
+            .is_empty()
+    );
     client
         .harness
         .auth
