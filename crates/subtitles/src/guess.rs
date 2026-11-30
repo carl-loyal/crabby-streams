@@ -635,11 +635,43 @@ pub fn guess_matches(video: &Video, guess: &Release, partial: bool) -> Matches {
     matches
 }
 
-pub fn release_matches(video: &Video, names: &[String], partial: bool) -> Matches {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guessed {
+    line: String,
+    release: Release,
+}
+
+pub fn guessed_names(names: &[String], kind: Kind) -> Vec<Guessed> {
     names
         .iter()
-        .map(|name| guess_matches(video, &Release::guess(name, video.kind), partial))
+        .map(|name| Guessed {
+            line: String::new(),
+            release: Release::guess(name, kind),
+        })
+        .collect()
+}
+
+pub fn guessed_lines(releases: &[String], kind: Kind) -> Vec<Guessed> {
+    releases
+        .iter()
+        .flat_map(|release| release.split(RELEASE_LINE))
+        .map(|line| {
+            let line = sanitize_release_group(line.trim());
+            let release = Release::guess(&line, kind);
+            Guessed { line, release }
+        })
+        .collect()
+}
+
+pub fn guessed_matches(video: &Video, guessed: &[Guessed], partial: bool) -> Matches {
+    guessed
+        .iter()
+        .map(|guessed| guess_matches(video, &guessed.release, partial))
         .fold(Matches::EMPTY, Matches::union)
+}
+
+pub fn release_matches(video: &Video, names: &[String], partial: bool) -> Matches {
+    guessed_matches(video, &guessed_names(names, video.kind), partial)
 }
 
 fn is_word(letter: Option<char>) -> bool {
@@ -678,27 +710,18 @@ pub fn group_inside(video: &Video, releases: &[String]) -> bool {
     })
 }
 
-pub fn updated_matches(video: &Video, releases: &[String]) -> Matches {
+pub fn updated_guessed_matches(video: &Video, guessed: &[Guessed]) -> Matches {
     let own = video
         .release
         .release_group
         .as_deref()
         .map(sanitize_release_group)
         .unwrap_or_default();
-    let mut matches = Matches::EMPTY;
-    for line in releases
-        .iter()
-        .flat_map(|release| release.split(RELEASE_LINE))
+    let mut matches = guessed_matches(video, guessed, false);
+    if !matches.contains(Match::ReleaseGroup)
+        && guessed.iter().any(|guessed| has_word(&guessed.line, &own))
     {
-        let sanitized = sanitize_release_group(line.trim());
-        matches = matches.union(guess_matches(
-            video,
-            &Release::guess(&sanitized, video.kind),
-            false,
-        ));
-        if !matches.contains(Match::ReleaseGroup) && has_word(&sanitized, &own) {
-            matches.insert(Match::ReleaseGroup);
-        }
+        matches.insert(Match::ReleaseGroup);
     }
     matches
 }
@@ -706,6 +729,10 @@ pub fn updated_matches(video: &Video, releases: &[String]) -> Matches {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn updated_matches(video: &Video, releases: &[String]) -> Matches {
+        updated_guessed_matches(video, &guessed_lines(releases, video.kind))
+    }
 
     #[test]
     fn a_release_group_inside_a_release_name_is_found() {

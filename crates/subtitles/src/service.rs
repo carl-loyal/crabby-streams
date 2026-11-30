@@ -8,7 +8,10 @@ use tokio::time::{Instant, timeout};
 
 use crate::Error;
 use crate::decode::{self, Subtitle};
-use crate::guess::{Release, group_inside, release_matches, updated_matches};
+use crate::guess::{
+    Guessed, Release, group_inside, guessed_lines, guessed_matches, guessed_names,
+    updated_guessed_matches,
+};
 use crate::matches::{Match, Matches};
 use crate::score::{Score, compute, minimum};
 use crate::video::{Kind, Video};
@@ -84,6 +87,39 @@ pub trait Provider: Send + Sync {
         candidate: &'a Candidate,
         video: &'a Video,
     ) -> BoxFuture<'a, Result<Subtitle, Error>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prepared {
+    pub candidate: Candidate,
+    kind: Kind,
+    guessed: Vec<Guessed>,
+}
+
+impl Prepared {
+    pub fn new(candidate: Candidate, kind: Kind) -> Self {
+        let guessed = guessed_of(&candidate, kind);
+        Self {
+            candidate,
+            kind,
+            guessed,
+        }
+    }
+}
+
+fn guessed_of(candidate: &Candidate, kind: Kind) -> Vec<Guessed> {
+    if candidate.source.updates_matches() {
+        guessed_lines(&candidate.releases, kind)
+    } else {
+        guessed_names(&candidate.releases, kind)
+    }
+}
+
+pub fn prepare(candidates: Vec<Candidate>, kind: Kind) -> Vec<Prepared> {
+    candidates
+        .into_iter()
+        .map(|candidate| Prepared::new(candidate, kind))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,12 +201,20 @@ pub(crate) async fn join_all<'a, T>(mut futures: Vec<BoxFuture<'a, T>>) -> Vec<T
     results.into_iter().flatten().collect()
 }
 
-pub fn score(query: &Query<'_>, candidate: Candidate) -> Scored {
+fn evaluate(query: &Query<'_>, prepared: &Prepared) -> (Matches, Score) {
     let video = query.video;
-    let releases = if candidate.source.updates_matches() {
-        updated_matches(video, &candidate.releases)
+    let candidate = &prepared.candidate;
+    let fresh;
+    let guessed = if prepared.kind == video.kind {
+        &prepared.guessed
     } else {
-        release_matches(video, &candidate.releases, false)
+        fresh = guessed_of(candidate, video.kind);
+        &fresh
+    };
+    let releases = if candidate.source.updates_matches() {
+        updated_guessed_matches(video, guessed)
+    } else {
+        guessed_matches(video, guessed, false)
     };
     let mut matches = candidate.matches.union(releases);
     if candidate.source.finds_groups_inside()
@@ -193,29 +237,37 @@ pub fn score(query: &Query<'_>, candidate: Candidate) -> Scored {
         Some(query.hearing_impaired),
         candidate.hearing_impaired,
     );
-    Scored {
-        candidate,
-        matches,
-        score,
-    }
+    (matches, score)
 }
 
-fn matches_the_episode(scored: &Scored) -> bool {
-    let matches = scored.matches;
-    let unverifiable_hash = matches.contains(Match::Hash) && !scored.candidate.hash_verifiable;
+fn matches_the_episode(matches: Matches, candidate: &Candidate) -> bool {
+    let unverifiable_hash = matches.contains(Match::Hash) && !candidate.hash_verifiable;
     unverifiable_hash
         || (matches.contains_all(EPISODE_NEEDS)
             && (matches.contains(Match::Series) || matches.contains(Match::ImdbId)))
 }
 
-pub fn rank(query: &Query<'_>, candidates: Vec<Candidate>, least: u32) -> Vec<Scored> {
+pub fn rank<'a>(
+    query: &Query<'_>,
+    candidates: impl IntoIterator<Item = &'a Prepared>,
+    least: u32,
+) -> Vec<Scored> {
     let episode = query.video.kind == Kind::Episode;
     let mut scored: Vec<Scored> = candidates
         .into_iter()
-        .filter(|candidate| candidate.language == query.language && !candidate.forced)
-        .map(|candidate| score(query, candidate))
-        .filter(|scored| scored.score.total >= least)
-        .filter(|scored| !episode || matches_the_episode(scored))
+        .filter(|prepared| {
+            prepared.candidate.language == query.language && !prepared.candidate.forced
+        })
+        .filter_map(|prepared| {
+            let (matches, score) = evaluate(query, prepared);
+            (score.total >= least
+                && (!episode || matches_the_episode(matches, &prepared.candidate)))
+            .then(|| Scored {
+                candidate: prepared.candidate.clone(),
+                matches,
+                score,
+            })
+        })
         .collect();
     scored.sort_by(|left, right| {
         (right.score.total, right.score.without_hash)
@@ -355,18 +407,19 @@ impl Service {
             .is_none_or(|provider| provider.paused_for() >= self.thresholds.deadline)
     }
 
-    pub fn rank(&self, query: &Query<'_>, candidates: &[Candidate]) -> Vec<Scored> {
-        rank(
-            query,
-            candidates.to_vec(),
-            self.thresholds.minimum(query.video.kind),
-        )
+    pub fn rank<'a>(
+        &self,
+        query: &Query<'_>,
+        candidates: impl IntoIterator<Item = &'a Prepared>,
+    ) -> Vec<Scored> {
+        rank(query, candidates, self.thresholds.minimum(query.video.kind))
     }
 
     pub async fn search(&self, query: &Query<'_>) -> Found {
         let collected = self.collect(query).await;
+        let prepared = prepare(collected.candidates, query.video.kind);
         Found {
-            scored: self.rank(query, &collected.candidates),
+            scored: self.rank(query, &prepared),
             failures: collected.failures,
         }
     }
@@ -539,6 +592,24 @@ mod tests {
         }
     }
 
+    fn rank_all(query: &Query<'_>, candidates: Vec<Candidate>, least: u32) -> Vec<Scored> {
+        rank(query, &prepare(candidates, query.video.kind), least)
+    }
+
+    #[test]
+    fn a_guess_for_another_kind_is_made_again() {
+        let video = episode();
+        let query = query(&video);
+        let release = "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP";
+        let candidates = vec![
+            candidate(SourceName::OpenSubtitles, "names", release),
+            candidate(SourceName::Subdl, "lines", release),
+        ];
+        let fresh = rank_all(&query, candidates.clone(), 0);
+        assert_eq!(rank(&query, &prepare(candidates, Kind::Movie), 0), fresh);
+        assert_eq!(fresh.len(), 2);
+    }
+
     fn query(video: &Video) -> Query<'_> {
         Query {
             video,
@@ -572,7 +643,7 @@ mod tests {
         let mut forced = exact.clone();
         forced.id = "forced".to_owned();
         forced.forced = true;
-        let ranked = rank(
+        let ranked = rank_all(
             &query,
             vec![other_group, wrong_episode, german, forced, exact],
             thresholds(Duration::from_secs(1)).minimum(Kind::Episode),
@@ -596,7 +667,7 @@ mod tests {
         let release = "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP";
         let first = candidate(SourceName::OpenSubtitles, "first", release);
         let second = candidate(SourceName::Subdl, "second", release);
-        let ranked = rank(&query, vec![first, second], 0);
+        let ranked = rank_all(&query, vec![first, second], 0);
         let ids: Vec<&str> = ranked
             .iter()
             .map(|scored| scored.candidate.id.as_str())
@@ -730,7 +801,7 @@ mod tests {
             thresholds(Duration::from_secs(10)),
         );
         let query = query(&video);
-        let ranked = rank(
+        let ranked = rank_all(
             &query,
             vec![
                 candidate(SourceName::Subdl, "first", release),
@@ -756,7 +827,7 @@ mod tests {
         broken.broken.clone_from(&ids);
         let service = Service::new(vec![Box::new(broken)], thresholds(Duration::from_secs(10)));
         let query = query(&video);
-        let ranked = rank(
+        let ranked = rank_all(
             &query,
             ids.iter()
                 .map(|id| candidate(SourceName::Subdl, id, release))

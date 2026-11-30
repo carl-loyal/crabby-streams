@@ -10,8 +10,8 @@ use crabby_meta::{ItemKey, Meta, Numbering, Source};
 use crabby_pipeline::{Flight, Flights};
 use crabby_sources::{Found, Identity};
 use crabby_subtitles::{
-    Candidate, Gestdown, Ids, Kind as VideoKind, OpenSubtitles, Provider, Query, Release, Scored,
-    Service, SourceName, SubSource, Subdl, TsukiHime, Video,
+    Gestdown, Ids, Kind as VideoKind, OpenSubtitles, Prepared, Provider, Query, Release, Scored,
+    Service, SourceName, SubSource, Subdl, TsukiHime, Video, prepare,
 };
 
 use crate::play::{Opened, SEARCH_LANGUAGE, absolute_number, year};
@@ -31,7 +31,7 @@ const WANTED_HEARING_IMPAIRED: bool = false;
 #[derive(Clone, Debug)]
 pub struct Searched {
     video: Video,
-    candidates: Vec<Candidate>,
+    candidates: Vec<Prepared>,
     at: i64,
     lifetime: i64,
 }
@@ -206,17 +206,13 @@ fn ranked(
 ) -> (Video, Vec<Scored>) {
     let video = with_release(searched, release);
     let mut paused: HashMap<SourceName, bool> = HashMap::new();
-    let usable: Vec<Candidate> = searched
-        .candidates
-        .iter()
-        .filter(|candidate| {
-            !*paused
-                .entry(candidate.source)
-                .or_insert_with(|| service.is_paused(candidate.source))
-        })
-        .cloned()
-        .collect();
-    let ranked = service.rank(&query(&video, language), &usable);
+    let usable = searched.candidates.iter().filter(|prepared| {
+        let source = prepared.candidate.source;
+        !*paused
+            .entry(source)
+            .or_insert_with(|| service.is_paused(source))
+    });
+    let ranked = service.rank(&query(&video, language), usable);
     (video, ranked)
 }
 
@@ -386,9 +382,14 @@ impl External {
                     .iter()
                     .map(|(_, error)| kept_for(error))
                     .fold(SEARCH_LIFETIME_SECONDS, i64::min);
+                let kind = video.kind;
+                let found = collected.candidates;
+                let candidates = tokio::task::spawn_blocking(move || prepare(found, kind))
+                    .await
+                    .map_err(|error| format!("the subtitle releases were not guessed: {error}"))?;
                 Ok(Arc::new(Searched {
                     video,
-                    candidates: collected.candidates,
+                    candidates,
                     at: now,
                     lifetime,
                 }))

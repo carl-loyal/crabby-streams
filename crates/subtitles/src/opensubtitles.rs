@@ -726,7 +726,8 @@ mod tests {
             language: Language::En,
             hearing_impaired: false,
         };
-        let ranked = crate::service::rank(&query, candidates(&video, answer), 0);
+        let prepared = crate::service::prepare(candidates(&video, answer), video.kind);
+        let ranked = crate::service::rank(&query, &prepared, 0);
         assert_eq!(
             ranked.first().map(|scored| scored.candidate.id.as_str()),
             Some("11")

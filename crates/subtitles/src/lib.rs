@@ -28,8 +28,8 @@ pub use matches::{Match, Matches};
 pub use opensubtitles::OpenSubtitles;
 pub use score::{Score, compute, maximum, minimum, weight};
 pub use service::{
-    BoxFuture, Candidate, Collected, Downloaded, Found, Provider, Query, Scored, Service,
-    SourceName, Thresholds, rank, read_download, score,
+    BoxFuture, Candidate, Collected, Downloaded, Found, Prepared, Provider, Query, Scored, Service,
+    SourceName, Thresholds, prepare, rank, read_download,
 };
 pub use subdl::Subdl;
 pub use subsource::SubSource;
