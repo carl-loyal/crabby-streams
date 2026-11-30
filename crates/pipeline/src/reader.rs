@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 
 use crate::spans::Spans;
 use crate::stop::Stop;
-use crate::window::{Chunk, Feed, Upstream};
+use crate::window::{Chunk, Feed, Parts, Upstream};
 use crate::{Cause, Error};
 
 const SKIP_BYTES: u64 = 1024 * 1024;
@@ -75,12 +75,17 @@ impl<U: Upstream> Reader<U> {
         if !self.feed.as_ref().is_some_and(|feed| self.usable(feed)) {
             self.feed = None;
             let _context = self.runtime.enter();
-            self.feed = Some(Feed::start_with_priority(
+            let parts = if self.record {
+                Parts::ShortFirst
+            } else {
+                Parts::Long
+            };
+            self.feed = Some(Feed::start_with_parts(
                 Arc::clone(&self.upstream),
                 Some(Arc::clone(&self.spans)),
                 (self.position, self.size),
                 media::READ_AHEAD_BYTES,
-                self.priority,
+                (self.priority, parts),
             ));
         }
         let feed = self.feed.as_mut().ok_or(Error::Stopped)?;

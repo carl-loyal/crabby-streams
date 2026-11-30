@@ -11,7 +11,7 @@ use crabby_usenet::{Connect, Media, Pool};
 
 use crate::Error;
 use crate::stop::Task;
-use crate::window::{Sink, Upstream};
+use crate::window::{Parts, Sink, Upstream};
 
 const MAX_FAILED_ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -19,6 +19,7 @@ const LONGEST_RATE_LIMIT_WAIT: Duration = Duration::from_secs(10);
 const FIRST_PART_BYTES: u64 = 1024 * 1024;
 const RAMP_UNREAD_DIVISOR: u64 = 2;
 const SHORT_PART_BYTES: u64 = 2 * 1024 * 1024;
+const FIRST_PART_LANES: usize = 1;
 
 #[derive(Clone, Debug)]
 pub struct Cdn {
@@ -91,13 +92,21 @@ impl Cdn {
     }
 }
 
-pub(crate) fn part_end(start: u64, at: u64, window: u64) -> u64 {
-    let length = if at.saturating_sub(start) < media::PROBE_BYTES {
-        SHORT_PART_BYTES
+pub(crate) fn part_end(start: u64, at: u64, window: u64, parts: Parts) -> u64 {
+    let length = if parts == Parts::ShortFirst && at.saturating_sub(start) < media::PROBE_BYTES {
+        SHORT_PART_BYTES.min(media::UPSTREAM_RANGE_BYTES)
     } else {
         media::UPSTREAM_RANGE_BYTES
     };
     at.saturating_add(length.min(window))
+}
+
+fn parallel_parts(lanes: usize, parts: Parts) -> usize {
+    match parts {
+        Parts::Long => lanes,
+        Parts::ShortFirst => lanes.saturating_sub(FIRST_PART_LANES),
+    }
+    .max(1)
 }
 
 impl Upstream for Cdn {
@@ -109,12 +118,13 @@ impl Upstream for Cdn {
         let window = sink.window();
         let priority = sink.priority();
         let start = sink.offset();
+        let parts = sink.parts();
         let first_end = start.saturating_add(FIRST_PART_BYTES.min(window)).min(end);
         ramped(
             sink,
             (first_end, end),
-            self.lanes.len().max(1),
-            |at| Ok(part_end(start, at, window)),
+            parallel_parts(self.lanes.len(), parts),
+            |at| Ok(part_end(start, at, window, parts)),
             |at, length, pieces| self.clone().part(at, length, pieces, priority),
         )
         .await

@@ -44,6 +44,12 @@ impl Reservation {
 
 type Item = Result<Chunk, Error>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Parts {
+    Long,
+    ShortFirst,
+}
+
 #[derive(Debug)]
 pub struct Sink {
     sender: mpsc::Sender<Item>,
@@ -52,6 +58,7 @@ pub struct Sink {
     offset: u64,
     end: u64,
     priority: Priority,
+    parts: Parts,
 }
 
 impl Sink {
@@ -65,6 +72,10 @@ impl Sink {
 
     pub(crate) fn window(&self) -> u64 {
         self.window
+    }
+
+    pub(crate) fn parts(&self) -> Parts {
+        self.parts
     }
 
     fn permits(&self, length: u64) -> u32 {
@@ -155,9 +166,19 @@ impl Feed {
     pub fn start_with_priority<U: Upstream>(
         upstream: Arc<U>,
         spans: Option<Arc<Spans>>,
-        (start, end): (u64, u64),
+        range: (u64, u64),
         window: u64,
         priority: Priority,
+    ) -> Self {
+        Self::start_with_parts(upstream, spans, range, window, (priority, Parts::Long))
+    }
+
+    pub(crate) fn start_with_parts<U: Upstream>(
+        upstream: Arc<U>,
+        spans: Option<Arc<Spans>>,
+        (start, end): (u64, u64),
+        window: u64,
+        (priority, parts): (Priority, Parts),
     ) -> Self {
         let end = end.min(upstream.size());
         let start = start.min(end);
@@ -173,6 +194,7 @@ impl Feed {
             offset: start,
             end,
             priority,
+            parts,
         };
         let task = Task::spawn(async move {
             if let Err(error) = run(upstream.as_ref(), spans.as_deref(), &mut sink).await {

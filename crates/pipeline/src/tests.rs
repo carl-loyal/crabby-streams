@@ -10,6 +10,7 @@ use tokio::runtime::Handle;
 use crabby_config::media;
 
 use crate::upstream::{ordered, part_end, ramped};
+use crate::window::Parts;
 use crate::{
     Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
     Transcoders, Upstream, near_end,
@@ -391,26 +392,37 @@ fn ramp() -> Arc<Ramp> {
 }
 
 #[test]
-fn the_parts_after_a_start_are_short_until_the_probe_size() {
+fn the_parts_of_a_probe_are_short_until_the_probe_size() {
     let start = 5 * media::UPSTREAM_RANGE_BYTES;
     let window = media::READ_AHEAD_BYTES;
-    let short = part_end(start, start, window) - start;
+    let probe = Parts::ShortFirst;
+    let short = part_end(start, start, window, probe) - start;
     assert!(short < media::UPSTREAM_RANGE_BYTES);
     let mut at = start;
     let mut short_parts = 0;
     while at - start < media::PROBE_BYTES {
-        let end = part_end(start, at, window);
+        let end = part_end(start, at, window, probe);
         assert_eq!(end - at, short);
         short_parts += 1;
         at = end;
     }
     assert!(short_parts > 1);
     assert_eq!(
-        part_end(start, at, window) - at,
+        part_end(start, at, window, probe) - at,
         media::UPSTREAM_RANGE_BYTES
     );
-    assert_eq!(part_end(start, at, short / 2) - at, short / 2);
-    assert_eq!(part_end(start, start, short / 2) - start, short / 2);
+    assert_eq!(part_end(start, at, short / 2, probe) - at, short / 2);
+    assert_eq!(part_end(start, start, short / 2, probe) - start, short / 2);
+}
+
+#[test]
+fn other_reads_keep_long_parts_after_a_start() {
+    let start = 5 * media::UPSTREAM_RANGE_BYTES;
+    let window = media::READ_AHEAD_BYTES;
+    assert_eq!(
+        part_end(start, start, window, Parts::Long) - start,
+        media::UPSTREAM_RANGE_BYTES
+    );
 }
 
 #[tokio::test]
