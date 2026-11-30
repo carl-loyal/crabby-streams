@@ -873,6 +873,14 @@ async fn keyword_errors_hide_titles_for_a_short_time() {
         .search("x", Language::En, true, NOW)
         .await
         .expect("hits");
+    let flags: Vec<(u32, bool)> = visible
+        .iter()
+        .filter_map(|hit| match hit {
+            SearchHit::Title(summary) => Some((summary.id(), summary.anime)),
+            SearchHit::Person { .. } => None,
+        })
+        .collect();
+    assert_eq!(flags, vec![(1, true), (2, false)]);
     assert_eq!(titles(visible), vec![1, 2]);
 }
 

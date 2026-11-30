@@ -183,8 +183,8 @@ async fn a_library_lists_its_titles_with_sort_filters_and_pages() {
         ["Brave Test"]
     );
     assert_eq!(
-        client.names(&format!("{base}&SearchTerm=arrival")).await,
-        ["Arrival Test"]
+        client.names(&format!("{base}&SearchTerm=brave")).await,
+        ["Brave Test"]
     );
     assert_eq!(
         client
@@ -596,21 +596,30 @@ async fn a_library_search_finds_titles_of_its_kind_that_no_list_has() {
         )
         .await
         .expect("the user");
+    let anime_search = "searchTerm=anime&IncludeItemTypes=Series,Episode&Recursive=true";
     assert_eq!(
         client
-            .names(&format!("/Items?ParentId={anime}&searchTerm=anime"))
+            .names(&format!("/Items?ParentId={anime}&{anime_search}"))
             .await,
-        ["Anime Show"]
+        ["Anime Film", "Anime Show"]
     );
-    assert!(
+    assert_eq!(
         client
-            .names(&format!("/Items?ParentId={shows}&searchTerm=anime"))
-            .await
-            .is_empty()
+            .names(&format!("/Search/Hints?ParentId={anime}&{anime_search}"))
+            .await,
+        ["Anime Film", "Anime Show"]
     );
+    for parent in [&movies, &shows] {
+        assert!(
+            client
+                .names(&format!("/Items?ParentId={parent}&searchTerm=anime"))
+                .await
+                .is_empty()
+        );
+    }
     assert_eq!(
         client.names("/Items?searchTerm=anime").await,
-        ["Anime Show"]
+        ["Anime Film", "Anime Show"]
     );
 }
 

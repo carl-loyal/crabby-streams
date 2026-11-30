@@ -890,7 +890,11 @@ impl<S: Source> Meta<S> {
                 SearchHit::Person { .. } => None,
             })
             .collect();
-        self.classify(&mut titles, now, |_| true).await;
+        self.classify(&mut titles, now, |item| {
+            self.indexed(item.key)
+                .is_none_or(|known| known.english().anime)
+        })
+        .await;
         let mut classified = titles.into_iter();
         for hit in &mut hits {
             if let SearchHit::Title(summary) = hit

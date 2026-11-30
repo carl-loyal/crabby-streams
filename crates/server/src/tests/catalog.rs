@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 pub const ARRIVAL: u32 = 101;
 pub const BRAVE: u32 = 102;
 pub const FARAWAY_FILM: u32 = 103;
+pub const ANIME_FILM: u32 = 104;
 pub const COASTLINE: u32 = 201;
 pub const FARAWAY_SERIES: u32 = 202;
 pub const ANIME_SHOW: u32 = 301;
@@ -111,7 +112,10 @@ fn search(query: &[(&str, &str)]) -> Value {
         .find(|(name, _)| *name == "query")
         .map(|(_, value)| value.to_lowercase())
         .unwrap_or_default();
+    let mut anime_film = movie(ANIME_FILM, "Anime Film", &[16], "2016-08-26");
+    anime_film["original_language"] = json!("ja");
     let mut found: Vec<Value> = [
+        anime_film,
         movie(ARRIVAL, "Arrival Test", &[878], "2016-11-11"),
         show(ANIME_SHOW, "Anime Show", &[16], "ja", "2021-04-01"),
         movie(FARAWAY_FILM, "Faraway Film", &[18], "2018-05-04"),

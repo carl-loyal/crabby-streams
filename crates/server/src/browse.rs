@@ -202,10 +202,6 @@ fn in_library(parent: Option<ItemKey>, library: LibraryKind) -> bool {
     }
 }
 
-fn in_search(library: Option<LibraryKind>, summary: &Summary) -> bool {
-    library.is_none_or(|library| crabby_meta::library_for(summary) == library)
-}
-
 fn visible_libraries(viewer: &Viewer) -> Vec<LibraryKind> {
     LibraryKind::ALL
         .into_iter()
@@ -577,24 +573,61 @@ impl<'a, B: Backend> Context<'a, B> {
             })
     }
 
-    async fn found(&self, term: &str, types: &Types, library: Option<LibraryKind>) -> Vec<Value> {
+    async fn found(&self, term: &str, types: &Types) -> Vec<Value> {
         let dto = self.dto();
         self.search(term)
             .await
             .into_iter()
             .filter_map(|hit| match hit {
-                SearchHit::Title(summary)
-                    if types.wants_title(summary.kind()) && in_search(library, &summary) =>
-                {
+                SearchHit::Title(summary) if types.wants_title(summary.kind()) => {
                     Some(dto.title(&summary))
                 }
-                SearchHit::Person { id, name, profile }
-                    if library.is_none() && types.named("person") =>
-                {
+                SearchHit::Person { id, name, profile } if types.named("person") => {
                     Some(dto.person_hit(id, &name, profile.as_deref()))
                 }
                 _ => None,
             })
+            .collect()
+    }
+
+    async fn library_search(
+        &self,
+        term: &str,
+        library: LibraryKind,
+        kind: Option<Kind>,
+    ) -> Vec<Summary> {
+        let fits = |summary: &Summary| {
+            kind.is_none_or(|kind| kind == summary.kind())
+                && crabby_meta::library_for(summary) == library
+        };
+        let remote = self
+            .search(term)
+            .await
+            .into_iter()
+            .filter_map(|hit| match hit {
+                SearchHit::Title(summary) if fits(&summary) => Some(*summary),
+                _ => None,
+            });
+        let query = Query {
+            search: Some(term.to_owned()),
+            kind,
+            ..Query::default()
+        };
+        let local = self
+            .meta()
+            .user_libraries(
+                &[library],
+                self.language(),
+                &self.marked_titles(),
+                &query,
+                self.now,
+            )
+            .await
+            .items;
+        let mut seen = HashSet::new();
+        remote
+            .chain(local)
+            .filter(|summary| seen.insert(summary.key))
             .collect()
     }
 
@@ -620,11 +653,18 @@ impl<'a, B: Backend> Context<'a, B> {
                     let Some(kind) = types.title_kind() else {
                         return (Vec::new(), 0);
                     };
+                    let kind = library_kind(library, kind);
                     if let Some(term) = params.text("searchterm") {
-                        return params.window(self.found(term, &types, Some(library)).await);
+                        let dto = self.dto();
+                        let found = self
+                            .library_search(term, library, kind)
+                            .await
+                            .iter()
+                            .map(|summary| dto.title(summary))
+                            .collect();
+                        return params.window(found);
                     }
-                    self.titles(params, &[library], library_kind(library, kind), None)
-                        .await
+                    self.titles(params, &[library], kind, None).await
                 }
                 Some(ItemKey::Show(show)) => {
                     let found = if types.named("episode") {
@@ -658,7 +698,7 @@ impl<'a, B: Backend> Context<'a, B> {
             if !types.wants_search() {
                 return (Vec::new(), 0);
             }
-            return params.window(self.found(term, &types, None).await);
+            return params.window(self.found(term, &types).await);
         }
         let Some(kind) = types.title_kind() else {
             return self.marked(params, &types).await;
@@ -945,15 +985,24 @@ pub async fn search_hints<B: Backend>(
     };
     let people = params.flag("includepeople").unwrap_or(true) && library.is_none();
     let media = params.flag("includemedia").unwrap_or(true);
-    let found = match params.text("searchterm") {
-        Some(term) => context.search(term).await,
-        None => Vec::new(),
+    let found = match (params.text("searchterm"), library) {
+        (None, _) => Vec::new(),
+        (Some(term), None) => context.search(term).await,
+        (Some(term), Some(library)) => match types.title_kind() {
+            Some(kind) if media && visible_libraries(&viewer).contains(&library) => context
+                .library_search(term, library, library_kind(library, kind))
+                .await
+                .into_iter()
+                .map(|summary| SearchHit::Title(Box::new(summary)))
+                .collect(),
+            _ => Vec::new(),
+        },
     };
     let hints: Vec<Value> = found
         .iter()
         .filter_map(|hit| match hit {
             SearchHit::Title(summary)
-                if media && types.wants_title(summary.kind()) && in_search(library, summary) =>
+                if media && (library.is_some() || types.wants_title(summary.kind())) =>
             {
                 let (type_name, folder) = match summary.kind() {
                     Kind::Movie => ("Movie", false),
