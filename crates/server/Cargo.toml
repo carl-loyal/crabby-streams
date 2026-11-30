@@ -26,6 +26,7 @@ hyper = { version = "1.13.0", default-features = false, features = [
   "http1",
   "server",
 ] }
+listenfd = "1.0.2"
 hyper-util = { version = "0.1.21", default-features = false, features = [
   "service",
   "tokio",

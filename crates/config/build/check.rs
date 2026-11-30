@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use url::{Host, Url};
 
@@ -9,6 +9,7 @@ use crate::schema::{Addon, Indexer, ProfileSet, Settings};
 use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
 const MAX_CODE_LIFETIME_SECONDS: u64 = 600;
+const MAX_SOCKET_PATH_BYTES: usize = 107;
 const MEDIA_SERVER_PRODUCT: &str = "Jellyfin-Server";
 const INDEXER_MANAGER_PRODUCT: &str = "Prowlarr";
 const MOVIE_GUIDE: &str = "radarr";
@@ -268,18 +269,31 @@ pub fn check(settings: &Settings, guides: Option<&Path>) -> Vec<String> {
     problems.0
 }
 
+fn socket_path(listen: &str) -> bool {
+    let mut components = Path::new(listen).components();
+    listen.len() <= MAX_SOCKET_PATH_BYTES
+        && !listen.ends_with('/')
+        && listen.bytes().all(|byte| byte.is_ascii_graphic())
+        && components.next() == Some(Component::RootDir)
+        && components.next().is_some()
+        && components.all(|component| matches!(component, Component::Normal(_)))
+}
+
 fn check_listen(problems: &mut Problems, listen: &str) {
     let valid = match listen.parse::<SocketAddr>() {
         Ok(SocketAddr::V4(address)) => address.port() != 0,
         Ok(SocketAddr::V6(address)) => {
             address.port() != 0 && address.scope_id() == 0 && address.flowinfo() == 0
         }
-        Err(_) => false,
+        Err(_) => socket_path(listen),
     };
     problems.require(
         valid,
         "listen",
-        format!("{listen:?} must be an address with a port that is not 0 and no IPv6 scope"),
+        format!(
+            "{listen:?} must be an address with a port that is not 0 and no IPv6 scope, \
+             or the absolute path of a Unix socket with at most {MAX_SOCKET_PATH_BYTES} bytes"
+        ),
     );
 }
 

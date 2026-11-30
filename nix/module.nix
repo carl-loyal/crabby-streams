@@ -80,6 +80,20 @@ in
       '';
     };
 
+    listen = lib.mkOption {
+      type = lib.types.nonEmptyListOf lib.types.str;
+      default = [ settings.listen ];
+      defaultText = lib.literalExpression "[ package.settings.listen ]";
+      example = [
+        "127.0.0.1:8096"
+        "/run/crabby-streams.sock"
+      ];
+      description = ''
+        The addresses and the Unix socket paths of the server. Systemd opens
+        these sockets and keeps them open when the server restarts.
+      '';
+    };
+
     fonts = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [
@@ -103,11 +117,21 @@ in
       }
     ];
 
+    systemd.sockets.crabby-streams = {
+      description = "Sockets of the crabby-streams media server";
+      wantedBy = [ "sockets.target" ];
+      listenStreams = cfg.listen;
+    };
+
     systemd.services.crabby-streams = {
       description = "Debrid media server with a Jellyfin API";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
+      requires = [ "crabby-streams.socket" ];
+      after = [
+        "network-online.target"
+        "crabby-streams.socket"
+      ];
 
       environment.FONTCONFIG_FILE = fontConfig;
 

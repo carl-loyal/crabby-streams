@@ -33,6 +33,12 @@ pub struct Addon {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listen {
+    Tcp(std::net::SocketAddr),
+    Unix(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileSet {
     pub en_1080p: &'static str,
     pub en_2160p: &'static str,

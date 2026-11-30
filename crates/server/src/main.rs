@@ -8,6 +8,7 @@ mod items;
 mod jellyfin;
 mod link;
 mod listen;
+mod listeners;
 mod marks;
 mod play;
 mod playback;
@@ -39,12 +40,12 @@ use crabby_meta::{
 use crabby_sources::Resolver;
 use crabby_store::Store;
 use crabby_usenet::{NewsServer, Pool};
-use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
 use crate::app::{App, Backend};
+use crate::listeners::Listeners;
 use crate::routes::Routes;
 
 const NAME: &str = env!("CARGO_PKG_NAME");
@@ -66,7 +67,9 @@ Usage: crabby-streams [--help | --version]
 crabby-streams is a media server with a Jellyfin API.
 
 The build settings set all values. Systemd gives the secrets in the
-credentials directory and keeps the database in the state directory.
+credentials directory, keeps the database in the state directory and
+keeps the images in the cache directory. Systemd can also give the
+sockets for the connections.
 
 Options:
   --help     Show this help text.
@@ -93,11 +96,14 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let result = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
+    let result = listeners::passed()
         .map_err(Box::<dyn Error>::from)
-        .and_then(|runtime| runtime.block_on(serve()));
+        .and_then(|passed| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(serve(passed))
+        });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -530,7 +536,7 @@ async fn cleanup_loop<H: crabby_sources::Http>(resolver: Arc<Resolver<H>>) {
     }
 }
 
-async fn serve() -> Result<(), Box<dyn Error>> {
+async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
     crabby_media::init()?;
     if media::ENCODER == Encoder::Qsv {
         match crabby_media::hardware() {
@@ -582,7 +588,13 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             crabby_config::media::CDN_CONNECTIONS,
         )?),
     );
-    let listener = TcpListener::bind(crabby_config::LISTEN).await?;
+    let from_systemd = !passed.is_empty();
+    let listeners = Listeners::open(passed, crabby_config::LISTEN).await?;
+    if from_systemd {
+        eprintln!("{NAME}: listens on the sockets from systemd: {listeners}");
+    } else {
+        eprintln!("{NAME}: listens on {listeners}");
+    }
     let mut terminate = signal(SignalKind::terminate())?;
     let (stop, stop_receiver) = watch::channel(false);
     let app = App::<Production> {
@@ -614,7 +626,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         let _ = stop.send(true);
     });
     let server = listen::serve(
-        listener,
+        listeners,
         router(app),
         &listen::LIMITS,
         stop_receiver.clone(),

@@ -114,6 +114,14 @@ fn socket_address(text: &str) -> String {
     format!("::std::net::SocketAddr::new({host}, {})", address.port())
 }
 
+fn listen(text: &str) -> String {
+    if text.starts_with('/') {
+        format!("crate::Listen::Unix({text:?})")
+    } else {
+        format!("crate::Listen::Tcp({})", socket_address(text))
+    }
+}
+
 fn indexers(indexers: &[Indexer]) -> String {
     let items: Vec<String> = indexers
         .iter()
@@ -160,11 +168,7 @@ fn profile_set(set: &ProfileSet) -> String {
 
 pub fn emit(settings: &Settings, roots: &[String]) -> String {
     let mut code = Code::default();
-    code.constant(
-        "LISTEN",
-        "::std::net::SocketAddr",
-        socket_address(&settings.listen),
-    );
+    code.constant("LISTEN", "crate::Listen", listen(&settings.listen));
     code.url("PUBLIC_URL", &settings.public_url);
     code.text("SERVER_NAME", &settings.server_name);
     code.number("MAX_CONNECTIONS", "usize", settings.max_connections);

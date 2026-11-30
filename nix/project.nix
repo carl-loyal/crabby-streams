@@ -328,6 +328,12 @@ let
     (settingsRefusal "german-profile-for-english" {
       trash.profiles.movie.en-1080p = "german-hd-bluray-web";
     } invalidSetting)
+    (settingsRefusal "relative-socket" {
+      listen = "run/crabby-streams.sock";
+    } "or the absolute path of a Unix socket with at most 107 bytes")
+    (settingsRefusal "socket-parent" {
+      listen = "/run/../crabby-streams.sock";
+    } "or the absolute path of a Unix socket with at most 107 bytes")
     (settingsRefusal "anime-profile-for-series" {
       trash.profiles.series.en-1080p = "anime-remux-1080p";
     } invalidSetting)

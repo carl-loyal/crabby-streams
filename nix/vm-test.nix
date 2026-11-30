@@ -100,6 +100,7 @@ let
       });
 
   secretValues = builtins.attrValues secrets;
+  unixSocket = "/run/crabby-streams.sock";
 in
 (pkgs.testers.runNixOSTest {
   name = "crabby-streams-module";
@@ -124,6 +125,10 @@ in
       inherit package;
       credentials = secretFiles;
       fonts = [ pkgs.dejavu_fonts ];
+      listen = [
+        "127.0.0.1:8096"
+        unixSocket
+      ];
     };
   };
 
@@ -138,6 +143,12 @@ in
     assert health == "Healthy", health
     info = machine.succeed("curl -sf http://127.0.0.1:8096/System/Info/Public")
     assert "ServerName" in info, info
+    over_unix = machine.succeed("curl -sf --unix-socket ${unixSocket} http://localhost/health")
+    assert over_unix == "Healthy", over_unix
+    machine.succeed(
+        "journalctl -u crabby-streams"
+        " | grep -q 'listens on the sockets from systemd: 127.0.0.1:8096, ${unixSocket}'"
+    )
 
     machine.wait_until_succeeds(
         "journalctl -u crabby-streams | grep -q 'the anime mapping has 1 entries'"
@@ -200,6 +211,14 @@ in
     )
     machine.wait_for_open_port(8096)
     machine.succeed("curl -sf http://127.0.0.1:8096/health")
+
+    machine.succeed("systemctl stop crabby-streams.service")
+    machine.succeed("systemctl is-active crabby-streams.socket")
+    started = machine.succeed(
+        "curl -sf --max-time 120 --unix-socket ${unixSocket} http://localhost/health"
+    )
+    assert started == "Healthy", started
+    machine.succeed("systemctl is-active crabby-streams.service")
 
     journal = machine.succeed("journalctl -b --no-pager")
     for secret in ${builtins.toJSON secretValues}:

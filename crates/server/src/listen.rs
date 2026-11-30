@@ -14,9 +14,10 @@ use hyper::service::Service as _;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
+
+use crate::listeners::{Accepted, Listeners};
 use tokio::time::{Instant, Sleep};
 
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
@@ -213,7 +214,12 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopping| *stopping).await;
 }
 
-async fn connect(stream: TcpStream, router: Router, limits: &Limits, stop: watch::Receiver<bool>) {
+async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    stream: S,
+    router: Router,
+    limits: &Limits,
+    stop: watch::Receiver<bool>,
+) {
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())
@@ -244,7 +250,7 @@ async fn connect(stream: TcpStream, router: Router, limits: &Limits, stop: watch
 }
 
 pub async fn serve(
-    listener: TcpListener,
+    mut listeners: Listeners,
     router: Router,
     limits: &'static Limits,
     stop: watch::Receiver<bool>,
@@ -260,11 +266,11 @@ pub async fn serve(
             break;
         };
         let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
+            accepted = listeners.accept() => accepted,
             () = stopped(stop.clone()) => break,
         };
-        let stream = match accepted {
-            Ok((stream, _)) => stream,
+        let accepted = match accepted {
+            Ok(accepted) => accepted,
             Err(error) if dropped(&error) => continue,
             Err(error) => {
                 eprintln!("{}: a connection cannot be accepted: {error}", crate::NAME);
@@ -272,23 +278,35 @@ pub async fn serve(
                 continue;
             }
         };
-        let _ = stream.set_nodelay(true);
         let router = router.clone();
         let stop = stop.clone();
-        connections.spawn(async move {
-            connect(stream, router, limits, stop).await;
-            drop(permit);
-        });
+        match accepted {
+            Accepted::Tcp(stream) => {
+                let _ = stream.set_nodelay(true);
+                connections.spawn(async move {
+                    connect(stream, router, limits, stop).await;
+                    drop(permit);
+                });
+            }
+            Accepted::Unix(stream) => {
+                connections.spawn(async move {
+                    connect(stream, router, limits, stop).await;
+                    drop(permit);
+                });
+            }
+        }
         while connections.try_join_next().is_some() {}
     }
-    drop(listener);
+    drop(listeners);
     while connections.join_next().await.is_some() {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listeners::{Listener, bind_unix};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream, UnixStream};
 
     const TEST_LIMITS: Limits = Limits {
         connections: 1,
@@ -304,7 +322,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
         let address = listener.local_addr().expect("an address");
         let (stop, receiver) = watch::channel(false);
-        tokio::spawn(serve(listener, router, &TEST_LIMITS, receiver));
+        tokio::spawn(serve(
+            Listeners::new(vec![Listener::Tcp(listener)]),
+            router,
+            &TEST_LIMITS,
+            receiver,
+        ));
         (address, stop)
     }
 
@@ -444,11 +467,62 @@ mod tests {
         assert!(received < LARGE_BODY_BYTES);
     }
 
+    async fn answered<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) -> String {
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("a request");
+        let mut answer = String::new();
+        tokio::time::timeout(WAIT, stream.read_to_string(&mut answer))
+            .await
+            .expect("an answer in time")
+            .expect("an answer");
+        answer
+    }
+
+    #[tokio::test]
+    async fn tcp_and_unix_listeners_answer_and_a_stale_socket_is_replaced() {
+        let path = std::env::temp_dir().join(format!("crabby-listen-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        drop(std::os::unix::net::UnixListener::bind(&path).expect("a stale socket"));
+        let unix = bind_unix(&path).await.expect("a Unix listener");
+        let mode = std::fs::metadata(&path).expect("the socket").permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o660
+        );
+        let busy = bind_unix(&path).await.err().map(|error| error.kind());
+        assert_eq!(busy, Some(io::ErrorKind::AddrInUse));
+        let tcp = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a TCP listener");
+        let address = tcp.local_addr().expect("an address");
+        let listeners = Listeners::new(vec![Listener::Tcp(tcp), Listener::Unix(unix)]);
+        assert!(listeners.to_string().ends_with(&path.display().to_string()));
+        let (stop, receiver) = watch::channel(false);
+        let limits = Box::leak(Box::new(Limits {
+            connections: 2,
+            ..TEST_LIMITS
+        }));
+        tokio::spawn(serve(listeners, small(), limits, receiver));
+        let over_unix = answered(UnixStream::connect(&path).await.expect("a connection")).await;
+        assert!(over_unix.ends_with("ok"), "{over_unix}");
+        let over_tcp = answered(TcpStream::connect(address).await.expect("a connection")).await;
+        assert!(over_tcp.ends_with("ok"), "{over_tcp}");
+        stop.send(true).expect("the stop");
+        std::fs::remove_file(&path).expect("the removed socket");
+    }
+
     #[tokio::test]
     async fn a_stop_ends_the_server() {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
         let (stop, receiver) = watch::channel(false);
-        let server = tokio::spawn(serve(listener, small(), &TEST_LIMITS, receiver));
+        let server = tokio::spawn(serve(
+            Listeners::new(vec![Listener::Tcp(listener)]),
+            small(),
+            &TEST_LIMITS,
+            receiver,
+        ));
         stop.send(true).expect("the stop");
         tokio::time::timeout(WAIT, server)
             .await
