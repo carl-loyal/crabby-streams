@@ -419,6 +419,8 @@ dependencies = [
  "crabby-parse",
  "flate2",
  "lzma-rust2",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

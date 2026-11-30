@@ -37,6 +37,10 @@ const HTTPS: &str = "https";
 const HTTPS_PORT: u16 = 443;
 const ROOT_PATH: &str = "/";
 const JSON: &str = "application/json";
+const PYTHON_ITEM_SEPARATOR: &[u8] = b", ";
+const PYTHON_KEY_SEPARATOR: &[u8] = b": ";
+const PYTHON_PRINTABLE: std::ops::RangeInclusive<char> = ' '..='~';
+const UTF16_UNITS: usize = 2;
 const FORM: &str = "application/x-www-form-urlencoded";
 const IDENTITY: &str = "identity";
 const DOTNET_CIPHERS: &str = concat!(
@@ -639,6 +643,15 @@ impl<'a> Request<'a> {
         Ok(self.body(Bytes::from(body), HeaderValue::from_static(JSON)))
     }
 
+    pub fn python_json<T: Serialize + ?Sized>(self, value: &T) -> Result<Self, Error> {
+        let mut body = Vec::new();
+        let mut serializer = serde_json::Serializer::with_formatter(&mut body, PythonFormatter);
+        value
+            .serialize(&mut serializer)
+            .map_err(|error| Error::Encode(error.to_string()))?;
+        Ok(self.body(Bytes::from(body), HeaderValue::from_static(JSON)))
+    }
+
     pub fn form(self, pairs: &[(&str, &str)]) -> Self {
         let body = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(pairs)
@@ -1017,6 +1030,59 @@ impl Anonymous {
     }
 }
 
+struct PythonFormatter;
+
+impl serde_json::ser::Formatter for PythonFormatter {
+    fn begin_array_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            writer.write_all(PYTHON_ITEM_SEPARATOR)
+        }
+    }
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            writer.write_all(PYTHON_ITEM_SEPARATOR)
+        }
+    }
+
+    fn begin_object_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+    ) -> std::io::Result<()> {
+        writer.write_all(PYTHON_KEY_SEPARATOR)
+    }
+
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        let mut units = [0_u16; UTF16_UNITS];
+        for letter in fragment.chars() {
+            if PYTHON_PRINTABLE.contains(&letter) {
+                writer.write_all(letter.encode_utf8(&mut [0; 4]).as_bytes())?;
+            } else {
+                for unit in letter.encode_utf16(&mut units) {
+                    write!(writer, "\\u{unit:04x}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Credentialed {
     clients: Vec<(Persona, wreq::Client)>,
     origins: Vec<(Origin, Persona)>,
@@ -1103,6 +1169,20 @@ impl Credentialed {
             Placement::Query(INDEXER_KEY_PARAMETER),
             AddressOrder::indexer(&key.indexer),
         )
+    }
+
+    pub fn subtitles(
+        bases: &[&str],
+        secret: Secret,
+        placement: Placement,
+        headers: SubtitleHeaders,
+    ) -> Result<Self, Error> {
+        let persona = Persona::SubtitleManager(headers);
+        let origins = bases
+            .iter()
+            .map(|base| Ok((Origin::of_base(base)?, persona)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        Self::new(origins, secret, placement, AddressOrder::Sequential)
     }
 
     pub fn oidc(client_secret: Secret) -> Result<Self, Error> {

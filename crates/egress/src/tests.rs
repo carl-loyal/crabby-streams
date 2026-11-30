@@ -2124,6 +2124,77 @@ async fn a_session_request_sends_the_key_and_the_token() {
 }
 
 #[tokio::test]
+async fn a_python_json_body_uses_the_separators_and_escapes_of_python() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once_raw(listener, ok_response());
+    #[derive(serde::Serialize)]
+    struct Login {
+        username: &'static str,
+        list: [u8; 2],
+    }
+    let client = replaced_client(address, Placement::Header("api-key"));
+    client
+        .post(&format!("http://{address}/api/v1/login"))
+        .expect("allowed")
+        .python_json(&Login {
+            username: "caf\u{e9} \u{1f600}\u{7f}\"\\",
+            list: [1, 2],
+        })
+        .expect("encode the body")
+        .send()
+        .await
+        .expect("get the response");
+    let request = request.await.expect("read the request");
+    let (head, body) = request.split_once(HEAD_END).expect("a full head");
+    assert_eq!(
+        body,
+        r#"{"username": "caf\u00e9 \ud83d\ude00\u007f\"\\", "list": [1, 2]}"#
+    );
+    assert!(
+        head.contains("\r\nContent-Type: application/json\r\n"),
+        "{head}"
+    );
+}
+
+#[test]
+fn a_subtitle_client_reaches_only_its_bases() {
+    let client = Credentialed::subtitles(
+        &[
+            "https://api.example.org/api/v1",
+            "https://www.example.org/download/",
+        ],
+        Secret::from(SECRET.to_owned()),
+        Placement::Header("Api-Key"),
+        SubtitleHeaders::Replaced,
+    )
+    .expect("make the client");
+    let persona = Some(Persona::SubtitleManager(SubtitleHeaders::Replaced));
+    assert_eq!(
+        client.persona("https://api.example.org/api/v1/subtitles"),
+        persona
+    );
+    assert_eq!(
+        client.persona("https://www.example.org/download/ABC/subfile/a.srt"),
+        persona
+    );
+    assert_eq!(client.persona("https://www.example.org/api/v1/login"), None);
+    assert_eq!(
+        client.persona("https://other.example.org/api/v1/subtitles"),
+        None
+    );
+    assert_eq!(client.address_order(), AddressOrder::Sequential);
+    assert!(matches!(
+        Credentialed::subtitles(
+            &["http://api.example.org/api/v1"],
+            Secret::from(SECRET.to_owned()),
+            Placement::Header("Api-Key"),
+            SubtitleHeaders::Replaced,
+        ),
+        Err(Error::InsecureScheme)
+    ));
+}
+
+#[tokio::test]
 async fn a_query_key_with_replaced_headers_sends_no_other_header() {
     let (listener, address) = listen(ALLOWED_ADDRESS).await;
     let request = answer_once_raw(listener, ok_response());

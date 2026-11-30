@@ -11,6 +11,8 @@ crabby-egress.workspace = true
 crabby-parse.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

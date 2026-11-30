@@ -3,12 +3,14 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use crabby_config::Language;
+use crabby_config::credentials::SubtitleKeys;
 use crabby_media::{DeviceProfile, Kind, MediaInfo, Script, StreamInfo, TextFormat, same_language};
 use crabby_meta::{ItemKey, Meta, Source};
 use crabby_pipeline::{Flight, Flights};
 use crabby_sources::{Found, Identity};
 use crabby_subtitles::{
-    Candidate, Ids, Kind as VideoKind, Query, Release, Scored, Service, SourceName, Video,
+    Candidate, Ids, Kind as VideoKind, OpenSubtitles, Provider, Query, Release, Scored, Service,
+    SourceName, Video,
 };
 
 use crate::play::{Opened, SEARCH_LANGUAGE, absolute_number, year};
@@ -52,6 +54,15 @@ pub struct External {
     service: Arc<Service>,
     searches: Flights<(ItemKey, Language), Arc<Searched>, String>,
     scripts: Flights<(ItemKey, Language, Identity), Arc<Fetched>, String>,
+}
+
+pub fn providers(keys: SubtitleKeys) -> Result<Vec<Box<dyn Provider>>, crabby_subtitles::Error> {
+    let mut providers: Vec<Box<dyn Provider>> = Vec::new();
+    let opensubtitles = &crabby_config::subtitles::OPENSUBTITLES;
+    if let Some(login) = keys.opensubtitles.filter(|_| opensubtitles.enabled) {
+        providers.push(Box::new(OpenSubtitles::new(opensubtitles, login)?));
+    }
+    Ok(providers)
 }
 
 pub fn index(language: Language) -> usize {

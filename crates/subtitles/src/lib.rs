@@ -2,6 +2,7 @@ mod decode;
 mod guess;
 mod limits;
 mod matches;
+mod opensubtitles;
 mod score;
 mod service;
 mod video;
@@ -18,6 +19,7 @@ pub use guess::{
 };
 pub use limits::Limits;
 pub use matches::{Match, Matches};
+pub use opensubtitles::OpenSubtitles;
 pub use score::{Score, compute, maximum, minimum, weight};
 pub use service::{
     BoxFuture, Candidate, Collected, Downloaded, Found, Provider, Query, Scored, Service,

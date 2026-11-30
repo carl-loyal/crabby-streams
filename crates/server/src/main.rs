@@ -619,6 +619,7 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
         &credentials.storage_key,
     )?);
     crabby_egress::check_roots()?;
+    let subtitle_sources = external::providers(credentials.subtitles)?;
     let egress = Egress::new(credentials.oidc_client_secret)?;
     let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
     let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));
@@ -662,7 +663,7 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
         meta: Arc::clone(&meta),
         play: Arc::new(play::Playback::new(Arc::new(releases), Arc::clone(&store))),
         subtitles: Arc::new(external::External::new(crabby_subtitles::Service::new(
-            Vec::new(),
+            subtitle_sources,
             crabby_subtitles::Thresholds::from_settings(),
         ))),
         stop: stop_receiver.clone(),
