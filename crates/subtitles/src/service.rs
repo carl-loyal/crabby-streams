@@ -13,6 +13,7 @@ use crate::matches::{Match, Matches};
 use crate::score::{Score, compute, minimum};
 use crate::video::{Kind, Video};
 
+const FORCED_MARK: &str = "forced";
 const EPISODE_NEEDS: Matches = Matches::of(&[Match::Season, Match::Episode]);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -42,7 +43,7 @@ impl SourceName {
 pub struct Query<'a> {
     pub video: &'a Video,
     pub language: Language,
-    pub hearing_impaired: Option<bool>,
+    pub hearing_impaired: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +82,12 @@ pub struct Scored {
 #[derive(Debug, Default)]
 pub struct Found {
     pub scored: Vec<Scored>,
+    pub failures: Vec<(SourceName, Error)>,
+}
+
+#[derive(Debug, Default)]
+pub struct Collected {
+    pub candidates: Vec<Candidate>,
     pub failures: Vec<(SourceName, Error)>,
 }
 
@@ -153,7 +160,7 @@ pub fn score(query: &Query<'_>, candidate: Candidate) -> Scored {
         matches,
         candidate.hash_verifiable,
         video,
-        query.hearing_impaired,
+        Some(query.hearing_impaired),
         candidate.hearing_impaired,
     );
     Scored {
@@ -188,12 +195,32 @@ pub fn rank(query: &Query<'_>, candidates: Vec<Candidate>, least: u32) -> Vec<Sc
 }
 
 fn episode_entry(names: &[String], video: &Video) -> Option<usize> {
-    let season = video.season?;
     let episode = video.episode?;
-    names.iter().position(|name| {
-        let guess = Release::guess(name, Kind::Episode);
-        guess.seasons.contains(&season) && guess.episodes.contains(&episode)
-    })
+    let guesses: Vec<Release> = names
+        .iter()
+        .map(|name| Release::guess(name, Kind::Episode))
+        .collect();
+    let seasonless = |wanted: Option<u32>| {
+        guesses.iter().position(|guess| {
+            guess.seasons.is_empty()
+                && wanted.is_some_and(|wanted| guess.episodes.contains(&wanted))
+        })
+    };
+    guesses
+        .iter()
+        .position(|guess| {
+            guess.episodes.contains(&episode)
+                && video
+                    .season
+                    .is_some_and(|season| guess.seasons.contains(&season))
+        })
+        .or_else(|| seasonless(video.absolute_episode))
+        .or_else(|| seasonless(Some(episode)))
+}
+
+fn is_forced_name(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    stem.to_ascii_lowercase().ends_with(FORCED_MARK)
 }
 
 pub fn read_download(bytes: &[u8], video: &Video) -> Result<Subtitle, Error> {
@@ -203,7 +230,7 @@ pub fn read_download(bytes: &[u8], video: &Video) -> Result<Subtitle, Error> {
     }
     let entries: Vec<_> = decode::zip_entries(&bytes)?
         .into_iter()
-        .filter(|entry| decode::is_subtitle_name(&entry.name))
+        .filter(|entry| decode::is_subtitle_name(&entry.name) && !is_forced_name(&entry.name))
         .collect();
     let chosen = match entries.as_slice() {
         [] => return Err(Error::Archive("the archive has no subtitle")),
@@ -239,7 +266,7 @@ impl Service {
             .map(AsRef::as_ref)
     }
 
-    pub async fn search(&self, query: &Query<'_>) -> Found {
+    pub async fn collect(&self, query: &Query<'_>) -> Collected {
         let deadline = self.thresholds.deadline;
         let searches = self
             .providers
@@ -260,30 +287,54 @@ impl Service {
                 search
             })
             .collect();
-        let mut found = Found::default();
-        let mut candidates = Vec::new();
+        let mut collected = Collected::default();
         for (name, result) in join_all(searches).await {
             match result {
-                Ok(list) => candidates.extend(list),
-                Err(error) => found.failures.push((name, error)),
+                Ok(list) => collected.candidates.extend(list),
+                Err(error) => collected.failures.push((name, error)),
             }
         }
-        found.scored = rank(query, candidates, self.thresholds.minimum(query.video.kind));
-        found
+        collected
+    }
+
+    pub fn rank(&self, query: &Query<'_>, candidates: &[Candidate]) -> Vec<Scored> {
+        rank(
+            query,
+            candidates.to_vec(),
+            self.thresholds.minimum(query.video.kind),
+        )
+    }
+
+    pub async fn search(&self, query: &Query<'_>) -> Found {
+        let collected = self.collect(query).await;
+        Found {
+            scored: self.rank(query, &collected.candidates),
+            failures: collected.failures,
+        }
     }
 
     pub async fn download(&self, scored: Vec<Scored>, video: &Video) -> Result<Downloaded, Found> {
         let deadline = self.thresholds.deadline;
         let mut failures = Vec::new();
+        let mut stopped: Vec<SourceName> = Vec::new();
         for choice in scored {
             let source = choice.candidate.source;
+            if stopped.contains(&source) {
+                continue;
+            }
             let Some(provider) = self.provider(source) else {
+                stopped.push(source);
                 failures.push((source, Error::UnknownSource));
                 continue;
             };
-            let result = timeout(deadline, provider.download(&choice.candidate, video))
-                .await
-                .unwrap_or(Err(Error::TimedOut));
+            let paused = provider.paused_for();
+            let result = if paused >= deadline {
+                Err(Error::Paused(paused))
+            } else {
+                timeout(deadline, provider.download(&choice.candidate, video))
+                    .await
+                    .unwrap_or(Err(Error::TimedOut))
+            };
             match result {
                 Ok(subtitle) => {
                     return Ok(Downloaded {
@@ -292,7 +343,12 @@ impl Service {
                         failures,
                     });
                 }
-                Err(error) => failures.push((source, error)),
+                Err(error) => {
+                    if error.stops_source() {
+                        stopped.push(source);
+                    }
+                    failures.push((source, error));
+                }
             }
         }
         Err(Found {
@@ -313,6 +369,7 @@ mod tests {
     const CUES: &str = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
     const ARCHIVE: &[u8] = include_bytes!("../tests/data/subtitles.zip");
     const BLOCKS_XZ: &[u8] = include_bytes!("../tests/data/blocks.srt.xz");
+    const SEASONLESS: &[u8] = include_bytes!("../tests/data/seasonless.zip");
 
     struct Fake {
         name: SourceName,
@@ -417,7 +474,7 @@ mod tests {
         Query {
             video,
             language: Language::En,
-            hearing_impaired: Some(false),
+            hearing_impaired: false,
         }
     }
 
@@ -569,6 +626,53 @@ mod tests {
         video.kind = Kind::Movie;
         let any = read_download(ARCHIVE, &video).expect("the first subtitle");
         assert!(any.text.contains("First line 1"));
+    }
+
+    #[test]
+    fn a_seasonless_archive_gives_the_episode_and_skips_forced_files() {
+        let mut video = episode();
+        let second = read_download(SEASONLESS, &video).expect("the second episode");
+        assert!(second.text.contains("Episode two\r\n"), "{}", second.text);
+        video.season = Some(3);
+        video.absolute_episode = Some(27);
+        let absolute = read_download(SEASONLESS, &video).expect("the absolute episode");
+        assert!(
+            absolute.text.contains("Episode twenty-seven"),
+            "{}",
+            absolute.text
+        );
+        video.kind = Kind::Movie;
+        let first = read_download(SEASONLESS, &video).expect("the first file");
+        assert!(first.text.contains("Episode one"), "{}", first.text);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_download_skips_a_stopped_source() {
+        let video = episode();
+        let release = "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP";
+        let mut paused = Fake::new(SourceName::Subdl, Vec::new());
+        paused.paused = Duration::from_secs(60);
+        let good = Fake::new(SourceName::Gestdown, Vec::new());
+        let service = Service::new(
+            vec![Box::new(paused), Box::new(good)],
+            thresholds(Duration::from_secs(10)),
+        );
+        let query = query(&video);
+        let ranked = rank(
+            &query,
+            vec![
+                candidate(SourceName::Subdl, "first", release),
+                candidate(SourceName::Subdl, "second", release),
+                candidate(SourceName::Gestdown, "good", release),
+            ],
+            0,
+        );
+        let downloaded = service.download(ranked, &video).await.expect("a subtitle");
+        assert_eq!(downloaded.scored.candidate.id, "good");
+        assert!(matches!(
+            downloaded.failures.as_slice(),
+            [(SourceName::Subdl, Error::Paused(_))]
+        ));
     }
 
     #[test]

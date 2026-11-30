@@ -55,7 +55,18 @@ impl Limits {
         &self,
         request: impl Fn() -> Result<Request<'a>, crabby_egress::Error>,
     ) -> Result<Response, Error> {
+        self.send(false, request).await
+    }
+
+    async fn send<'a>(
+        &self,
+        counted: bool,
+        request: impl Fn() -> Result<Request<'a>, crabby_egress::Error>,
+    ) -> Result<Response, Error> {
         let _permit = self.concurrent.acquire().await.map_err(|_| Error::Closed)?;
+        if counted {
+            self.take_download()?;
+        }
         Ok(send_limited(&self.windows(), request).await?)
     }
 
@@ -70,8 +81,7 @@ impl Limits {
         &self,
         request: impl Fn() -> Result<Request<'a>, crabby_egress::Error>,
     ) -> Result<Response, Error> {
-        self.take_download()?;
-        self.request(request).await
+        self.send(true, request).await
     }
 
     pub fn pause(&self, duration: Duration) {

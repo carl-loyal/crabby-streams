@@ -1,5 +1,5 @@
 use crabby_parse::{
-    Detection, Flavor, QualityModel, Source, parse_episode_title, parse_movie_title,
+    Detection, Flavor, QualityModel, Source, parse_episode_title, parse_movie_title, parse_quality,
     parse_release_group,
 };
 
@@ -33,6 +33,10 @@ pub enum SourceGroup {
     DiskHd,
     DiskSd,
     Web,
+    Camera,
+    Telesync,
+    Telecine,
+    Workprint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -216,9 +220,11 @@ fn source_group(source: Source) -> Option<SourceGroup> {
         Source::WebDl | Source::WebRip => Some(SourceGroup::Web),
         Source::Bluray => Some(SourceGroup::DiskHd),
         Source::Dvd => Some(SourceGroup::DiskSd),
-        Source::Unknown | Source::Cam | Source::Telesync | Source::Telecine | Source::Workprint => {
-            None
-        }
+        Source::Cam => Some(SourceGroup::Camera),
+        Source::Telesync => Some(SourceGroup::Telesync),
+        Source::Telecine => Some(SourceGroup::Telecine),
+        Source::Workprint => Some(SourceGroup::Workprint),
+        Source::Unknown => None,
     }
 }
 
@@ -258,8 +264,12 @@ fn from_episode(name: &str) -> Option<Release> {
         parsed.title_info.title_without_year.clone()
     };
     let mut episodes = positive(&parsed.episodes);
+    let mut seasons = positive(&parsed.seasons);
     if episodes.is_empty() {
         episodes = positive(&parsed.absolute_episodes);
+        if !episodes.is_empty() {
+            seasons.clear();
+        }
     }
     let mut release = Release {
         titles: if title.is_empty() {
@@ -270,7 +280,7 @@ fn from_episode(name: &str) -> Option<Release> {
         year: u32::try_from(parsed.title_info.year)
             .ok()
             .filter(|year| *year > 0),
-        seasons: positive(&parsed.seasons),
+        seasons,
         episodes,
         release_group: parsed.release_group.clone(),
         ..Release::default()
@@ -338,7 +348,7 @@ fn release_start(tokens: &[&str]) -> usize {
                     .iter()
                     .any(|marker| token.eq_ignore_ascii_case(marker))
         })
-        .map_or(0, |(index, _)| index)
+        .map_or(tokens.len(), |(index, _)| index)
 }
 
 fn trailing_digits_removed(token: &str) -> &str {
@@ -394,12 +404,23 @@ impl Release {
             Kind::Movie => from_movie(name),
             Kind::Episode => from_episode(name).or_else(|| from_movie(name)),
         };
-        let mut release = parsed.unwrap_or_default();
+        let all = tokens(name);
+        let start = release_start(&all);
+        let mut release = parsed.unwrap_or_else(|| {
+            let mut fallback = Release {
+                titles: Some(all[..start].join(" "))
+                    .filter(|title| !title.is_empty())
+                    .into_iter()
+                    .collect(),
+                ..Release::default()
+            };
+            quality(&mut fallback, &parse_quality(flavor, name));
+            fallback
+        });
         if release.release_group.is_none() {
             release.release_group = parse_release_group(flavor, name);
         }
-        let all = tokens(name);
-        let tail = &all[release_start(&all)..];
+        let tail = &all[start..];
         release.video_codec = first_of(tail, &VIDEO_CODECS, false);
         release.audio_codec = first_of(tail, &AUDIO_CODECS, true);
         release.streaming_service = streaming_service(tail);
@@ -586,8 +607,8 @@ mod tests {
     fn episode_video(name: &str) -> Video {
         Video {
             kind: Kind::Episode,
-            series: "The Expanse".to_owned(),
-            title: "Dulcinea".to_owned(),
+            series: "Sintel Stories".to_owned(),
+            title: "Arrival".to_owned(),
             season: Some(1),
             episode: Some(1),
             year: Some(2015),
@@ -610,10 +631,10 @@ mod tests {
     #[test]
     fn sanitize_follows_subliminal() {
         assert_eq!(
-            sanitize("Marvel's Agents (of) S.H.I.E.L.D. - Pilot"),
-            "marvels agents of s h i e l d pilot"
+            sanitize("Agent's Tears (of) S.T.E.E.L. - Pilot"),
+            "agents tears of s t e e l pilot"
         );
-        assert_eq!(sanitize("  Mr.   Robot "), "mr robot");
+        assert_eq!(sanitize("  Mr.   Bunny "), "mr bunny");
     }
 
     #[test]
@@ -626,10 +647,10 @@ mod tests {
     #[test]
     fn an_episode_release_name_gives_the_guessit_fields() {
         let release = Release::guess(
-            "The.Expanse.S01E01.Dulcinea.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb",
+            "Sintel.Stories.S01E01.Arrival.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb",
             Kind::Episode,
         );
-        assert_eq!(release.titles, ["The Expanse"]);
+        assert_eq!(release.titles, ["Sintel Stories"]);
         assert_eq!(release.seasons, [1]);
         assert_eq!(release.episodes, [1]);
         assert_eq!(release.release_group.as_deref(), Some("NTb"));
@@ -667,6 +688,38 @@ mod tests {
     }
 
     #[test]
+    fn a_movie_name_without_a_year_keeps_its_title_and_quality() {
+        let release = Release::guess("Big.Buck.Bunny.1080p.BluRay.x264-GROUP", Kind::Movie);
+        assert_eq!(release.titles, ["Big Buck Bunny"]);
+        assert_eq!(release.year, None);
+        assert_eq!(release.source, Some(SourceGroup::DiskHd));
+        assert_eq!(release.resolution, Some(1080));
+        assert_eq!(release.release_group.as_deref(), Some("GROUP"));
+        let video = movie_video("Big.Buck.Bunny.2008.1080p.BluRay.x264-GROUP");
+        let matches = guess_matches(&video, &release, false);
+        assert!(matches.contains(Match::Title));
+        assert!(matches.contains(Match::Source));
+        assert!(matches.contains(Match::ReleaseGroup));
+    }
+
+    #[test]
+    fn a_name_without_release_words_has_no_tags() {
+        let release = Release::guess("The Ultimate Gift", Kind::Movie);
+        assert_eq!(release.edition, None);
+        assert_eq!(release.titles, ["The Ultimate Gift"]);
+    }
+
+    #[test]
+    fn a_camera_source_removes_the_release_group() {
+        let video = movie_video("Big.Buck.Bunny.2008.1080p.BluRay.x264-GROUP");
+        let camera = Release::guess("Big.Buck.Bunny.2008.CAM.x264-GROUP", Kind::Movie);
+        assert_eq!(camera.source, Some(SourceGroup::Camera));
+        let matches = guess_matches(&video, &camera, false);
+        assert!(!matches.contains(Match::ReleaseGroup));
+        assert!(!matches.contains(Match::Source));
+    }
+
+    #[test]
     fn a_resolution_alone_is_no_source() {
         let release = Release::guess("Big.Buck.Bunny.2008.1080p.x264-GROUP", Kind::Movie);
         assert_eq!(release.source, None);
@@ -675,7 +728,7 @@ mod tests {
 
     #[test]
     fn the_same_episode_release_matches_like_bazarr() {
-        let name = "The.Expanse.S01E01.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb";
+        let name = "Sintel.Stories.S01E01.1080p.AMZN.WEB-DL.DDP5.1.H.264-NTb";
         let video = episode_video(name);
         let matches = guess_matches(&video, &Release::guess(name, Kind::Episode), false);
         assert_eq!(
@@ -698,27 +751,30 @@ mod tests {
 
     #[test]
     fn a_release_group_without_the_same_source_does_not_match() {
-        let video = episode_video("The.Expanse.S01E01.1080p.WEB-DL.H.264-NTb");
-        let guess = Release::guess("The.Expanse.S01E01.720p.HDTV.x264-NTb", Kind::Episode);
+        let video = episode_video("Sintel.Stories.S01E01.1080p.WEB-DL.H.264-NTb");
+        let guess = Release::guess("Sintel.Stories.S01E01.720p.HDTV.x264-NTb", Kind::Episode);
         let matches = guess_matches(&video, &guess, false);
         assert!(!matches.contains(Match::ReleaseGroup));
         assert!(!matches.contains(Match::Source));
-        let unknown = Release::guess("The.Expanse.S01E01.1080p.x264-NTb", Kind::Episode);
+        let unknown = Release::guess("Sintel.Stories.S01E01.1080p.x264-NTb", Kind::Episode);
         assert!(guess_matches(&video, &unknown, false).contains(Match::ReleaseGroup));
     }
 
     #[test]
     fn equivalent_release_groups_match() {
-        let video = episode_video("The.Expanse.S01E01.720p.HDTV.x264-LOL");
-        let guess = Release::guess("The.Expanse.S01E01.720p.HDTV.x264-DIMENSION", Kind::Episode);
+        let video = episode_video("Sintel.Stories.S01E01.720p.HDTV.x264-LOL");
+        let guess = Release::guess(
+            "Sintel.Stories.S01E01.720p.HDTV.x264-DIMENSION",
+            Kind::Episode,
+        );
         assert!(guess_matches(&video, &guess, false).contains(Match::ReleaseGroup));
     }
 
     #[test]
     fn a_multi_episode_release_matches_its_lowest_episode() {
-        let video = episode_video("The.Expanse.S01E01.1080p.WEB-DL.H.264-NTb");
+        let video = episode_video("Sintel.Stories.S01E01.1080p.WEB-DL.H.264-NTb");
         let guess = Release::guess(
-            "The.Expanse.S01E01E02.1080p.WEB-DL.H.264-NTb",
+            "Sintel.Stories.S01E01E02.1080p.WEB-DL.H.264-NTb",
             Kind::Episode,
         );
         assert!(guess_matches(&video, &guess, false).contains(Match::Episode));
@@ -726,8 +782,8 @@ mod tests {
 
     #[test]
     fn a_partial_guess_does_not_count_a_missing_year() {
-        let video = episode_video("The.Expanse.S01E01.1080p.WEB-DL.H.264-NTb");
-        let guess = Release::guess("The.Expanse.S01E01", Kind::Episode);
+        let video = episode_video("Sintel.Stories.S01E01.1080p.WEB-DL.H.264-NTb");
+        let guess = Release::guess("Sintel.Stories.S01E01", Kind::Episode);
         assert!(guess_matches(&video, &guess, false).contains(Match::Year));
         assert!(!guess_matches(&video, &guess, true).contains(Match::Year));
     }

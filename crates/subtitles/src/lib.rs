@@ -20,8 +20,8 @@ pub use limits::Limits;
 pub use matches::{Match, Matches};
 pub use score::{Score, compute, maximum, minimum, weight};
 pub use service::{
-    BoxFuture, Candidate, Downloaded, Found, Provider, Query, Scored, Service, SourceName,
-    Thresholds, rank, read_download, score,
+    BoxFuture, Candidate, Collected, Downloaded, Found, Provider, Query, Scored, Service,
+    SourceName, Thresholds, rank, read_download, score,
 };
 pub use video::{Ids, Kind, Video};
 
@@ -57,6 +57,19 @@ impl fmt::Display for Error {
             Self::Closed => formatter.write_str("the source is closed"),
             Self::UnknownSource => formatter.write_str("the source is not enabled"),
         }
+    }
+}
+
+impl Error {
+    pub const fn stops_source(&self) -> bool {
+        matches!(
+            self,
+            Self::Paused(_)
+                | Self::TimedOut
+                | Self::QuotaReached
+                | Self::Closed
+                | Self::UnknownSource
+        )
     }
 }
 

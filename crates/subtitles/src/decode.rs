@@ -35,6 +35,18 @@ const ZIP_ENCRYPTED_FLAG: u16 = 1;
 const ZIP_STORED: u16 = 0;
 const ZIP_DEFLATED: u16 = 8;
 const ZIP64_MARK: u32 = u32::MAX;
+const ZIP_END_COUNT: usize = 10;
+const ZIP_END_DIRECTORY: usize = 16;
+const ZIP_CENTRAL_FLAGS: usize = 8;
+const ZIP_CENTRAL_METHOD: usize = 10;
+const ZIP_CENTRAL_COMPRESSED: usize = 20;
+const ZIP_CENTRAL_SIZE: usize = 24;
+const ZIP_CENTRAL_NAME_LENGTH: usize = 28;
+const ZIP_CENTRAL_EXTRA_LENGTH: usize = 30;
+const ZIP_CENTRAL_COMMENT_LENGTH: usize = 32;
+const ZIP_CENTRAL_LOCAL_OFFSET: usize = 42;
+const ZIP_LOCAL_NAME_LENGTH: usize = 26;
+const ZIP_LOCAL_EXTRA_LENGTH: usize = 28;
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const BROKEN_ZIP: Error = Error::Archive("the zip archive is broken");
 const BROKEN_XZ: Error = Error::Archive("the xz stream is broken");
@@ -52,6 +64,7 @@ const XZ_LZMA2_FILTER: u64 = 0x21;
 const XZ_LZMA2_PROPERTY_BYTES: u64 = 1;
 const XZ_LARGEST_DICTIONARY_CODE: u8 = 40;
 const XZ_DICTIONARY_BASE_SHIFT: u32 = 11;
+const XZ_LONGEST_BLOCKS: usize = 1024;
 const VARINT_PAYLOAD: u8 = 0x7f;
 const VARINT_MORE: u8 = 0x80;
 const VARINT_SHIFT: u32 = 7;
@@ -198,11 +211,12 @@ fn zip_end(bytes: &[u8]) -> Option<usize> {
 
 pub fn zip_entries(bytes: &[u8]) -> Result<Vec<ZipEntry>, Error> {
     let end = zip_end(bytes).ok_or(Error::Archive("the zip archive has no directory"))?;
-    let count = index(number16(bytes, end + 10).ok_or(BROKEN_ZIP)?).ok_or(BROKEN_ZIP)?;
+    let count = index(number16(bytes, end + ZIP_END_COUNT).ok_or(BROKEN_ZIP)?).ok_or(BROKEN_ZIP)?;
     if count > LONGEST_ZIP_ENTRIES {
         return Err(Error::Archive("the zip archive has too many files"));
     }
-    let mut at = index(number32(bytes, end + 16).ok_or(BROKEN_ZIP)?).ok_or(BROKEN_ZIP)?;
+    let mut at =
+        index(number32(bytes, end + ZIP_END_DIRECTORY).ok_or(BROKEN_ZIP)?).ok_or(BROKEN_ZIP)?;
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         if number32(bytes, at) != Some(ZIP_CENTRAL_SIGNATURE) {
@@ -210,14 +224,14 @@ pub fn zip_entries(bytes: &[u8]) -> Result<Vec<ZipEntry>, Error> {
         }
         let field16 = |offset| number16(bytes, at + offset).ok_or(BROKEN_ZIP);
         let field32 = |offset| number32(bytes, at + offset).ok_or(BROKEN_ZIP);
-        let flags = field16(8)?;
-        let method = field16(10)?;
-        let compressed = field32(20)?;
-        let size = field32(24)?;
-        let name_bytes = usize::from(field16(28)?);
-        let extra_bytes = usize::from(field16(30)?);
-        let comment_bytes = usize::from(field16(32)?);
-        let local_offset = field32(42)?;
+        let flags = field16(ZIP_CENTRAL_FLAGS)?;
+        let method = field16(ZIP_CENTRAL_METHOD)?;
+        let compressed = field32(ZIP_CENTRAL_COMPRESSED)?;
+        let size = field32(ZIP_CENTRAL_SIZE)?;
+        let name_bytes = usize::from(field16(ZIP_CENTRAL_NAME_LENGTH)?);
+        let extra_bytes = usize::from(field16(ZIP_CENTRAL_EXTRA_LENGTH)?);
+        let comment_bytes = usize::from(field16(ZIP_CENTRAL_COMMENT_LENGTH)?);
+        let local_offset = field32(ZIP_CENTRAL_LOCAL_OFFSET)?;
         let name_start = at + ZIP_CENTRAL_BYTES;
         let name = bytes
             .get(name_start..name_start + name_bytes)
@@ -248,8 +262,8 @@ pub fn zip_extract(bytes: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, Error> {
     if number32(bytes, at) != Some(ZIP_LOCAL_SIGNATURE) {
         return Err(BROKEN_ZIP);
     }
-    let name_bytes = usize::from(number16(bytes, at + 26).ok_or(BROKEN_ZIP)?);
-    let extra_bytes = usize::from(number16(bytes, at + 28).ok_or(BROKEN_ZIP)?);
+    let name_bytes = usize::from(number16(bytes, at + ZIP_LOCAL_NAME_LENGTH).ok_or(BROKEN_ZIP)?);
+    let extra_bytes = usize::from(number16(bytes, at + ZIP_LOCAL_EXTRA_LENGTH).ok_or(BROKEN_ZIP)?);
     let start = at + ZIP_LOCAL_BYTES + name_bytes + extra_bytes;
     let data = bytes
         .get(start..start + entry.compressed)
@@ -310,7 +324,7 @@ pub fn xz(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let check_bytes = XZ_CHECK_BYTES[usize::from(check_type)];
     let mut output = Vec::new();
     let mut at = XZ_HEADER_BYTES;
-    loop {
+    for _ in 0..XZ_LONGEST_BLOCKS {
         let size_code = *bytes.get(at).ok_or(BROKEN_XZ)?;
         if size_code == XZ_INDEX_INDICATOR {
             return Ok(output);
@@ -353,6 +367,7 @@ pub fn xz(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         let consumed = data.len() - reader.into_inner().len();
         at = data_start + padded(consumed) + check_bytes;
     }
+    Err(Error::Archive("the xz stream has too many blocks"))
 }
 
 pub fn unpack(bytes: &[u8]) -> Result<Vec<u8>, Error> {
