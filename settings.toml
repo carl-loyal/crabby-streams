@@ -141,7 +141,7 @@ write-stall-ms = 300000
 
 [subtitles]
 search-deadline-ms = 10000
-minimum-score-episode = 90
+minimum-score-episode = 85
 minimum-score-movie = 70
 
 [subtitles.opensubtitles]

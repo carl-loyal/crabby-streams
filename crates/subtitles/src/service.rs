@@ -619,6 +619,25 @@ mod tests {
     }
 
     #[test]
+    fn an_exact_episode_of_another_release_reaches_the_default_minimum() {
+        let video = episode();
+        let query = query(&video);
+        let other = candidate(
+            SourceName::TsukiHime,
+            "other",
+            "Sintel.Stories.S01E02.HDTV.x264-OTHER",
+        );
+        let default = Thresholds::from_settings().minimum(Kind::Episode);
+        let ranked = rank_all(&query, vec![other.clone()], default);
+        assert_eq!(ranked.len(), 1);
+        let strict = Thresholds {
+            minimum_episode_percent: 90,
+            ..Thresholds::from_settings()
+        };
+        assert!(rank_all(&query, vec![other], strict.minimum(Kind::Episode)).is_empty());
+    }
+
+    #[test]
     fn ranking_follows_the_bazarr_score() {
         let video = episode();
         let query = query(&video);
