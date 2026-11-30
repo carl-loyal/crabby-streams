@@ -584,6 +584,24 @@ async fn a_library_search_finds_titles_of_its_kind_that_no_list_has() {
             .await
             .is_empty()
     );
+    let search = format!("/Items?ParentId={movies}&searchTerm=faraway");
+    assert_eq!(
+        client.names(&format!("{search}&Years=2018")).await,
+        ["Faraway Film"]
+    );
+    assert!(
+        client
+            .names(&format!("{search}&Years=2017"))
+            .await
+            .is_empty()
+    );
+    let paged = client
+        .get(&format!(
+            "/Items?ParentId={movies}&searchTerm=t&SortBy=SortName&StartIndex=1&Limit=1"
+        ))
+        .await;
+    assert_eq!(paged["TotalRecordCount"], json!(2));
+    assert_eq!(paged["Items"][0]["Name"], json!("Brave Test"));
     client
         .harness
         .auth

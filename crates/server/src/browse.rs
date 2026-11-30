@@ -8,7 +8,7 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use crabby_config::Language;
 use crabby_meta::{
-    Episode, Genre, ItemKey, Kind, LibraryKind, Meta, Query, SearchHit, Sort, Source, Summary,
+    Episode, Genre, ItemKey, Kind, LibraryKind, Meta, Page, Query, SearchHit, Sort, Source, Summary,
 };
 use serde_json::{Value, json};
 
@@ -592,26 +592,33 @@ impl<'a, B: Backend> Context<'a, B> {
 
     async fn library_search(
         &self,
+        params: &Params,
         term: &str,
         library: LibraryKind,
         kind: Option<Kind>,
-    ) -> Vec<Summary> {
+    ) -> Page {
         let fits = |summary: &Summary| {
             kind.is_none_or(|kind| kind == summary.kind())
                 && crabby_meta::library_for(summary) == library
         };
-        let remote = self
+        let remote: Vec<Summary> = self
             .search(term)
             .await
             .into_iter()
             .filter_map(|hit| match hit {
                 SearchHit::Title(summary) if fits(&summary) => Some(*summary),
                 _ => None,
-            });
+            })
+            .collect();
         let query = Query {
             search: Some(term.to_owned()),
             kind,
-            ..Query::default()
+            ..self.query(params)
+        };
+        let unpaged = Query {
+            start: 0,
+            limit: None,
+            ..query.clone()
         };
         let local = self
             .meta()
@@ -619,16 +626,24 @@ impl<'a, B: Backend> Context<'a, B> {
                 &[library],
                 self.language(),
                 &self.marked_titles(),
-                &query,
+                &unpaged,
                 self.now,
             )
             .await
             .items;
         let mut seen = HashSet::new();
-        remote
-            .chain(local)
+        let merged: Vec<&Summary> = remote
+            .iter()
+            .chain(&local)
             .filter(|summary| seen.insert(summary.key))
-            .collect()
+            .collect();
+        crabby_meta::filter_page(
+            merged,
+            &Query {
+                search: None,
+                ..query
+            },
+        )
     }
 
     async fn listing(&self, params: &Params) -> (Vec<Value>, usize) {
@@ -655,14 +670,16 @@ impl<'a, B: Backend> Context<'a, B> {
                     };
                     let kind = library_kind(library, kind);
                     if let Some(term) = params.text("searchterm") {
+                        let found = self.library_search(params, term, library, kind).await;
                         let dto = self.dto();
-                        let found = self
-                            .library_search(term, library, kind)
-                            .await
-                            .iter()
-                            .map(|summary| dto.title(summary))
-                            .collect();
-                        return params.window(found);
+                        return (
+                            found
+                                .items
+                                .iter()
+                                .map(|summary| dto.title(summary))
+                                .collect(),
+                            found.total,
+                        );
                     }
                     self.titles(params, &[library], kind, None).await
                 }
@@ -990,8 +1007,9 @@ pub async fn search_hints<B: Backend>(
         (Some(term), None) => context.search(term).await,
         (Some(term), Some(library)) => match types.title_kind() {
             Some(kind) if media && visible_libraries(&viewer).contains(&library) => context
-                .library_search(term, library, library_kind(library, kind))
+                .library_search(&params, term, library, library_kind(library, kind))
                 .await
+                .items
                 .into_iter()
                 .map(|summary| SearchHit::Title(Box::new(summary)))
                 .collect(),
