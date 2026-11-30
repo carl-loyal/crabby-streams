@@ -2248,6 +2248,21 @@ async fn a_weak_subtitle_is_not_offered_beside_a_readable_one() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
+    let embedded = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.vtt"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+            .await
+            .expect("a body"),
+        axum::body::to_bytes(embedded.into_body(), BODY_LIMIT)
+            .await
+            .expect("a body")
+    );
     assert_eq!(downloads.load(Ordering::Relaxed), 0);
 }
 

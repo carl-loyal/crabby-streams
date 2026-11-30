@@ -347,7 +347,16 @@ fn preference<'a, M>(opened: &'a Opened<M>, viewer: &Viewer) -> Preference<'a> {
 pub fn embedded_fallback<M>(opened: &Opened<M>, viewer: &Viewer) -> Option<usize> {
     default_tracks(&opened.info, &preference(opened, viewer))
         .subtitle
-        .filter(|index| replaceable(&opened.info, *index))
+        .filter(|index| readable_text(&opened.info, *index))
+}
+
+fn readable_text(info: &MediaInfo, index: usize) -> bool {
+    info.streams.iter().any(|stream| {
+        stream.index == index
+            && matches!(&stream.kind, Kind::Subtitle(subtitle) if subtitle.text)
+            && !crabby_media::is_forced(stream)
+            && !crabby_media::signs_only(stream)
+    })
 }
 
 fn replaceable(info: &MediaInfo, index: usize) -> bool {
@@ -654,7 +663,11 @@ pub async fn playback_info<B: Backend>(
         } else {
             replaced.is_some_and(|index| reads_whole(Some(index)))
         };
-    let wait = if whole_file {
+    let external_asked = asked
+        .subtitle
+        .flatten()
+        .is_some_and(|index| index >= external::FIRST_INDEX);
+    let wait = if whole_file || external_asked {
         external::Wait::Search
     } else {
         external::Wait::Playback
@@ -667,13 +680,16 @@ pub async fn playback_info<B: Backend>(
         Some(track) if wanted || whole_file => Some(track.index),
         _ => defaults.subtitle,
     };
-    let external_lost = |chosen: &Option<usize>| {
-        track.is_none() && chosen.is_some_and(|index| index >= external::FIRST_INDEX)
+    request.subtitle = match asked.subtitle {
+        Some(_) if external_asked => match &track {
+            Some(track) => Some(track.index),
+            None => defaults
+                .subtitle
+                .filter(|index| readable_text(&opened.info, *index)),
+        },
+        Some(chosen) => chosen,
+        None => preferred,
     };
-    request.subtitle = asked
-        .subtitle
-        .filter(|chosen| !external_lost(chosen))
-        .unwrap_or(preferred);
     let external_choice = request
         .subtitle
         .filter(|index| *index >= external::FIRST_INDEX);
