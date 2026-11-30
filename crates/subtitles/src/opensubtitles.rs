@@ -33,6 +33,7 @@ const TOKEN_LIFETIME: Duration = Duration::from_secs(12 * 3600);
 const QUOTA_PAUSE: Duration = Duration::from_secs(6 * 3600);
 const ERROR_PAUSE: Duration = Duration::from_secs(60);
 const LOGIN_FAILED_PAUSE: Duration = Duration::from_secs(12 * 3600);
+const REFUSED_PAUSE: Duration = Duration::from_secs(12 * 3600);
 const THROTTLED_PAUSE: Duration = Duration::from_secs(10 * 60);
 const LONGEST_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
 const LOGIN_ATTEMPTS: usize = 2;
@@ -307,6 +308,10 @@ impl OpenSubtitles {
                 self.limits.end_downloads_for(QUOTA_PAUSE);
                 Err(Error::QuotaReached)
             }
+            StatusCode::BAD_REQUEST => {
+                self.limits.pause(REFUSED_PAUSE);
+                Err(Error::Status(StatusCode::BAD_REQUEST))
+            }
             StatusCode::BAD_GATEWAY => {
                 self.limits.pause(THROTTLED_PAUSE);
                 Err(Error::Status(StatusCode::BAD_GATEWAY))
@@ -363,6 +368,19 @@ impl OpenSubtitles {
         }
     }
 
+    fn tokened<'a>(
+        &'a self,
+        session: &'a Session,
+        method: Method,
+        url: &str,
+    ) -> Result<Request<'a>, crabby_egress::Error> {
+        if session.vip {
+            self.client.with_session(method, url, &session.token)
+        } else {
+            self.client.with_token(method, url, &session.token)
+        }
+    }
+
     fn plain<'a>(
         &'a self,
         session: &'a Session,
@@ -402,6 +420,7 @@ impl OpenSubtitles {
                 None => self.forget(&session).await,
             }
         }
+        self.limits.pause(LOGIN_FAILED_PAUSE);
         Err(Error::Status(StatusCode::UNAUTHORIZED))
     }
 
@@ -410,14 +429,14 @@ impl OpenSubtitles {
             file_id,
             sub_format: SUBTITLE_FORMAT,
         };
+        self.limits.take_download()?;
         for _ in 0..LOGIN_ATTEMPTS {
             let session = self.session().await?;
             let url = format!("{}/download", session.server);
             let response = self
                 .limits
-                .download(|| {
-                    self.client
-                        .with_session(Method::POST, &url, &session.token)?
+                .request(|| {
+                    self.tokened(&session, Method::POST, &url)?
                         .header(ACCEPT, HeaderValue::from_static(JSON))?
                         .python_json(&body)
                 })
@@ -434,6 +453,7 @@ impl OpenSubtitles {
                 None => self.forget(&session).await,
             }
         }
+        self.limits.pause(LOGIN_FAILED_PAUSE);
         Err(Error::Status(StatusCode::UNAUTHORIZED))
     }
 
@@ -448,6 +468,7 @@ impl OpenSubtitles {
             .request(|| self.plain(&session, Method::GET, &link))
             .await?;
         let Some(response) = self.checked(response)? else {
+            self.forget(&session).await;
             return Err(Error::Status(StatusCode::UNAUTHORIZED));
         };
         let bytes = response
@@ -457,6 +478,12 @@ impl OpenSubtitles {
             return Err(Error::Response("the download is empty"));
         }
         read_download(&bytes, video)
+    }
+
+    fn noticed(&self, error: &Error) {
+        if matches!(error, Error::Response(_) | Error::Egress(_)) {
+            self.limits.pause(ERROR_PAUSE);
+        }
     }
 }
 
@@ -470,7 +497,11 @@ impl Provider for OpenSubtitles {
     }
 
     fn search<'a>(&'a self, query: &'a Query<'a>) -> BoxFuture<'a, Result<Vec<Candidate>, Error>> {
-        Box::pin(self.find(query))
+        Box::pin(async move {
+            self.find(query)
+                .await
+                .inspect_err(|error| self.noticed(error))
+        })
     }
 
     fn download<'a>(
@@ -478,7 +509,11 @@ impl Provider for OpenSubtitles {
         candidate: &'a Candidate,
         video: &'a Video,
     ) -> BoxFuture<'a, Result<Subtitle, Error>> {
-        Box::pin(self.fetch(candidate, video))
+        Box::pin(async move {
+            self.fetch(candidate, video)
+                .await
+                .inspect_err(|error| self.noticed(error))
+        })
     }
 }
 

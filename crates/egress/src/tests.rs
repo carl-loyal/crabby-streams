@@ -2087,7 +2087,44 @@ async fn replaced_headers_put_the_key_header_after_the_user_agent() {
 }
 
 #[tokio::test]
-async fn a_session_request_sends_the_key_and_the_token() {
+async fn a_request_token_follows_the_request_headers() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once_raw(listener, ok_response());
+    let client = replaced_client(address, Placement::Header("api-key"));
+    let token = Secret::from(SESSION_TOKEN.to_owned());
+    client
+        .with_token(
+            Method::POST,
+            &format!("http://{address}/api/v1/download"),
+            &token,
+        )
+        .expect("allowed")
+        .header(ACCEPT, HeaderValue::from_static("application/json"))
+        .expect("allowed header")
+        .json(&serde_json::json!({"file_id": 1, "sub_format": "srt"}))
+        .expect("encode the body")
+        .send()
+        .await
+        .expect("get the response");
+    let request = request.await.expect("read the request");
+    let (head, _) = request.split_once(HEAD_END).expect("a full head");
+    let agent = Persona::SubtitleManager(SubtitleHeaders::Replaced)
+        .user_agent()
+        .expect("a user agent");
+    let body_bytes = DOWNLOAD_BODY.len();
+    assert_eq!(
+        format!("{head}{HEAD_END}"),
+        format!(
+            "POST /api/v1/download HTTP/1.1\r\nHost: {address}\r\n\
+             Accept-Encoding: identity\r\nUser-Agent: {agent}\r\nApi-Key: {SECRET}\r\n\
+             Content-Type: application/json\r\nAccept: application/json\r\n\
+             Authorization: Bearer {SESSION_TOKEN}\r\nContent-Length: {body_bytes}\r\n\r\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_session_token_comes_before_the_request_headers() {
     let (listener, address) = listen(ALLOWED_ADDRESS).await;
     let request = answer_once_raw(listener, ok_response());
     let client = replaced_client(address, Placement::Header("api-key"));
@@ -2117,8 +2154,8 @@ async fn a_session_request_sends_the_key_and_the_token() {
         format!(
             "POST /api/v1/download HTTP/1.1\r\nHost: {address}\r\n\
              Accept-Encoding: identity\r\nUser-Agent: {agent}\r\nApi-Key: {SECRET}\r\n\
-             Content-Type: application/json\r\nAccept: application/json\r\n\
-             Authorization: Bearer {SESSION_TOKEN}\r\nContent-Length: {body_bytes}\r\n\r\n"
+             Content-Type: application/json\r\n\
+             Authorization: Bearer {SESSION_TOKEN}\r\nAccept: application/json\r\nContent-Length: {body_bytes}\r\n\r\n"
         )
     );
 }

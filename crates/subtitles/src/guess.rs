@@ -441,8 +441,10 @@ impl Release {
             parsed
                 .as_ref()
                 .and_then(|parsed| parsed.titles.first())
-                .and_then(|title| title_end(&all, &tokens(title)))
-                .unwrap_or(all.len())
+                .map_or(all.len(), |title| {
+                    let words = tokens(title);
+                    title_end(&all, &words).unwrap_or_else(|| words.len().min(all.len()))
+                })
         });
         let mut release = parsed.unwrap_or_else(|| {
             let mut fallback = Release {

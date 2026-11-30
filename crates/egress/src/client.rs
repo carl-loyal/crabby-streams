@@ -40,6 +40,7 @@ const JSON: &str = "application/json";
 const PYTHON_ITEM_SEPARATOR: &[u8] = b", ";
 const PYTHON_KEY_SEPARATOR: &[u8] = b": ";
 const PYTHON_PRINTABLE: std::ops::RangeInclusive<char> = ' '..='~';
+const UTF8_BYTES: usize = 4;
 const UTF16_UNITS: usize = 2;
 const FORM: &str = "application/x-www-form-urlencoded";
 const IDENTITY: &str = "identity";
@@ -107,6 +108,16 @@ const PYTHON_SESSION_HEADER_ORDER: [&str; 8] = [
     "Content-Type",
 ];
 const PYTHON_REPLACED_HEADER_ORDER: [&str; 8] = [
+    "Host",
+    "Accept-Encoding",
+    "User-Agent",
+    "Api-Key",
+    "Content-Type",
+    "Authorization",
+    "Accept",
+    "Content-Length",
+];
+const PYTHON_TOKEN_LAST_HEADER_ORDER: [&str; 8] = [
     "Host",
     "Accept-Encoding",
     "User-Agent",
@@ -344,6 +355,14 @@ fn python_tls() -> TlsOptions {
         .build()
 }
 
+fn header_order(names: &[&'static str]) -> OrigHeaderMap {
+    let mut order = OrigHeaderMap::new();
+    for name in names {
+        order.insert(*name);
+    }
+    order
+}
+
 fn python(headers: SubtitleHeaders) -> wreq::ClientBuilder {
     let mut defaults = HeaderMap::new();
     if let Some(agent) = Persona::SubtitleManager(headers).user_agent() {
@@ -359,14 +378,10 @@ fn python(headers: SubtitleHeaders) -> wreq::ClientBuilder {
         defaults.insert(ACCEPT_ENCODING, HeaderValue::from_static(IDENTITY));
         PYTHON_REPLACED_HEADER_ORDER
     };
-    let mut order = OrigHeaderMap::new();
-    for name in order_names {
-        order.insert(name);
-    }
     wreq::Client::builder()
         .tls_options(python_tls())
         .default_headers(defaults)
-        .orig_headers(order)
+        .orig_headers(header_order(&order_names))
         .http1_only()
         .gzip(session)
         .deflate(session)
@@ -589,6 +604,7 @@ pub struct Request<'a> {
     url: Url,
     credential: Option<Credential<'a>>,
     session: Option<&'a Secret>,
+    token_last: bool,
     headers: HeaderMap,
     body: Option<Bytes>,
     timeout: Option<Duration>,
@@ -618,6 +634,7 @@ impl<'a> Request<'a> {
             url,
             credential,
             session: None,
+            token_last: false,
             headers: HeaderMap::new(),
             body: None,
             timeout: None,
@@ -732,6 +749,9 @@ impl<'a> Request<'a> {
         };
         if let Some(token) = self.session {
             request = request.bearer_auth(token.expose());
+        }
+        if self.token_last {
+            request = request.orig_headers(header_order(&PYTHON_TOKEN_LAST_HEADER_ORDER));
         }
         if let Some(body) = self.body {
             request = request.body(body);
@@ -1072,7 +1092,7 @@ impl serde_json::ser::Formatter for PythonFormatter {
         let mut units = [0_u16; UTF16_UNITS];
         for letter in fragment.chars() {
             if PYTHON_PRINTABLE.contains(&letter) {
-                writer.write_all(letter.encode_utf8(&mut [0; 4]).as_bytes())?;
+                writer.write_all(letter.encode_utf8(&mut [0; UTF8_BYTES]).as_bytes())?;
             } else {
                 for unit in letter.encode_utf16(&mut units) {
                     write!(writer, "\\u{unit:04x}")?;
@@ -1270,6 +1290,25 @@ impl Credentialed {
         url: &str,
         token: &'a Secret,
     ) -> Result<Request<'a>, Error> {
+        self.with_token_placed(method, url, token, false)
+    }
+
+    pub fn with_token<'a>(
+        &'a self,
+        method: Method,
+        url: &str,
+        token: &'a Secret,
+    ) -> Result<Request<'a>, Error> {
+        self.with_token_placed(method, url, token, true)
+    }
+
+    fn with_token_placed<'a>(
+        &'a self,
+        method: Method,
+        url: &str,
+        token: &'a Secret,
+        token_last: bool,
+    ) -> Result<Request<'a>, Error> {
         let authorization = match self.placement {
             Placement::Bearer | Placement::Basic(_) => true,
             Placement::Header(name) => name.eq_ignore_ascii_case(AUTHORIZATION.as_str()),
@@ -1280,6 +1319,7 @@ impl Credentialed {
         }
         let mut request = self.request(method, url)?;
         request.session = Some(token);
+        request.token_last = token_last;
         Ok(request)
     }
 

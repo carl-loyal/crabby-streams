@@ -91,14 +91,16 @@ impl Limits {
     }
 
     pub fn end_downloads_for(&self, duration: Duration) {
-        if let Some(downloads) = &self.downloads {
-            downloads.block_for(duration);
+        match &self.downloads {
+            Some(downloads) => downloads.block_for(duration),
+            None => self.pause(duration),
         }
     }
 
     pub fn paused_for(&self) -> Duration {
         self.windows
             .iter()
+            .chain(&self.downloads)
             .map(RateLimiter::paused_for)
             .max()
             .unwrap_or(Duration::ZERO)
@@ -157,9 +159,17 @@ mod tests {
         paced.end_downloads_for(HOUR);
         assert!(matches!(paced.take_download(), Err(Error::QuotaReached)));
         assert_eq!(paced.downloads_paused_for(), HOUR);
+        assert_eq!(paced.paused_for(), HOUR);
         let start = Instant::now();
         crabby_egress::acquire_all(&paced.windows()).await;
         assert_eq!(Instant::now() - start, Duration::from_secs(12));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_quota_without_a_download_window_pauses_the_source() {
+        let paced = limits(Some(4), None, None);
+        paced.end_downloads_for(HOUR);
+        assert_eq!(paced.paused_for(), HOUR);
     }
 
     #[test]

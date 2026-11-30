@@ -232,13 +232,16 @@ async fn fetch(
     }
 }
 
-const fn is_lasting(error: &crabby_subtitles::Error) -> bool {
-    matches!(
-        error,
-        crabby_subtitles::Error::Paused(_)
-            | crabby_subtitles::Error::QuotaReached
-            | crabby_subtitles::Error::UnknownSource
-    )
+fn kept_for(error: &crabby_subtitles::Error) -> i64 {
+    match error {
+        crabby_subtitles::Error::Paused(wait) => i64::try_from(wait.as_secs())
+            .unwrap_or(i64::MAX)
+            .clamp(FAILED_LIFETIME_SECONDS, SEARCH_LIFETIME_SECONDS),
+        crabby_subtitles::Error::QuotaReached | crabby_subtitles::Error::UnknownSource => {
+            SEARCH_LIFETIME_SECONDS
+        }
+        _ => FAILED_LIFETIME_SECONDS,
+    }
 }
 
 fn kept(fetched: &Fetched, now: i64) -> bool {
@@ -338,15 +341,11 @@ impl External {
                         source.name()
                     );
                 }
-                let lifetime = if collected
+                let lifetime = collected
                     .failures
                     .iter()
-                    .all(|(_, error)| is_lasting(error))
-                {
-                    SEARCH_LIFETIME_SECONDS
-                } else {
-                    FAILED_LIFETIME_SECONDS
-                };
+                    .map(|(_, error)| kept_for(error))
+                    .fold(SEARCH_LIFETIME_SECONDS, i64::min);
                 Ok(Arc::new(Searched {
                     video,
                     candidates: collected.candidates,
@@ -411,5 +410,23 @@ impl External {
             .script
             .clone()
             .ok_or_else(|| NO_SUBTITLE.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crabby_subtitles::Error;
+
+    #[test]
+    fn a_failure_keeps_the_search_for_as_long_as_its_pause() {
+        let minute = Error::Paused(Duration::from_secs(60));
+        let hour = Error::Paused(Duration::from_secs(3600));
+        let day = Error::Paused(Duration::from_secs(86_400));
+        assert_eq!(kept_for(&minute), FAILED_LIFETIME_SECONDS);
+        assert_eq!(kept_for(&hour), 3600);
+        assert_eq!(kept_for(&day), SEARCH_LIFETIME_SECONDS);
+        assert_eq!(kept_for(&Error::TimedOut), FAILED_LIFETIME_SECONDS);
+        assert_eq!(kept_for(&Error::QuotaReached), SEARCH_LIFETIME_SECONDS);
     }
 }
