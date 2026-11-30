@@ -37,6 +37,8 @@ let
   filesPerConnection = 8;
   reservedFiles = 4096;
   restartDelay = "5s";
+  listenList = withJobserver (pkgs.writeText "crabby-streams-listen" (lib.concatLines cfg.listen));
+  appliedListen = "/run/crabby-streams-sockets/listen";
   fontCache = withJobserver (pkgs.makeFontsCache { fontDirectories = cfg.fonts; });
   fontConfig = withJobserver (
     pkgs.writeText "crabby-streams-fonts.conf" ''
@@ -90,8 +92,8 @@ in
       ];
       description = ''
         The addresses and the Unix socket paths of the server. Systemd opens
-        these sockets and keeps them open when the server restarts. A change
-        of this option starts to apply when crabby-streams.socket restarts.
+        these sockets and keeps them open when the server restarts. When this
+        option changes, a switch restarts the sockets and the server.
       '';
     };
 
@@ -118,79 +120,101 @@ in
       }
     ];
 
-    systemd.sockets.crabby-streams = {
-      description = "Sockets of the crabby-streams media server";
-      wantedBy = [ "sockets.target" ];
-      listenStreams = cfg.listen;
-      socketConfig.FreeBind = true;
-    };
+    systemd = {
+      sockets.crabby-streams = {
+        description = "Sockets of the crabby-streams media server";
+        wantedBy = [ "sockets.target" ];
+        listenStreams = cfg.listen;
+        socketConfig.FreeBind = true;
+      };
 
-    systemd.services.crabby-streams = {
-      description = "Debrid media server with a Jellyfin API";
-      wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      requires = [ "crabby-streams.socket" ];
-      stopIfChanged = false;
-      after = [
-        "network-online.target"
-        "crabby-streams.socket"
-      ];
+      services.crabby-streams-sockets = {
+        description = "Apply changed sockets of the crabby-streams media server";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "crabby-streams.socket" ];
+        path = [ pkgs.diffutils ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          RuntimeDirectory = "crabby-streams-sockets";
+          RuntimeDirectoryMode = "0700";
+          RuntimeDirectoryPreserve = true;
+        };
+        script = ''
+          if [ -e ${appliedListen} ] && ! cmp -s ${listenList} ${appliedListen}; then
+            systemctl --no-block restart crabby-streams.socket crabby-streams.service
+          fi
+          cp ${listenList} ${appliedListen}
+        '';
+      };
 
-      environment.FONTCONFIG_FILE = fontConfig;
-
-      serviceConfig = {
-        ExecStart = lib.getExe cfg.package;
-        Restart = "on-failure";
-        RestartSec = restartDelay;
-        DynamicUser = true;
-        User = "crabby-streams";
-        Group = "crabby-streams";
-        StateDirectory = "crabby-streams";
-        StateDirectoryMode = "0700";
-        CacheDirectory = "crabby-streams";
-        CacheDirectoryMode = "0700";
-        LoadCredential = lib.mapAttrsToList (name: path: "${name}:${path}") cfg.credentials;
-        UMask = "0077";
-        LimitNOFILE = filesPerConnection * settings."max-connections" + reservedFiles;
-
-        SupplementaryGroups = lib.optional hardware "render";
-        DevicePolicy = "closed";
-        DeviceAllow = lib.optional hardware "char-drm rw";
-        PrivateDevices = !hardware;
-
-        CapabilityBoundingSet = "";
-        AmbientCapabilities = "";
-        NoNewPrivileges = true;
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateUsers = !hardware;
-        ProtectHostname = true;
-        ProtectClock = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectKernelLogs = true;
-        ProtectControlGroups = true;
-        ProtectProc = "invisible";
-        ProcSubset = "pid";
-        RemoveIPC = true;
-        RestrictAddressFamilies = [
-          "AF_INET"
-          "AF_INET6"
-          "AF_UNIX"
+      services.crabby-streams = {
+        description = "Debrid media server with a Jellyfin API";
+        wantedBy = [ "multi-user.target" ];
+        wants = [ "network-online.target" ];
+        requires = [ "crabby-streams.socket" ];
+        stopIfChanged = false;
+        after = [
+          "network-online.target"
+          "crabby-streams.socket"
         ];
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        MemoryDenyWriteExecute = !hardware;
-        SystemCallArchitectures = "native";
-        SystemCallFilter = [
-          "@system-service"
-          "~@privileged"
-          "~@resources"
-        ];
-        SystemCallErrorNumber = "EPERM";
+
+        environment.FONTCONFIG_FILE = fontConfig;
+
+        serviceConfig = {
+          ExecStart = lib.getExe cfg.package;
+          Restart = "on-failure";
+          RestartSec = restartDelay;
+          DynamicUser = true;
+          User = "crabby-streams";
+          Group = "crabby-streams";
+          StateDirectory = "crabby-streams";
+          StateDirectoryMode = "0700";
+          CacheDirectory = "crabby-streams";
+          CacheDirectoryMode = "0700";
+          LoadCredential = lib.mapAttrsToList (name: path: "${name}:${path}") cfg.credentials;
+          UMask = "0077";
+          LimitNOFILE = filesPerConnection * settings."max-connections" + reservedFiles;
+
+          SupplementaryGroups = lib.optional hardware "render";
+          DevicePolicy = "closed";
+          DeviceAllow = lib.optional hardware "char-drm rw";
+          PrivateDevices = !hardware;
+
+          CapabilityBoundingSet = "";
+          AmbientCapabilities = "";
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateUsers = !hardware;
+          ProtectHostname = true;
+          ProtectClock = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectKernelLogs = true;
+          ProtectControlGroups = true;
+          ProtectProc = "invisible";
+          ProcSubset = "pid";
+          RemoveIPC = true;
+          RestrictAddressFamilies = [
+            "AF_INET"
+            "AF_INET6"
+            "AF_UNIX"
+          ];
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          MemoryDenyWriteExecute = !hardware;
+          SystemCallArchitectures = "native";
+          SystemCallFilter = [
+            "@system-service"
+            "~@privileged"
+            "~@resources"
+          ];
+          SystemCallErrorNumber = "EPERM";
+        };
       };
     };
   };

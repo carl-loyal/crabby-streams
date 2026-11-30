@@ -134,6 +134,13 @@ in
     specialisation.changed.configuration = {
       systemd.services.crabby-streams.environment.CRABBY_SWITCH_TEST = "1";
     };
+
+    specialisation.moved.configuration = {
+      services.crabby-streams.listen = pkgs.lib.mkForce [
+        "127.0.0.1:8098"
+        unixSocket
+      ];
+    };
   };
 
   testScript = ''
@@ -220,7 +227,7 @@ in
     before_switch = machine.succeed(socket_since).strip()
     old = machine.succeed("systemctl show -P MainPID crabby-streams.service").strip()
     machine.succeed(
-        "/run/current-system/specialisation/changed/bin/switch-to-configuration test"
+        "/run/booted-system/specialisation/changed/bin/switch-to-configuration test"
     )
     machine.succeed("systemctl is-active crabby-streams.service")
     new = machine.succeed("systemctl show -P MainPID crabby-streams.service").strip()
@@ -228,6 +235,16 @@ in
     after_switch = machine.succeed(socket_since).strip()
     assert after_switch == before_switch, after_switch
     machine.succeed("curl -sf --max-time 120 --unix-socket ${unixSocket} http://localhost/health")
+    machine.succeed("curl -sf --max-time 120 http://127.0.0.1:8096/health")
+
+    machine.succeed("/run/booted-system/specialisation/moved/bin/switch-to-configuration test")
+    machine.wait_until_succeeds("curl -sf --max-time 10 http://127.0.0.1:8098/health", timeout=180)
+    machine.succeed("curl -sf --max-time 120 --unix-socket ${unixSocket} http://localhost/health")
+    machine.fail("curl -s --max-time 5 http://127.0.0.1:8096/health")
+    machine.succeed(
+        "/run/booted-system/specialisation/changed/bin/switch-to-configuration test"
+    )
+    machine.wait_until_succeeds("curl -sf --max-time 10 http://127.0.0.1:8096/health", timeout=180)
 
     machine.succeed("systemctl stop crabby-streams.service")
     machine.succeed("systemctl is-active crabby-streams.socket")
