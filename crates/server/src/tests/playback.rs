@@ -16,8 +16,8 @@ use crate::items::{TICKS_PER_SECOND, id};
 use crate::play::{Lease, Opening, Refusal, Releases};
 use crate::web;
 use crabby_subtitles::{
-    BoxFuture, Candidate, Matches, Provider, Query as SubtitleQuery, Service, SourceName, Subtitle,
-    Thresholds, Video, read_download,
+    BoxFuture, Candidate, Match, Matches, Provider, Query as SubtitleQuery, Service, SourceName,
+    Subtitle, Thresholds, Video, read_download,
 };
 
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
@@ -349,6 +349,16 @@ impl Client {
         self.harness
             .send(request.body(Body::empty()).expect("a request"))
             .await
+    }
+
+    async fn speaks(&self, language: crabby_config::Language) {
+        let preferences = json!({ "language": language.code() }).to_string();
+        self.harness
+            .auth
+            .store()
+            .upsert_user("subject-1", "Alice <i>", &preferences, web::now())
+            .await
+            .expect("a user");
     }
 
     async fn session(&self, key: ItemKey, profile: &Value) -> (String, Value) {
@@ -1970,6 +1980,7 @@ async fn a_link_that_expires_at_each_probe_is_renewed_only_once() {
 }
 
 const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";
+const WEAK_RELEASE: &str = "Other.Film.1999.DVDRip-NONE";
 const EXTERNAL_TEXT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nExternal line\r\n";
 const UNUSED_EXTERNAL_INDEX: usize = external::FIRST_INDEX + 2;
 
@@ -1984,6 +1995,7 @@ enum Failing {
     Nothing,
     Search,
     Download,
+    Weak,
 }
 
 impl Provider for Subtitles {
@@ -2000,15 +2012,20 @@ impl Provider for Subtitles {
         query: &'a SubtitleQuery<'a>,
     ) -> BoxFuture<'a, Result<Vec<Candidate>, crabby_subtitles::Error>> {
         self.searches.fetch_add(1, Ordering::Relaxed);
+        let weak = self.failing == Failing::Weak;
         let candidate = Candidate {
             source: SourceName::Gestdown,
             id: "external".to_owned(),
             language: query.language,
             hearing_impaired: false,
             forced: false,
-            releases: vec![EXTERNAL_RELEASE.to_owned()],
+            releases: vec![if weak { WEAK_RELEASE } else { EXTERNAL_RELEASE }.to_owned()],
             resolutions: Vec::new(),
-            matches: Matches::EMPTY,
+            matches: if weak {
+                Matches::of(&[Match::Title])
+            } else {
+                Matches::EMPTY
+            },
             hash_verifiable: false,
         };
         let broken = self.failing == Failing::Search;
@@ -2152,6 +2169,35 @@ async fn without_sources_no_external_subtitle_is_listed() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_weak_subtitle_is_offered_only_when_the_file_has_none() {
+    let (client, searches, downloads) = subtitle_client(Failing::Weak).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_none());
+    client.speaks(crabby_config::Language::De).await;
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    let german = external::index(crabby_config::Language::De);
+    let stream = external_stream(&source).expect("a weak external subtitle");
+    assert_eq!(stream["Index"], json!(german));
+    assert_eq!(stream["Language"], json!("ger"));
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(german));
+    let vtt = text(
+        client
+            .fetch(
+                "GET",
+                &format!("/Videos/{item}/{item}/Subtitles/{german}/Stream.vtt"),
+                None,
+            )
+            .await,
+    )
+    .await;
+    assert!(vtt.contains("External line"), "{vtt}");
+    assert_eq!(searches.load(Ordering::Relaxed), 2);
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

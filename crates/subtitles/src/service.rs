@@ -247,6 +247,11 @@ fn matches_the_episode(matches: Matches, candidate: &Candidate) -> bool {
             && (matches.contains(Match::Series) || matches.contains(Match::ImdbId)))
 }
 
+fn matches_the_movie(matches: Matches, candidate: &Candidate) -> bool {
+    let unverifiable_hash = matches.contains(Match::Hash) && !candidate.hash_verifiable;
+    unverifiable_hash || matches.contains(Match::Title) || matches.contains(Match::ImdbId)
+}
+
 pub fn rank<'a>(
     query: &Query<'_>,
     candidates: impl IntoIterator<Item = &'a Prepared>,
@@ -413,6 +418,18 @@ impl Service {
         candidates: impl IntoIterator<Item = &'a Prepared>,
     ) -> Vec<Scored> {
         rank(query, candidates, self.thresholds.minimum(query.video.kind))
+    }
+
+    pub fn rank_below<'a>(
+        &self,
+        query: &Query<'_>,
+        candidates: impl IntoIterator<Item = &'a Prepared>,
+    ) -> Vec<Scored> {
+        let mut ranked = rank(query, candidates, 0);
+        if query.video.kind == Kind::Movie {
+            ranked.retain(|scored| matches_the_movie(scored.matches, &scored.candidate));
+        }
+        ranked
     }
 
     pub async fn search(&self, query: &Query<'_>) -> Found {
@@ -594,6 +611,51 @@ mod tests {
 
     fn rank_all(query: &Query<'_>, candidates: Vec<Candidate>, least: u32) -> Vec<Scored> {
         rank(query, &prepare(candidates, query.video.kind), least)
+    }
+
+    #[test]
+    fn a_candidate_below_the_minimum_is_ranked_only_when_asked() {
+        let service = Service::new(Vec::new(), Thresholds::from_settings());
+        let video = episode();
+        let query = query(&video);
+        let found = prepare(
+            vec![
+                candidate(SourceName::TsukiHime, "weak", "Sintel.Stories.2011.S01E02"),
+                candidate(SourceName::TsukiHime, "wrong", "Sintel.Stories.S01E05"),
+            ],
+            Kind::Episode,
+        );
+        assert!(service.rank(&query, &found).is_empty());
+        let below = service.rank_below(&query, &found);
+        let ids: Vec<&str> = below
+            .iter()
+            .map(|scored| scored.candidate.id.as_str())
+            .collect();
+        assert_eq!(ids, ["weak"]);
+    }
+
+    #[test]
+    fn a_movie_below_the_minimum_must_have_the_title() {
+        let service = Service::new(Vec::new(), Thresholds::from_settings());
+        let video = Video {
+            kind: Kind::Movie,
+            title: "Sintel".to_owned(),
+            year: Some(2010),
+            release: Release::guess("Sintel.2010.1080p.BluRay.x264-GROUP", Kind::Movie),
+            ..Video::default()
+        };
+        let query = query(&video);
+        let mut identified = candidate(SourceName::OpenSubtitles, "identified", "Other.Film.1999");
+        identified.matches = Matches::of(&[Match::Title]);
+        let unknown = candidate(SourceName::OpenSubtitles, "unknown", "Other.Film.1999");
+        let found = prepare(vec![identified, unknown], Kind::Movie);
+        assert!(service.rank(&query, &found).is_empty());
+        let below = service.rank_below(&query, &found);
+        let ids: Vec<&str> = below
+            .iter()
+            .map(|scored| scored.candidate.id.as_str())
+            .collect();
+        assert_eq!(ids, ["identified"]);
     }
 
     #[test]

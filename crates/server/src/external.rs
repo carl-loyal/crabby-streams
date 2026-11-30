@@ -5,7 +5,9 @@ use std::time::Duration;
 use axum::body::Bytes;
 use crabby_config::Language;
 use crabby_config::credentials::SubtitleKeys;
-use crabby_media::{DeviceProfile, Kind, MediaInfo, Script, StreamInfo, TextFormat, same_language};
+use crabby_media::{
+    DeviceProfile, Kind, MediaInfo, Script, StreamInfo, TextFormat, is_forced, same_language,
+};
 use crabby_meta::{ItemKey, Meta, Numbering, Source};
 use crabby_pipeline::{Flight, Flights};
 use crabby_sources::{Found, Identity};
@@ -48,6 +50,12 @@ pub struct Track {
     pub language: Language,
     pub source: SourceName,
     pub hearing_impaired: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BelowMinimum {
+    Skipped,
+    Offered,
 }
 
 type SearchFlight = Flight<Arc<Searched>, String>;
@@ -203,16 +211,29 @@ fn ranked(
     searched: &Searched,
     release: &Found,
     language: Language,
+    below: BelowMinimum,
 ) -> (Video, Vec<Scored>) {
     let video = with_release(searched, release);
     let mut paused: HashMap<SourceName, bool> = HashMap::new();
-    let usable = searched.candidates.iter().filter(|prepared| {
-        let source = prepared.candidate.source;
-        !*paused
-            .entry(source)
-            .or_insert_with(|| service.is_paused(source))
-    });
-    let ranked = service.rank(&query(&video, language), usable);
+    let usable: Vec<&Prepared> = searched
+        .candidates
+        .iter()
+        .filter(|prepared| {
+            let source = prepared.candidate.source;
+            !*paused
+                .entry(source)
+                .or_insert_with(|| service.is_paused(source))
+        })
+        .collect();
+    let ranked = {
+        let query = query(&video, language);
+        let ranked = service.rank(&query, usable.iter().copied());
+        if ranked.is_empty() && below == BelowMinimum::Offered {
+            service.rank_below(&query, usable.iter().copied())
+        } else {
+            ranked
+        }
+    };
     (video, ranked)
 }
 
@@ -235,7 +256,13 @@ async fn fetch(
         eprintln!("{}: no subtitle search answered", crate::NAME);
         return None;
     };
-    let (video, ranked) = ranked(&service, &searched, &release, language);
+    let (video, ranked) = ranked(
+        &service,
+        &searched,
+        &release,
+        language,
+        BelowMinimum::Offered,
+    );
     let downloaded = match service.download(ranked, &video).await {
         Ok(downloaded) => downloaded,
         Err(failed) => {
@@ -317,6 +344,20 @@ pub fn stream(track: &Track) -> StreamInfo {
         hearing_impaired: track.hearing_impaired,
         bit_rate: None,
         kind: Kind::Subtitle(crabby_media::Subtitle { text: true }),
+    }
+}
+
+pub fn below_minimum(info: &MediaInfo, language: Language) -> BelowMinimum {
+    let user = language.code();
+    let found = info.streams.iter().any(|stream| {
+        matches!(stream.kind, Kind::Subtitle(_))
+            && !is_forced(stream)
+            && same_language(stream.language.as_deref(), user)
+    });
+    if found {
+        BelowMinimum::Skipped
+    } else {
+        BelowMinimum::Offered
     }
 }
 
@@ -404,7 +445,8 @@ impl External {
         language: Language,
     ) -> Option<Track> {
         let searched = searched(flight, PLAYBACK_WAIT).await?;
-        let (_, ranked) = ranked(&self.service, &searched, &opened.release, language);
+        let below = below_minimum(&opened.info, language);
+        let (_, ranked) = ranked(&self.service, &searched, &opened.release, language, below);
         let best = ranked.first()?;
         Some(Track {
             index: index(language),

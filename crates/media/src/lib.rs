@@ -47,4 +47,4 @@ pub use subtitle::{
     Cue, Script, TextFormat, extract_sup, font_extension, read_subtitle_text, read_text, render,
     write_fonts,
 };
-pub use tracks::{Preference, Tracks, default_tracks, same_language};
+pub use tracks::{Preference, Tracks, default_tracks, is_forced, same_language};

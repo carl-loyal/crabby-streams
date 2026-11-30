@@ -96,7 +96,7 @@ fn title_has(stream: &StreamInfo, words: &[&str]) -> bool {
     })
 }
 
-fn is_forced(stream: &StreamInfo) -> bool {
+pub fn is_forced(stream: &StreamInfo) -> bool {
     stream.forced || title_has(stream, &[FORCED])
 }
 
