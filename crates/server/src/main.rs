@@ -426,7 +426,10 @@ async fn refresh_libraries<S: Source>(
 async fn warm_releases<S: Source>(meta: &Meta<S>, mapping: &mut watch::Receiver<bool>) {
     let _ = mapping.wait_for(|attempted| *attempted).await;
     let warmed = meta.warm_releases(web::now()).await;
-    eprintln!("{NAME}: loaded the release dates of {warmed} movies");
+    eprintln!(
+        "{NAME}: {} movies have release dates, {} of them were checked again",
+        warmed.known, warmed.checked
+    );
 }
 
 struct Backoff {

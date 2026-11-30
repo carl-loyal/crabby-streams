@@ -122,6 +122,12 @@ pub struct FetchedMapping {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WarmedReleases {
+    pub known: usize,
+    pub checked: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LibraryCounts {
     pub movies: usize,
     pub shows: usize,
@@ -1064,7 +1070,7 @@ impl<S: Source> Meta<S> {
         found
     }
 
-    pub async fn warm_releases(&self, now: i64) -> usize {
+    pub async fn warm_releases(&self, now: i64) -> WarmedReleases {
         let movies = Query {
             kind: Some(Kind::Movie),
             ..Query::default()
@@ -1086,7 +1092,10 @@ impl<S: Source> Meta<S> {
                     .age(&summary.key, now)
                     .is_some_and(|age| age < recent)
             });
-        let mut loaded = known.len();
+        let mut warmed = WarmedReleases {
+            known: known.len(),
+            checked: 0,
+        };
         for batch in stale.chunks(RELEASE_WARM_BATCH) {
             let found = join::all(
                 batch
@@ -1098,10 +1107,11 @@ impl<S: Source> Meta<S> {
             for details in found.into_iter().flatten() {
                 self.releases
                     .insert(details.summary.key, details.release.clone(), now);
-                loaded += 1;
+                warmed.known += 1;
+                warmed.checked += 1;
             }
         }
-        loaded
+        warmed
     }
 
     async fn released(&self, summary: &Summary, language: Language, now: i64) -> bool {

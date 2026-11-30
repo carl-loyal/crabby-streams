@@ -1885,7 +1885,13 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
     let meta = Meta::new(Arc::clone(&mock));
     meta.refresh_libraries(NOW).await.expect("the libraries");
     let before = movie_lookups(&mock);
-    assert_eq!(meta.warm_releases(NOW).await, 5);
+    assert_eq!(
+        meta.warm_releases(NOW).await,
+        WarmedReleases {
+            known: 5,
+            checked: 5
+        }
+    );
     assert_eq!(movie_lookups(&mock) - before, 5);
     assert_eq!(mock.count("movie/1 "), 0);
     let query = Query {
@@ -1902,7 +1908,7 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
         latest,
         [ItemKey::Movie(3), ItemKey::Movie(5), ItemKey::Movie(4)]
     );
-    assert_eq!(meta.warm_releases(NOW + 1).await, 5);
+    assert_eq!(meta.warm_releases(NOW + 1).await.known, 5);
     assert_eq!(movie_lookups(&mock) - before, 5);
     let late_refresh = NOW + lifetime() + 30;
     let latest: Vec<ItemKey> = meta
@@ -1917,7 +1923,7 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
     );
     assert_eq!(movie_lookups(&mock) - before, 5);
     let next_refresh = NOW + lifetime() + 60;
-    assert_eq!(meta.warm_releases(next_refresh).await, 5);
+    assert_eq!(meta.warm_releases(next_refresh).await.known, 5);
     assert_eq!(movie_lookups(&mock) - before, 10);
     let after_first_expiry = NOW + 2 * lifetime() + 30;
     let latest: Vec<ItemKey> = meta
@@ -1944,9 +1950,9 @@ async fn recent_release_dates_are_not_looked_up_again() {
     let meta = Meta::new(Arc::clone(&mock));
     meta.refresh_libraries(NOW).await.expect("the libraries");
     let before = movie_lookups(&mock);
-    assert_eq!(meta.warm_releases(NOW).await, 5);
+    assert_eq!(meta.warm_releases(NOW).await.known, 5);
     let rewarmed = NOW + lifetime() - 10;
-    assert_eq!(meta.warm_releases(rewarmed).await, 5);
+    assert_eq!(meta.warm_releases(rewarmed).await.known, 5);
     assert_eq!(movie_lookups(&mock) - before, 5);
     let restarted = rewarmed + lifetime() / RECENT_RELEASE_SHARE - 10;
     assert!(
@@ -1954,10 +1960,16 @@ async fn recent_release_dates_are_not_looked_up_again() {
             .get(&(ItemKey::Movie(3), Language::En), restarted)
             .is_none()
     );
-    assert_eq!(meta.warm_releases(restarted).await, 5);
+    assert_eq!(
+        meta.warm_releases(restarted).await,
+        WarmedReleases {
+            known: 5,
+            checked: 0
+        }
+    );
     assert_eq!(movie_lookups(&mock) - before, 5);
     let older = rewarmed + lifetime() / RECENT_RELEASE_SHARE;
-    assert_eq!(meta.warm_releases(older).await, 5);
+    assert_eq!(meta.warm_releases(older).await.known, 5);
     assert_eq!(movie_lookups(&mock) - before, 10);
 }
 
