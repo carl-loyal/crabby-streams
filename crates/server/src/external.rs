@@ -520,9 +520,10 @@ impl External {
         let mut flight = self
             .scripts
             .renew(flight_key, |fetched| kept(fetched, now), async move {
+                let script = work.await;
                 Ok(Arc::new(Fetched {
-                    script: work.await,
-                    at: now,
+                    script,
+                    at: crate::web::now(),
                 }))
             });
         flight

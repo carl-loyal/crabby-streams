@@ -345,17 +345,9 @@ fn preference<'a, M>(opened: &'a Opened<M>, viewer: &Viewer) -> Preference<'a> {
 }
 
 pub fn embedded_fallback<M>(opened: &Opened<M>, viewer: &Viewer) -> Option<usize> {
-    let index = default_tracks(&opened.info, &preference(opened, viewer)).subtitle?;
-    opened
-        .info
-        .streams
-        .iter()
-        .any(|stream| {
-            stream.index == index
-                && !crabby_media::is_forced(stream)
-                && same_language(stream.language.as_deref(), viewer.language.code())
-        })
-        .then_some(index)
+    default_tracks(&opened.info, &preference(opened, viewer))
+        .subtitle
+        .filter(|index| replaceable(&opened.info, *index))
 }
 
 fn replaceable(info: &MediaInfo, index: usize) -> bool {
@@ -650,12 +642,18 @@ pub async fn playback_info<B: Backend>(
     let replaced = defaults
         .subtitle
         .filter(|index| replaceable(&opened.info, *index));
-    let shown = if wanted { defaults.subtitle } else { replaced };
+    let reads_whole = |shown| whole_file(&opened.info, &request, shown, viewer.language);
     let whole_file = asked.profiled
         && asked.subtitle.is_none()
         && search.is_some()
-        && (wanted || replaced.is_some())
-        && whole_file(&opened.info, &request, shown, viewer.language);
+        && if wanted {
+            reads_whole(None)
+                || defaults
+                    .subtitle
+                    .is_some_and(|index| reads_whole(Some(index)))
+        } else {
+            replaced.is_some_and(|index| reads_whole(Some(index)))
+        };
     let wait = if whole_file {
         external::Wait::Search
     } else {
@@ -669,7 +667,13 @@ pub async fn playback_info<B: Backend>(
         Some(track) if wanted || whole_file => Some(track.index),
         _ => defaults.subtitle,
     };
-    request.subtitle = asked.subtitle.unwrap_or(preferred);
+    let external_lost = |chosen: &Option<usize>| {
+        track.is_none() && chosen.is_some_and(|index| index >= external::FIRST_INDEX)
+    };
+    request.subtitle = asked
+        .subtitle
+        .filter(|chosen| !external_lost(chosen))
+        .unwrap_or(preferred);
     let external_choice = request
         .subtitle
         .filter(|index| *index >= external::FIRST_INDEX);

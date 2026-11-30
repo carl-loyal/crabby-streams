@@ -29,6 +29,7 @@ const SLOW_SEARCH: std::time::Duration = std::time::Duration::from_millis(300);
 const CLIP_WIDTH: u32 = 64;
 const CLIP_SEGMENTS: usize = 6;
 const SUBTITLE_INDEX: usize = 2;
+const CUE_ARROW: &[u8] = b" --> ";
 const ATTACHMENT_INDEX: usize = 3;
 const ATTACHMENT_TEXT: &str = "synthetic attachment\n";
 const TRANSPORT_SYNC: u8 = 0x47;
@@ -2246,7 +2247,7 @@ async fn a_weak_subtitle_is_not_offered_beside_a_readable_one() {
             None,
         )
         .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(downloads.load(Ordering::Relaxed), 0);
 }
 
@@ -2375,16 +2376,27 @@ async fn a_failed_download_gives_the_subtitle_of_the_file() {
             None,
         )
         .await;
+    assert_eq!(embedded.status(), StatusCode::OK);
+    let served = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .expect("a body");
+    assert!(
+        served
+            .windows(CUE_ARROW.len())
+            .any(|part| part == CUE_ARROW)
+    );
     assert_eq!(
-        axum::body::to_bytes(response.into_body(), BODY_LIMIT)
-            .await
-            .expect("a body"),
+        served,
         axum::body::to_bytes(embedded.into_body(), BODY_LIMIT)
             .await
             .expect("a body")
     );
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     assert!(external_stream(&source).is_none());
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
+    let mut kept = segment_profile("ts");
+    kept["SubtitleStreamIndex"] = json!(external::FIRST_INDEX);
+    let (_, source) = client.session(movie, &kept).await;
     assert_eq!(source["DefaultSubtitleStreamIndex"], json!(SUBTITLE_INDEX));
     assert_eq!(downloads.load(Ordering::Relaxed), 1);
 }
@@ -2410,5 +2422,7 @@ async fn a_failed_download_is_remembered_for_a_while() {
             .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_none());
     assert_eq!(downloads.load(Ordering::Relaxed), 1);
 }
