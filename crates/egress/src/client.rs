@@ -12,9 +12,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
 use wreq::header::{
-    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE,
-    HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, OrigHeaderMap, RANGE,
-    USER_AGENT,
+    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONNECTION, CONTENT_ENCODING, CONTENT_RANGE,
+    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    OrigHeaderMap, RANGE, USER_AGENT,
 };
 use wreq::http2::{Http2Options, PseudoId, PseudoOrder, SettingId, SettingsOrder};
 use wreq::redirect::{Action, Attempt, Policy};
@@ -47,8 +47,8 @@ const DOTNET_CIPHERS: &str = concat!(
     "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
 );
 const DOTNET_GROUPS: &str = "X25519MLKEM768:X25519:P-256:P-384:P-521";
-const DOTNET_KEY_SHARES: &[KeyShare] = &[KeyShare::X25519_MLKEM768, KeyShare::X25519];
-const DOTNET_SIGNATURES: &str = concat!(
+const OPENSSL_KEY_SHARES: &[KeyShare] = &[KeyShare::X25519_MLKEM768, KeyShare::X25519];
+const OPENSSL_SIGNATURES: &str = concat!(
     "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:ed25519:",
     "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:",
     "rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512",
@@ -81,6 +81,41 @@ const DOTNET_HEADER_ORDER: [&str; 9] = [
     "Content-Type",
     "Content-Length",
 ];
+const PYTHON_CIPHERS: &str = concat!(
+    "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:",
+    "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:",
+    "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384:TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384:",
+    "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256:",
+    "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384:TLS_DHE_RSA_WITH_AES_128_GCM_SHA256:",
+    "TLS_DHE_RSA_WITH_AES_256_CBC_SHA256:TLS_DHE_RSA_WITH_AES_128_CBC_SHA256",
+);
+const PYTHON_GROUPS: &str = "X25519MLKEM768:X25519:P-256:P-384:P-521:ffdhe2048:ffdhe3072";
+const PYTHON_SESSION_HEADER_ORDER: [&str; 8] = [
+    "Host",
+    "User-Agent",
+    "Accept-Encoding",
+    "Accept",
+    "Connection",
+    "Authorization",
+    "Content-Length",
+    "Content-Type",
+];
+const PYTHON_REPLACED_HEADER_ORDER: [&str; 8] = [
+    "Host",
+    "Accept-Encoding",
+    "User-Agent",
+    "Api-Key",
+    "Content-Type",
+    "Accept",
+    "Authorization",
+    "Content-Length",
+];
+const PYTHON_DECODERS: &str = "gzip, deflate";
+const ANY_MEDIA_TYPE: &str = "*/*";
+const KEEP_ALIVE: &str = "keep-alive";
+const PRODUCT_SEPARATOR: char = '/';
 const ALL_DECODERS: &str = "gzip, deflate, br";
 const GZIP_AND_BROTLI: &str = "gzip, br";
 const ALLOWED_HEADERS: [HeaderName; 6] = [
@@ -160,11 +195,19 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleHeaders {
+    Session,
+    Replaced,
+    ProductOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Persona {
     Browser,
     MediaServer,
     MetadataLibrary,
     IndexerManager,
+    SubtitleManager(SubtitleHeaders),
     Program,
 }
 
@@ -182,6 +225,10 @@ impl Persona {
             Self::Browser | Self::MetadataLibrary => None,
             Self::MediaServer => Some(user_agents::MEDIA_SERVER),
             Self::IndexerManager => Some(user_agents::INDEXER_MANAGER),
+            Self::SubtitleManager(SubtitleHeaders::ProductOnly) => user_agents::SUBTITLE_MANAGER
+                .split(PRODUCT_SEPARATOR)
+                .next(),
+            Self::SubtitleManager(_) => Some(user_agents::SUBTITLE_MANAGER),
             Self::Program => Some(PROGRAM_USER_AGENT),
         }
     }
@@ -196,8 +243,8 @@ fn dotnet_tls(multiplexed: bool) -> TlsOptions {
         .cipher_list(DOTNET_CIPHERS)
         .preserve_tls13_cipher_list(true)
         .curves_list(DOTNET_GROUPS)
-        .key_shares(DOTNET_KEY_SHARES)
-        .sigalgs_list(DOTNET_SIGNATURES)
+        .key_shares(OPENSSL_KEY_SHARES)
+        .sigalgs_list(OPENSSL_SIGNATURES)
         .min_tls_version(TlsVersion::TLS_1_2)
         .max_tls_version(TlsVersion::TLS_1_3)
         .grease_enabled(false)
@@ -267,6 +314,56 @@ fn dotnet(persona: Persona) -> wreq::ClientBuilder {
     } else {
         builder
     }
+}
+
+fn python_tls() -> TlsOptions {
+    TlsOptions::builder()
+        .cipher_list(PYTHON_CIPHERS)
+        .preserve_tls13_cipher_list(true)
+        .curves_list(PYTHON_GROUPS)
+        .key_shares(OPENSSL_KEY_SHARES)
+        .sigalgs_list(OPENSSL_SIGNATURES)
+        .min_tls_version(TlsVersion::TLS_1_2)
+        .max_tls_version(TlsVersion::TLS_1_3)
+        .grease_enabled(false)
+        .permute_extensions(false)
+        .enable_ech_grease(false)
+        .renegotiation(true)
+        .session_ticket(false)
+        .enable_ocsp_stapling(false)
+        .extension_permutation(OPENSSL_EXTENSION_ORDER)
+        .alpn_protocols([AlpnProtocol::HTTP1])
+        .build()
+}
+
+fn python(headers: SubtitleHeaders) -> wreq::ClientBuilder {
+    let mut defaults = HeaderMap::new();
+    if let Some(agent) = Persona::SubtitleManager(headers).user_agent() {
+        defaults.insert(USER_AGENT, HeaderValue::from_static(agent));
+    }
+    let session = headers != SubtitleHeaders::Replaced;
+    let order_names = if session {
+        defaults.insert(ACCEPT_ENCODING, HeaderValue::from_static(PYTHON_DECODERS));
+        defaults.insert(ACCEPT, HeaderValue::from_static(ANY_MEDIA_TYPE));
+        defaults.insert(CONNECTION, HeaderValue::from_static(KEEP_ALIVE));
+        PYTHON_SESSION_HEADER_ORDER
+    } else {
+        defaults.insert(ACCEPT_ENCODING, HeaderValue::from_static(IDENTITY));
+        PYTHON_REPLACED_HEADER_ORDER
+    };
+    let mut order = OrigHeaderMap::new();
+    for name in order_names {
+        order.insert(name);
+    }
+    wreq::Client::builder()
+        .tls_options(python_tls())
+        .default_headers(defaults)
+        .orig_headers(order)
+        .http1_only()
+        .gzip(session)
+        .deflate(session)
+        .brotli(false)
+        .zstd(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,6 +443,7 @@ fn builder(persona: Persona) -> wreq::ClientBuilder {
         Persona::MediaServer | Persona::MetadataLibrary | Persona::IndexerManager => {
             dotnet(persona)
         }
+        Persona::SubtitleManager(headers) => python(headers),
         Persona::Program => wreq::Client::builder()
             .user_agent(PROGRAM_USER_AGENT)
             .gzip(true)
@@ -423,6 +521,7 @@ pub enum Placement {
     Bearer,
     Query(&'static str),
     Basic(&'static str),
+    Header(&'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -481,6 +580,7 @@ pub struct Request<'a> {
     method: Method,
     url: Url,
     credential: Option<Credential<'a>>,
+    session: Option<&'a Secret>,
     headers: HeaderMap,
     body: Option<Bytes>,
     timeout: Option<Duration>,
@@ -509,6 +609,7 @@ impl<'a> Request<'a> {
             method,
             url,
             credential,
+            session: None,
             headers: HeaderMap::new(),
             body: None,
             timeout: None,
@@ -583,11 +684,24 @@ impl<'a> Request<'a> {
                 placement: Placement::Basic(username),
             }) => request.basic_auth(username, Some(secret.expose())),
             Some(Credential {
+                secret,
+                placement: Placement::Header(name),
+            }) => {
+                let mut value = HeaderValue::from_str(secret.expose()).map_err(|_| {
+                    Error::Encode("the credential is not a header value".to_owned())
+                })?;
+                value.set_sensitive(true);
+                request.header(name, value)
+            }
+            Some(Credential {
                 placement: Placement::Query(_),
                 ..
             })
             | None => request,
         };
+        if let Some(token) = self.session {
+            request = request.bearer_auth(token.expose());
+        }
         if let Some(body) = self.body {
             request = request.body(body);
         }
@@ -1052,6 +1166,20 @@ impl Credentialed {
         Ok(Request::new(client, method, url, Some(credential)))
     }
 
+    pub fn with_session<'a>(
+        &'a self,
+        method: Method,
+        url: &str,
+        token: &'a Secret,
+    ) -> Result<Request<'a>, Error> {
+        if matches!(self.placement, Placement::Bearer | Placement::Basic(_)) {
+            return Err(Error::Credentials);
+        }
+        let mut request = self.request(method, url)?;
+        request.session = Some(token);
+        Ok(request)
+    }
+
     pub fn with_key_in_query(
         &self,
         method: Method,
@@ -1080,13 +1208,23 @@ impl Credentialed {
         secret: Secret,
         placement: Placement,
     ) -> Result<Self, Error> {
-        let client = build(builder(Persona::Browser).redirect(Policy::none()))?;
+        Self::for_plain_http_persona_tests(bases, secret, placement, Persona::Browser)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_plain_http_persona_tests(
+        bases: &[&str],
+        secret: Secret,
+        placement: Placement,
+        persona: Persona,
+    ) -> Result<Self, Error> {
+        let client = build(builder(persona).redirect(Policy::none()))?;
         let origins = bases
             .iter()
-            .map(|base| Origin::of_base(base).map(|origin| (origin, Persona::Browser)))
+            .map(|base| Origin::of_base(base).map(|origin| (origin, persona)))
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            clients: vec![(Persona::Browser, client)],
+            clients: vec![(persona, client)],
             origins,
             order: AddressOrder::Race,
             secret,

@@ -3,7 +3,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::{Indexer, sources, usenet};
+use crate::{Indexer, sources, subtitles, usenet};
 
 pub const DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
 pub const TORBOX_API_KEY: &str = "torbox-api-key";
@@ -13,6 +13,11 @@ pub const TMDB_READ_TOKEN: &str = "tmdb-read-token";
 pub const OIDC_CLIENT_SECRET: &str = "oidc-client-secret";
 pub const STORAGE_KEY: &str = "storage-key";
 pub const INDEXER_PREFIX: &str = "indexer-";
+pub const OPENSUBTITLES_API_KEY: &str = "opensubtitles-api-key";
+pub const OPENSUBTITLES_USERNAME: &str = "opensubtitles-username";
+pub const OPENSUBTITLES_PASSWORD: &str = "opensubtitles-password";
+pub const SUBDL_API_KEY: &str = "subdl-api-key";
+pub const SUBSOURCE_API_KEY: &str = "subsource-api-key";
 
 pub struct Secret(String);
 
@@ -55,6 +60,20 @@ pub struct IndexerKey {
 }
 
 #[derive(Debug)]
+pub struct OpenSubtitlesLogin {
+    pub api_key: Secret,
+    pub username: Secret,
+    pub password: Secret,
+}
+
+#[derive(Debug, Default)]
+pub struct SubtitleKeys {
+    pub opensubtitles: Option<OpenSubtitlesLogin>,
+    pub subdl: Option<Secret>,
+    pub subsource: Option<Secret>,
+}
+
+#[derive(Debug)]
 pub struct Credentials {
     pub torbox_api_key: Secret,
     pub tmdb_read_token: Secret,
@@ -62,7 +81,23 @@ pub struct Credentials {
     pub storage_key: Secret,
     pub nntp: Option<NntpLogin>,
     pub indexer_keys: Vec<IndexerKey>,
+    pub subtitles: SubtitleKeys,
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Needs {
+    nntp: bool,
+    opensubtitles: bool,
+    subdl: bool,
+    subsource: bool,
+}
+
+const NEEDS: Needs = Needs {
+    nntp: usenet::DIRECT_STREAMING,
+    opensubtitles: subtitles::OPENSUBTITLES.enabled,
+    subdl: subtitles::SUBDL.enabled,
+    subsource: subtitles::SUBSOURCE.enabled,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -109,14 +144,35 @@ pub fn load() -> Result<Credentials, Error> {
 }
 
 pub fn load_from(directory: &Path) -> Result<Credentials, Error> {
-    load_with(directory, usenet::DIRECT_STREAMING)
+    load_with(directory, NEEDS)
 }
 
-fn load_with(directory: &Path, nntp_required: bool) -> Result<Credentials, Error> {
+fn read_if(directory: &Path, needed: bool, name: &str) -> Result<Option<Secret>, Error> {
+    needed.then(|| read(directory, name)).transpose()
+}
+
+fn subtitle_keys(directory: &Path, needs: Needs) -> Result<SubtitleKeys, Error> {
+    let opensubtitles = if needs.opensubtitles {
+        Some(OpenSubtitlesLogin {
+            api_key: read(directory, OPENSUBTITLES_API_KEY)?,
+            username: read(directory, OPENSUBTITLES_USERNAME)?,
+            password: read(directory, OPENSUBTITLES_PASSWORD)?,
+        })
+    } else {
+        None
+    };
+    Ok(SubtitleKeys {
+        opensubtitles,
+        subdl: read_if(directory, needs.subdl, SUBDL_API_KEY)?,
+        subsource: read_if(directory, needs.subsource, SUBSOURCE_API_KEY)?,
+    })
+}
+
+fn load_with(directory: &Path, needs: Needs) -> Result<Credentials, Error> {
     if !directory.is_absolute() {
         return Err(Error::RelativeDirectory);
     }
-    let nntp = if nntp_required {
+    let nntp = if needs.nntp {
         Some(NntpLogin {
             username: read(directory, TORBOX_NNTP_USERNAME)?,
             password: read(directory, TORBOX_NNTP_PASSWORD)?,
@@ -148,6 +204,7 @@ fn load_with(directory: &Path, nntp_required: bool) -> Result<Credentials, Error
         storage_key: read(directory, STORAGE_KEY)?,
         nntp,
         indexer_keys,
+        subtitles: subtitle_keys(directory, needs)?,
     })
 }
 
@@ -229,6 +286,15 @@ mod tests {
                 directory.put(TORBOX_NNTP_USERNAME, b"user");
                 directory.put(TORBOX_NNTP_PASSWORD, b"password");
             }
+            for name in [
+                OPENSUBTITLES_API_KEY,
+                OPENSUBTITLES_USERNAME,
+                OPENSUBTITLES_PASSWORD,
+                SUBDL_API_KEY,
+                SUBSOURCE_API_KEY,
+            ] {
+                directory.put(name, format!("value-of-{name}").as_bytes());
+            }
             directory
         }
     }
@@ -287,14 +353,29 @@ mod tests {
         assert_eq!(error, Error::NotText(OIDC_CLIENT_SECRET.to_owned()));
     }
 
+    const NNTP: Needs = Needs {
+        nntp: true,
+        opensubtitles: false,
+        subdl: false,
+        subsource: false,
+    };
+
+    const ALL_SUBTITLES: Needs = Needs {
+        nntp: false,
+        opensubtitles: true,
+        subdl: true,
+        subsource: true,
+    };
+
     #[test]
     fn optional_nntp_login_needs_both_files() {
         let directory = Directory::complete();
+        let _ = fs::remove_file(directory.0.join(TORBOX_NNTP_PASSWORD));
         directory.put(TORBOX_NNTP_USERNAME, b"user");
-        let credentials = load_with(&directory.0, false).expect("load the credentials");
+        let credentials = load_with(&directory.0, Needs::default()).expect("load the credentials");
         assert!(credentials.nntp.is_none());
         directory.put(TORBOX_NNTP_PASSWORD, b"password");
-        let credentials = load_with(&directory.0, false).expect("load the credentials");
+        let credentials = load_with(&directory.0, Needs::default()).expect("load the credentials");
         assert!(credentials.nntp.is_some());
     }
 
@@ -303,14 +384,55 @@ mod tests {
         let directory = Directory::complete();
         let _ = fs::remove_file(directory.0.join(TORBOX_NNTP_USERNAME));
         directory.put(TORBOX_NNTP_PASSWORD, b"password");
-        let error = load_with(&directory.0, true).expect_err("the user name is missing");
+        let error = load_with(&directory.0, NNTP).expect_err("the user name is missing");
         assert_eq!(error, Error::Missing(TORBOX_NNTP_USERNAME.to_owned()));
         directory.put(TORBOX_NNTP_USERNAME, b"user");
-        let credentials = load_with(&directory.0, true).expect("load the credentials");
+        let credentials = load_with(&directory.0, NNTP).expect("load the credentials");
         assert_eq!(
             credentials.nntp.expect("the login").username.expose(),
             "user"
         );
+    }
+
+    #[test]
+    fn a_disabled_subtitle_source_reads_no_key() {
+        let directory = Directory::complete();
+        let credentials = load_with(&directory.0, Needs::default()).expect("load the credentials");
+        assert!(credentials.subtitles.opensubtitles.is_none());
+        assert!(credentials.subtitles.subdl.is_none());
+        assert!(credentials.subtitles.subsource.is_none());
+    }
+
+    #[test]
+    fn an_enabled_subtitle_source_reads_its_keys() {
+        let directory = Directory::complete();
+        let credentials = load_with(&directory.0, ALL_SUBTITLES).expect("load the credentials");
+        let login = credentials
+            .subtitles
+            .opensubtitles
+            .expect("the OpenSubtitles login");
+        assert_eq!(login.username.expose(), "value-of-opensubtitles-username");
+        assert_eq!(
+            credentials.subtitles.subdl.expect("the SubDL key").expose(),
+            "value-of-subdl-api-key"
+        );
+        assert!(credentials.subtitles.subsource.is_some());
+    }
+
+    #[test]
+    fn an_enabled_subtitle_source_needs_each_key() {
+        for name in [
+            OPENSUBTITLES_API_KEY,
+            OPENSUBTITLES_USERNAME,
+            OPENSUBTITLES_PASSWORD,
+            SUBDL_API_KEY,
+            SUBSOURCE_API_KEY,
+        ] {
+            let directory = Directory::complete();
+            fs::remove_file(directory.0.join(name)).expect("remove a key");
+            let error = load_with(&directory.0, ALL_SUBTITLES).expect_err("a key is missing");
+            assert_eq!(error, Error::Missing(name.to_owned()));
+        }
     }
 
     #[test]

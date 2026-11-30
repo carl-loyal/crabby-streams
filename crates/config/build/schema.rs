@@ -24,6 +24,7 @@ pub struct Settings {
     pub media: Media,
     pub cache: Cache,
     pub timeouts: Timeouts,
+    pub subtitles: Subtitles,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +32,7 @@ pub struct Settings {
 pub struct UserAgents {
     pub media_server: String,
     pub indexer_manager: String,
+    pub subtitle_manager: String,
 }
 
 #[derive(Deserialize)]
@@ -241,4 +243,35 @@ pub struct Timeouts {
     pub header_ms: u64,
     pub body_ms: u64,
     pub write_stall_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Subtitles {
+    pub search_deadline_ms: u64,
+    pub minimum_score_episode: u32,
+    pub minimum_score_movie: u32,
+    pub opensubtitles: SubtitleSource,
+    pub subdl: SubtitleSource,
+    pub subsource: SubtitleSource,
+    pub gestdown: SubtitleSource,
+    pub tsukihime: SubtitleSource,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct SubtitleSource {
+    pub enabled: bool,
+    pub url: String,
+    pub concurrent_requests: u32,
+    #[serde(default)]
+    pub requests_per_second: Option<u32>,
+    #[serde(default)]
+    pub requests_per_minute: Option<u32>,
+    #[serde(default)]
+    pub requests_per_hour: Option<u32>,
+    #[serde(default)]
+    pub requests_per_day: Option<u32>,
+    #[serde(default)]
+    pub downloads_per_day: Option<u32>,
 }

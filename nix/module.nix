@@ -23,6 +23,20 @@ let
     "torbox-nntp-username"
     "torbox-nntp-password"
   ];
+  subtitleNames = {
+    opensubtitles = [
+      "opensubtitles-api-key"
+      "opensubtitles-username"
+      "opensubtitles-password"
+    ];
+    subdl = [ "subdl-api-key" ];
+    subsource = [ "subsource-api-key" ];
+  };
+  enabledSubtitleNames = lib.concatLists (
+    lib.mapAttrsToList (
+      source: names: lib.optionals settings.subtitles.${source}.enabled names
+    ) subtitleNames
+  );
   required = [
     "torbox-api-key"
     "tmdb-read-token"
@@ -30,8 +44,9 @@ let
     "storage-key"
   ]
   ++ indexerNames
+  ++ enabledSubtitleNames
   ++ lib.optionals settings.usenet."direct-streaming" nntpNames;
-  known = required ++ nntpNames;
+  known = required ++ nntpNames ++ lib.concatLists (lib.attrValues subtitleNames);
   missing = lib.filter (name: !(cfg.credentials ? ${name})) required;
   unknown = lib.filter (name: !(lib.elem name known)) (lib.attrNames cfg.credentials);
   filesPerConnection = 8;

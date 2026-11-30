@@ -6,7 +6,7 @@ mod news;
 pub use bytes::Bytes;
 pub use client::{
     AddressOrder, Anonymous, Body, Credentialed, Error, PROFILE, Persona, Placement, Request,
-    Response,
+    Response, SubtitleHeaders,
 };
 pub use lanes::{Lanes, Priority, Received};
 pub use limiter::{RateLimiter, acquire_all, retry_after, send_limited, try_acquire_all};

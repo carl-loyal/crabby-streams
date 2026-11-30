@@ -8,6 +8,7 @@ http-emulation = "Chrome149"
 [user-agents]
 media-server = "Jellyfin-Server/12.4.0"
 indexer-manager = "Prowlarr/3.1.0.5799 (alpine 3.24.0)"
+subtitle-manager = "Bazarr/1.6.2"
 
 [oidc]
 issuer = "https://idm.example.org/oauth2/openid/crabby-streams"
@@ -137,3 +138,46 @@ playback-info-ms = 1500
 header-ms = 10000
 body-ms = 10000
 write-stall-ms = 300000
+
+[subtitles]
+search-deadline-ms = 10000
+minimum-score-episode = 90
+minimum-score-movie = 70
+
+[subtitles.opensubtitles]
+enabled = false
+url = "https://api.opensubtitles.com/api/v1"
+concurrent-requests = 1
+requests-per-second = 4
+requests-per-minute = 40
+downloads-per-day = 20
+
+[subtitles.subdl]
+enabled = false
+url = "https://api.subdl.com/api/v1"
+concurrent-requests = 2
+requests-per-second = 2
+requests-per-minute = 60
+requests-per-day = 2000
+
+[subtitles.subsource]
+enabled = false
+url = "https://api.subsource.net/api/v1"
+concurrent-requests = 2
+requests-per-minute = 50
+requests-per-hour = 1500
+requests-per-day = 6000
+
+[subtitles.gestdown]
+enabled = true
+url = "https://api.gestdown.info"
+concurrent-requests = 2
+requests-per-second = 2
+requests-per-minute = 60
+
+[subtitles.tsukihime]
+enabled = true
+url = "https://api.tsukihime.org/v1"
+concurrent-requests = 2
+requests-per-second = 4
+requests-per-minute = 120

@@ -5,13 +5,21 @@ use std::path::{Component, Path};
 
 use url::{Host, Url};
 
-use crate::schema::{Addon, Indexer, ProfileSet, Settings};
+use crate::schema::{Addon, Indexer, ProfileSet, Settings, SubtitleSource};
 use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
 const MAX_CODE_LIFETIME_SECONDS: u64 = 600;
 const MAX_SOCKET_PATH_BYTES: usize = 107;
 const MEDIA_SERVER_PRODUCT: &str = "Jellyfin-Server";
 const INDEXER_MANAGER_PRODUCT: &str = "Prowlarr";
+const SUBTITLE_MANAGER_PRODUCT: &str = "Bazarr";
+const MAX_SUBTITLE_CONCURRENT_REQUESTS: u64 = 16;
+const MAX_SUBTITLE_REQUESTS_PER_SECOND: u64 = 100;
+const MAX_SUBTITLE_REQUESTS_PER_MINUTE: u64 = 6000;
+const MAX_SUBTITLE_REQUESTS_PER_HOUR: u64 = 360_000;
+const MAX_SUBTITLE_REQUESTS_PER_DAY: u64 = 10_000_000;
+const MAX_PERCENT: u64 = 100;
+const MAX_SEARCH_DEADLINE_MS: u64 = 120_000;
 const MOVIE_GUIDE: &str = "radarr";
 const SERIES_GUIDE: &str = "sonarr";
 const PROFILE_DIRECTORY: &str = "quality-profiles";
@@ -266,6 +274,7 @@ pub fn check(settings: &Settings, guides: Option<&Path>) -> Vec<String> {
     check_sources(&mut problems, settings);
     check_trash(&mut problems, settings, guides);
     check_media(&mut problems, settings);
+    check_subtitles(&mut problems, settings);
     problems.0
 }
 
@@ -338,6 +347,11 @@ fn check_server(problems: &mut Problems, settings: &Settings) {
         "user-agents.indexer-manager",
         &settings.user_agents.indexer_manager,
         INDEXER_MANAGER_PRODUCT,
+    );
+    problems.user_agent(
+        "user-agents.subtitle-manager",
+        &settings.user_agents.subtitle_manager,
+        SUBTITLE_MANAGER_PRODUCT,
     );
 
     problems.bounded("max-connections", settings.max_connections, MAX_CONNECTIONS);
@@ -873,5 +887,85 @@ fn check_media(problems: &mut Problems, settings: &Settings) {
         "media.subtitle-render-ahead-seconds",
         media.subtitle_render_ahead_seconds,
         MAX_RENDER_AHEAD_SECONDS,
+    );
+}
+
+fn check_subtitles(problems: &mut Problems, settings: &Settings) {
+    let subtitles = &settings.subtitles;
+    problems.bounded(
+        "subtitles.search-deadline-ms",
+        subtitles.search_deadline_ms,
+        MAX_SEARCH_DEADLINE_MS,
+    );
+    problems.bounded(
+        "subtitles.minimum-score-episode",
+        subtitles.minimum_score_episode,
+        MAX_PERCENT,
+    );
+    problems.bounded(
+        "subtitles.minimum-score-movie",
+        subtitles.minimum_score_movie,
+        MAX_PERCENT,
+    );
+    for (name, source) in [
+        ("opensubtitles", &subtitles.opensubtitles),
+        ("subdl", &subtitles.subdl),
+        ("subsource", &subtitles.subsource),
+        ("gestdown", &subtitles.gestdown),
+        ("tsukihime", &subtitles.tsukihime),
+    ] {
+        check_subtitle_source(problems, &format!("subtitles.{name}"), source);
+    }
+}
+
+fn check_subtitle_source(problems: &mut Problems, key: &str, source: &SubtitleSource) {
+    if let Some(url) = problems.outbound_url(&format!("{key}.url"), &source.url) {
+        let host = url.host_str().unwrap_or_default();
+        problems.require(
+            !is_torbox_host(host),
+            &format!("{key}.url"),
+            format!("{host:?} is a TorBox host"),
+        );
+    }
+    problems.bounded(
+        &format!("{key}.concurrent-requests"),
+        source.concurrent_requests,
+        MAX_SUBTITLE_CONCURRENT_REQUESTS,
+    );
+    for (name, value, maximum) in [
+        (
+            "requests-per-second",
+            source.requests_per_second,
+            MAX_SUBTITLE_REQUESTS_PER_SECOND,
+        ),
+        (
+            "requests-per-minute",
+            source.requests_per_minute,
+            MAX_SUBTITLE_REQUESTS_PER_MINUTE,
+        ),
+        (
+            "requests-per-hour",
+            source.requests_per_hour,
+            MAX_SUBTITLE_REQUESTS_PER_HOUR,
+        ),
+        (
+            "requests-per-day",
+            source.requests_per_day,
+            MAX_SUBTITLE_REQUESTS_PER_DAY,
+        ),
+        (
+            "downloads-per-day",
+            source.downloads_per_day,
+            MAX_SUBTITLE_REQUESTS_PER_DAY,
+        ),
+    ] {
+        if let Some(value) = value {
+            problems.bounded(&format!("{key}.{name}"), value, maximum);
+        }
+    }
+    problems.require(
+        source.requests_per_second.is_some() || source.requests_per_minute.is_some(),
+        key,
+        "needs requests-per-second or requests-per-minute",
     );
 }

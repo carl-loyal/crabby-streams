@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 
 use url::Url;
 
-use crate::schema::{Addon, Indexer, ProfileSet, Settings};
+use crate::schema::{Addon, Indexer, ProfileSet, Settings, SubtitleSource};
 use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
 
 const INDENT: &str = "    ";
@@ -159,6 +159,22 @@ fn addons(addons: &[Addon]) -> String {
     format!("&[{}]", items.join(", "))
 }
 
+fn subtitle_source(source: &SubtitleSource) -> String {
+    format!(
+        "crate::SubtitleSource {{ enabled: {}, url: {:?}, limits: crate::SubtitleLimits {{ \
+         concurrent_requests: {}, requests_per_second: {:?}, requests_per_minute: {:?}, \
+         requests_per_hour: {:?}, requests_per_day: {:?}, downloads_per_day: {:?} }} }}",
+        source.enabled,
+        source.url.trim_end_matches('/'),
+        source.concurrent_requests,
+        source.requests_per_second,
+        source.requests_per_minute,
+        source.requests_per_hour,
+        source.requests_per_day,
+        source.downloads_per_day
+    )
+}
+
 fn profile_set(set: &ProfileSet) -> String {
     format!(
         "crate::ProfileSet {{ en_1080p: {:?}, en_2160p: {:?}, de_1080p: {:?}, de_2160p: {:?} }}",
@@ -177,6 +193,7 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
     code.module("user_agents", |code| {
         code.text("MEDIA_SERVER", &settings.user_agents.media_server);
         code.text("INDEXER_MANAGER", &settings.user_agents.indexer_manager);
+        code.text("SUBTITLE_MANAGER", &settings.user_agents.subtitle_manager);
     });
 
     let oidc = &settings.oidc;
@@ -369,6 +386,26 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.milliseconds("HEADER", timeouts.header_ms);
         code.milliseconds("BODY", timeouts.body_ms);
         code.milliseconds("WRITE_STALL", timeouts.write_stall_ms);
+    });
+
+    let subtitles = &settings.subtitles;
+    code.module("subtitles", |code| {
+        code.milliseconds("SEARCH_DEADLINE", subtitles.search_deadline_ms);
+        code.number(
+            "MINIMUM_SCORE_EPISODE",
+            "u32",
+            subtitles.minimum_score_episode,
+        );
+        code.number("MINIMUM_SCORE_MOVIE", "u32", subtitles.minimum_score_movie);
+        for (name, source) in [
+            ("OPENSUBTITLES", &subtitles.opensubtitles),
+            ("SUBDL", &subtitles.subdl),
+            ("SUBSOURCE", &subtitles.subsource),
+            ("GESTDOWN", &subtitles.gestdown),
+            ("TSUKIHIME", &subtitles.tsukihime),
+        ] {
+            code.constant(name, "crate::SubtitleSource", subtitle_source(source));
+        }
     });
 
     code.text

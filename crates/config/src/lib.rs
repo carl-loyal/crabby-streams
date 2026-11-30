@@ -26,6 +26,23 @@ impl Indexer {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SubtitleLimits {
+    pub concurrent_requests: u32,
+    pub requests_per_second: Option<u32>,
+    pub requests_per_minute: Option<u32>,
+    pub requests_per_hour: Option<u32>,
+    pub requests_per_day: Option<u32>,
+    pub downloads_per_day: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubtitleSource {
+    pub enabled: bool,
+    pub url: &'static str,
+    pub limits: SubtitleLimits,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Addon {
     pub name: &'static str,
@@ -100,6 +117,11 @@ mod tests {
             tmdb::API_URL,
             torbox::API_URL,
             segments::SKIPME_URL,
+            subtitles::OPENSUBTITLES.url,
+            subtitles::SUBDL.url,
+            subtitles::SUBSOURCE.url,
+            subtitles::GESTDOWN.url,
+            subtitles::TSUKIHIME.url,
         ] {
             assert!(!url.ends_with('/'), "{url}");
         }

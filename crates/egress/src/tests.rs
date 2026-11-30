@@ -10,12 +10,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::{JoinHandle, JoinSet};
 use wreq::Method;
-use wreq::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
+use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
-    RateLimiter, Received, send_limited,
+    RateLimiter, Received, SubtitleHeaders, send_limited,
 };
 
 const SECRET: &str = "secret-value-for-the-test";
@@ -71,6 +71,11 @@ async fn listen(address: &str) -> (TcpListener, SocketAddr) {
 }
 
 fn answer_once(listener: TcpListener, response: String) -> JoinHandle<String> {
+    let raw = answer_once_raw(listener, response);
+    tokio::spawn(async move { raw.await.expect("the request head").to_lowercase() })
+}
+
+fn answer_once_raw(listener: TcpListener, response: String) -> JoinHandle<String> {
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept the request");
         let mut head = Vec::new();
@@ -88,7 +93,7 @@ fn answer_once(listener: TcpListener, response: String) -> JoinHandle<String> {
             .write_all(response.as_bytes())
             .await
             .expect("write the response");
-        String::from_utf8_lossy(&head).to_lowercase()
+        String::from_utf8_lossy(&head).into_owned()
     })
 }
 
@@ -1937,4 +1942,240 @@ fn cdn_lanes_try_version_four_addresses_first() {
         ordered,
         [resolved[1], resolved[3], resolved[0], resolved[2]]
     );
+}
+
+const SUBTITLE_PERSONAS: [Persona; 3] = [
+    Persona::SubtitleManager(SubtitleHeaders::Session),
+    Persona::SubtitleManager(SubtitleHeaders::Replaced),
+    Persona::SubtitleManager(SubtitleHeaders::ProductOnly),
+];
+const PYTHON_CIPHER_IDS: [u16; 17] = [
+    0x1302, 0x1303, 0x1301, 0xc02c, 0xc030, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc024, 0xc028, 0xc023,
+    0xc027, 0x009f, 0x009e, 0x006b, 0x0067,
+];
+const PYTHON_GROUP_IDS: [u16; 7] = [0x11ec, 0x001d, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101];
+const PYTHON_EXTENSION_ORDER: [u16; 10] = [
+    RENEGOTIATION_INFO,
+    SERVER_NAME,
+    EC_POINT_FORMATS,
+    SUPPORTED_GROUPS,
+    ALPN_EXTENSION,
+    EXTENDED_MASTER_SECRET,
+    SIGNATURE_ALGORITHMS,
+    SUPPORTED_VERSIONS,
+    PSK_KEY_EXCHANGE_MODES,
+    KEY_SHARE,
+];
+const HTTP1_ONLY: &[u8] = b"\x00\x09\x08http/1.1";
+const SESSION_TOKEN: &str = "session-token-for-the-test";
+const HEAD_END: &str = "\r\n\r\n";
+
+#[tokio::test]
+async fn the_subtitle_manager_persona_sends_the_hello_of_python_requests() {
+    for persona in SUBTITLE_PERSONAS {
+        let hello = client_hello(persona).await;
+        assert_eq!(hello.ciphers, PYTHON_CIPHER_IDS, "{persona:?}");
+        assert_eq!(hello.session_id.len(), SESSION_ID_BYTES, "{persona:?}");
+        assert_eq!(hello.compression, NULL_COMPRESSION, "{persona:?}");
+        assert_eq!(kinds(&hello), PYTHON_EXTENSION_ORDER, "{persona:?}");
+        for (kind, payload) in [
+            (RENEGOTIATION_INFO, EMPTY_RENEGOTIATION),
+            (SERVER_NAME, server_name(HELLO_NAME).as_slice()),
+            (ALPN_EXTENSION, HTTP1_ONLY),
+            (EXTENDED_MASTER_SECRET, &[][..]),
+            (SUPPORTED_VERSIONS, TLS13_AND_TLS12),
+            (PSK_KEY_EXCHANGE_MODES, PSK_WITH_KEY_EXCHANGE),
+        ] {
+            assert_eq!(extension(&hello, kind), payload, "{persona:?} {kind:#06x}");
+        }
+        assert_eq!(
+            listed(extension(&hello, SUPPORTED_GROUPS)),
+            PYTHON_GROUP_IDS,
+            "{persona:?}"
+        );
+        assert_eq!(
+            key_share_groups(extension(&hello, KEY_SHARE)),
+            DOTNET_KEY_SHARE_IDS,
+            "{persona:?}"
+        );
+        assert_eq!(
+            listed(extension(&hello, SIGNATURE_ALGORITHMS)),
+            DOTNET_SIGNATURE_IDS,
+            "{persona:?}"
+        );
+    }
+}
+
+#[test]
+fn the_subtitle_manager_persona_names_bazarr() {
+    let agent = Persona::SubtitleManager(SubtitleHeaders::Session)
+        .user_agent()
+        .expect("a user agent");
+    assert!(agent.starts_with("Bazarr/"), "{agent}");
+    assert_eq!(
+        Persona::SubtitleManager(SubtitleHeaders::Replaced).user_agent(),
+        Some(agent)
+    );
+    assert_eq!(
+        Persona::SubtitleManager(SubtitleHeaders::ProductOnly).user_agent(),
+        Some("Bazarr")
+    );
+}
+
+#[tokio::test]
+async fn the_session_headers_follow_python_requests() {
+    for headers in [SubtitleHeaders::Session, SubtitleHeaders::ProductOnly] {
+        let persona = Persona::SubtitleManager(headers);
+        let (listener, address) = listen(ALLOWED_ADDRESS).await;
+        let request = answer_once_raw(listener, ok_response());
+        let client = Anonymous::for_plain_http_tests(persona).expect("make the client");
+        client
+            .get(&format!("http://{address}/animes/1"))
+            .expect("valid")
+            .send()
+            .await
+            .expect("get the response");
+        let head = request.await.expect("read the request");
+        let agent = persona.user_agent().expect("a user agent");
+        assert_eq!(
+            head,
+            format!(
+                "GET /animes/1 HTTP/1.1\r\nHost: {address}\r\nUser-Agent: {agent}\r\n\
+                 Accept-Encoding: gzip, deflate\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+            ),
+            "{persona:?}"
+        );
+    }
+}
+
+fn replaced_client(address: SocketAddr, placement: Placement) -> Credentialed {
+    Credentialed::for_plain_http_persona_tests(
+        &[&format!("http://{address}/api/v1/")],
+        Secret::from(SECRET.to_owned()),
+        placement,
+        Persona::SubtitleManager(SubtitleHeaders::Replaced),
+    )
+    .expect("make the client")
+}
+
+#[tokio::test]
+async fn replaced_headers_put_the_key_header_after_the_user_agent() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once_raw(listener, ok_response());
+    let client = replaced_client(address, Placement::Header("api-key"));
+    client
+        .get(&format!("http://{address}/api/v1/subtitles?imdb_id=1"))
+        .expect("allowed")
+        .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
+        .expect("allowed header")
+        .send()
+        .await
+        .expect("get the response");
+    let head = request.await.expect("read the request");
+    let agent = Persona::SubtitleManager(SubtitleHeaders::Replaced)
+        .user_agent()
+        .expect("a user agent");
+    assert_eq!(
+        head,
+        format!(
+            "GET /api/v1/subtitles?imdb_id=1 HTTP/1.1\r\nHost: {address}\r\n\
+             Accept-Encoding: identity\r\nUser-Agent: {agent}\r\nApi-Key: {SECRET}\r\n\
+             Content-Type: application/json\r\n\r\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_session_request_sends_the_key_and_the_token() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once_raw(listener, ok_response());
+    let client = replaced_client(address, Placement::Header("api-key"));
+    let token = Secret::from(SESSION_TOKEN.to_owned());
+    client
+        .with_session(
+            Method::POST,
+            &format!("http://{address}/api/v1/download"),
+            &token,
+        )
+        .expect("allowed")
+        .header(ACCEPT, HeaderValue::from_static("application/json"))
+        .expect("allowed header")
+        .json(&serde_json::json!({"file_id": 1, "sub_format": "srt"}))
+        .expect("encode the body")
+        .send()
+        .await
+        .expect("get the response");
+    let request = request.await.expect("read the request");
+    let (head, body) = request.split_once(HEAD_END).expect("a full head");
+    let agent = Persona::SubtitleManager(SubtitleHeaders::Replaced)
+        .user_agent()
+        .expect("a user agent");
+    let body_bytes = body.len();
+    assert_eq!(body, r#"{"file_id":1,"sub_format":"srt"}"#);
+    assert_eq!(
+        format!("{head}{HEAD_END}"),
+        format!(
+            "POST /api/v1/download HTTP/1.1\r\nHost: {address}\r\n\
+             Accept-Encoding: identity\r\nUser-Agent: {agent}\r\nApi-Key: {SECRET}\r\n\
+             Content-Type: application/json\r\nAccept: application/json\r\n\
+             Authorization: Bearer {SESSION_TOKEN}\r\nContent-Length: {body_bytes}\r\n\r\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_query_key_with_replaced_headers_sends_no_other_header() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once_raw(listener, ok_response());
+    let client = replaced_client(address, Placement::Query("api_key"));
+    client
+        .get(&format!("http://{address}/api/v1/subtitles?imdb_id=1"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect("get the response");
+    let head = request.await.expect("read the request");
+    let agent = Persona::SubtitleManager(SubtitleHeaders::Replaced)
+        .user_agent()
+        .expect("a user agent");
+    assert_eq!(
+        head,
+        format!(
+            "GET /api/v1/subtitles?imdb_id=1&api_key={SECRET} HTTP/1.1\r\nHost: {address}\r\n\
+             Accept-Encoding: identity\r\nUser-Agent: {agent}\r\n\r\n"
+        )
+    );
+}
+
+#[test]
+fn a_session_token_needs_a_key_outside_the_authorization_header() {
+    let token = Secret::from(SESSION_TOKEN.to_owned());
+    for placement in [Placement::Bearer, Placement::Basic("client")] {
+        let client = Credentialed::for_plain_http_tests(
+            &["http://127.0.0.1:9/api/v1/"],
+            Secret::from(SECRET.to_owned()),
+            placement,
+        )
+        .expect("make the client");
+        assert!(matches!(
+            client.with_session(Method::GET, "http://127.0.0.1:9/api/v1/x", &token),
+            Err(Error::Credentials)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_header_key_does_not_go_to_a_public_request() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once(listener, ok_response());
+    let client = replaced_client(address, Placement::Header("api-key"));
+    client
+        .public(Method::GET, &format!("http://{address}/api/v1/infos"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect("get the response");
+    let head = request.await.expect("read the request");
+    assert!(!head.contains("api-key"), "{head}");
+    assert!(!head.contains(SECRET), "{head}");
 }
