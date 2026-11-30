@@ -7,8 +7,8 @@ use std::time::Duration;
 use crabby_config::credentials::Secret;
 use crabby_config::{Language, anime, segments, tmdb};
 use crabby_egress::{
-    Anonymous, Bytes, Credentialed, Method, Persona, RateLimiter, StatusCode, acquire_all,
-    retry_after, send_limited,
+    Anonymous, Bytes, Credentialed, Persona, RateLimiter, StatusCode, header, retry_after,
+    send_limited,
 };
 use serde_json::Value;
 
@@ -21,10 +21,16 @@ use crate::model::{
 };
 
 const SECOND: Duration = Duration::from_secs(1);
-const MINUTE: Duration = Duration::from_secs(60);
-const SKIPME_SPACING: Duration = Duration::from_millis(500);
-const SKIPME_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const MAX_SKIPME_BYTES: u64 = 32 * 1024 * 1024;
+const SEGMENT_WINDOW: Duration = Duration::from_secs(10);
+const SEGMENT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_SEGMENT_BYTES: u64 = 1024 * 1024;
+const USAGE_RESET_HEADER: &str = "x-usagelimit-reset";
+const RATE_RESET_HEADER: &str = "x-ratelimit-reset";
+const OUTAGE_STATUSES: [StatusCode; 3] = [
+    StatusCode::BAD_GATEWAY,
+    StatusCode::SERVICE_UNAVAILABLE,
+    StatusCode::GATEWAY_TIMEOUT,
+];
 const MAX_ERROR_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_MAPPING_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
@@ -55,11 +61,10 @@ pub trait Source: Send + Sync {
         file: &str,
     ) -> impl Future<Output = Result<Option<Bytes>, Error>> + Send;
 
-    fn skipme(
+    fn segments(
         &self,
-        path: &'static str,
-        body: Value,
-    ) -> impl Future<Output = Result<Value, Error>> + Send;
+        query: &[(&'static str, String)],
+    ) -> impl Future<Output = Result<Option<Value>, Error>> + Send;
 }
 
 impl<T: Source> Source for Arc<T> {
@@ -83,12 +88,11 @@ impl<T: Source> Source for Arc<T> {
         self.as_ref().image(size, file)
     }
 
-    fn skipme(
+    fn segments(
         &self,
-        path: &'static str,
-        body: Value,
-    ) -> impl Future<Output = Result<Value, Error>> + Send {
-        self.as_ref().skipme(path, body)
+        query: &[(&'static str, String)],
+    ) -> impl Future<Output = Result<Option<Value>, Error>> + Send {
+        self.as_ref().segments(query)
     }
 }
 
@@ -96,8 +100,7 @@ pub struct Live {
     tmdb: Credentialed,
     anonymous: Anonymous,
     limiter: RateLimiter,
-    skipme_minute: RateLimiter,
-    skipme_spacing: RateLimiter,
+    segment_limiter: RateLimiter,
 }
 
 fn transport(error: crabby_egress::Error) -> Error {
@@ -115,11 +118,10 @@ impl Live {
             tmdb: Credentialed::tmdb(read_token).map_err(transport)?,
             anonymous: Anonymous::new(Persona::MediaServer).map_err(transport)?,
             limiter: RateLimiter::new(capacity, SECOND),
-            skipme_minute: RateLimiter::new(
-                NonZeroU32::new(segments::REQUESTS_PER_MINUTE).unwrap_or(NonZeroU32::MIN),
-                MINUTE,
+            segment_limiter: RateLimiter::new(
+                NonZeroU32::new(segments::REQUESTS_PER_TEN_SECONDS).unwrap_or(NonZeroU32::MIN),
+                SEGMENT_WINDOW,
             ),
-            skipme_spacing: RateLimiter::new(NonZeroU32::MIN, SKIPME_SPACING),
         })
     }
 }
@@ -197,44 +199,54 @@ impl Source for Live {
             .map_err(transport)
     }
 
-    async fn skipme(&self, path: &'static str, body: Value) -> Result<Value, Error> {
-        let url = format!("{}/{path}", segments::SKIPME_URL);
-        acquire_all(&[&self.skipme_minute, &self.skipme_spacing]).await;
-        let response = self
-            .anonymous
-            .request(Method::POST, &url)
-            .and_then(|request| request.json(&body))
-            .map_err(transport)?
-            .timeout(SKIPME_TIMEOUT)
+    async fn segments(&self, query: &[(&'static str, String)]) -> Result<Option<Value>, Error> {
+        let url = format!("{}/{}", segments::THEINTRODB_URL, crate::skips::MEDIA_PATH);
+        self.segment_limiter.acquire().await;
+        let mut request = self.anonymous.get(&url).map_err(transport)?;
+        for (name, value) in query {
+            request = request.query(name, value);
+        }
+        let response = request
+            .timeout(SEGMENT_TIMEOUT)
             .send()
             .await
             .map_err(transport)?;
         let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(Error::Limited(retry_after(
-                response.headers(),
-                std::time::SystemTime::now(),
-            )));
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
         }
-        if status == StatusCode::INTERNAL_SERVER_ERROR {
-            let text = response
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let headers = crate::skips::LimitHeaders {
+                usage_reset: reset(response.headers(), USAGE_RESET_HEADER),
+                rate_reset: reset(response.headers(), RATE_RESET_HEADER),
+                retry_after: retry_after(response.headers(), std::time::SystemTime::now()),
+            };
+            let body = response
                 .bytes_limited(MAX_ERROR_BYTES)
                 .await
                 .unwrap_or_default();
-            return Err(if crate::skips::usage_limit(&text) {
-                Error::Limited(None)
-            } else {
-                Error::Transport(format!("SkipMe.db answered {status}"))
-            });
+            return Err(crate::skips::limited(&body, &headers));
+        }
+        if OUTAGE_STATUSES.contains(&status) {
+            return Err(Error::Unavailable(format!("TheIntroDB answered {status}")));
         }
         let body = response
             .success()
             .map_err(transport)?
-            .bytes_limited(MAX_SKIPME_BYTES)
+            .bytes_limited(MAX_SEGMENT_BYTES)
             .await
             .map_err(transport)?;
-        serde_json::from_slice(&body).map_err(|_| Error::Malformed("the answer is not JSON"))
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|_| Error::Malformed("the answer is not JSON"))
     }
+}
+
+fn reset(headers: &header::HeaderMap, name: &str) -> Option<Duration> {
+    let seconds: f64 = headers.get(name)?.to_str().ok()?.trim().parse().ok()?;
+    (seconds.is_finite() && seconds >= 0.0)
+        .then(|| Duration::try_from_secs_f64(seconds.ceil()).ok())
+        .flatten()
 }
 
 pub const fn language_code(language: Language) -> &'static str {

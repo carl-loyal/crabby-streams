@@ -889,9 +889,9 @@ in
     owners = {"tmdb": {"api.themoviedb.org"}, "torbox": {"api.torbox.app", "search-api.torbox.app"},
               "oidc": {"idm.example.org"}, "oidc-issued": {"idm.example.org"}}
     public = {"torrentio.strem.fun", "image.tmdb.org", "raw.githubusercontent.com",
-              "database.skipme.deno.net", "${cdnHost}"}
+              "api.theintrodb.org", "${cdnHost}"}
     metadata_persona = {"api.themoviedb.org"}
-    server_persona = {"image.tmdb.org", "raw.githubusercontent.com", "idm.example.org", "database.skipme.deno.net"}
+    server_persona = {"image.tmdb.org", "raw.githubusercontent.com", "idm.example.org", "api.theintrodb.org"}
     browser_persona = {"torrentio.strem.fun", "api.torbox.app", "${cdnHost}"}
     indexer_persona = {"search-api.torbox.app"}
     client_headers = ("cookie", "x-forwarded", "x-real-ip", "x-client-ip", "true-client-ip", "forwarded", "via",

@@ -49,7 +49,8 @@ const MAX_TIMEOUT_MS: u64 = 300_000;
 const MAX_WRITE_STALL_MS: u64 = 3_600_000;
 const MAX_CONNECTIONS: u64 = 65_536;
 const MAX_PLAYBACK_INFO_MS: u64 = 60_000;
-const MAX_SKIPME_TOLERANCE_MS: u64 = 5000;
+const MAX_SEGMENT_TOLERANCE_MS: u64 = 5000;
+const MAX_THEINTRODB_REQUESTS_PER_TEN_SECONDS: u64 = 30;
 const MAX_PROBE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PROBE_DURATION_MS: u64 = 60_000;
 const MAX_READ_AHEAD_BYTES: u64 = 1024 * 1024 * 1024;
@@ -521,18 +522,17 @@ fn check_metadata(problems: &mut Problems, settings: &Settings) {
     }
 
     let segments = &settings.segments;
-    problems.outbound_url("segments.skipme-url", &segments.skipme_url);
+    problems.outbound_url("segments.theintrodb-url", &segments.theintrodb_url);
     problems.bounded(
         "segments.duration-tolerance-ms",
         segments.duration_tolerance_ms,
-        MAX_SKIPME_TOLERANCE_MS,
+        MAX_SEGMENT_TOLERANCE_MS,
     );
     problems.bounded(
-        "segments.requests-per-minute",
-        segments.requests_per_minute,
-        MAX_ATTEMPTS_PER_MINUTE,
+        "segments.requests-per-ten-seconds",
+        segments.requests_per_ten_seconds,
+        MAX_THEINTRODB_REQUESTS_PER_TEN_SECONDS,
     );
-    problems.bounded("segments.batch-size", segments.batch_size, MAX_BATCH);
 }
 
 fn check_torbox(problems: &mut Problems, settings: &Settings) {

@@ -1874,7 +1874,7 @@ async fn media_segments_come_from_the_stored_results_of_a_file_of_the_same_lengt
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn media_segments_of_an_episode_come_from_skipme() {
+async fn media_segments_of_an_episode_come_from_theintrodb() {
     let client = Client::new().await;
     let episode = ItemKey::Episode {
         show: COASTLINE,
@@ -1893,9 +1893,9 @@ async fn media_segments_of_an_episode_come_from_skipme() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_skipme_lookup_keeps_the_stored_segments() {
+async fn a_failed_theintrodb_lookup_keeps_the_stored_segments() {
     let client = Client::new().await;
-    client.harness.skipme_down.store(true, Ordering::SeqCst);
+    client.harness.segments_down.store(true, Ordering::SeqCst);
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
     let (_, source) = client.session(movie, &direct_profile()).await;
@@ -1916,10 +1916,10 @@ async fn a_failed_skipme_lookup_keeps_the_stored_segments() {
     let found = body_json(client.fetch("GET", &path, None).await).await;
     assert_eq!(found["TotalRecordCount"], json!(1), "{found}");
     assert_eq!(found["Items"][0]["StartTicks"], json!(TICKS_PER_SECOND));
-    assert_eq!(client.harness.skipme_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(client.harness.segment_calls.load(Ordering::SeqCst), 1);
     let again = body_json(client.fetch("GET", &path, None).await).await;
     assert_eq!(again["TotalRecordCount"], json!(1), "{again}");
-    assert_eq!(client.harness.skipme_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(client.harness.segment_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

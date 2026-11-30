@@ -62,8 +62,8 @@ struct Harness {
     auth: Arc<Auth<Offline>>,
     meta: Arc<Meta<Catalog>>,
     releases: Arc<Clips>,
-    skipme_down: Arc<AtomicBool>,
-    skipme_calls: Arc<AtomicUsize>,
+    segments_down: Arc<AtomicBool>,
+    segment_calls: Arc<AtomicUsize>,
     play: Arc<Playback<Clips>>,
     subtitles: Arc<External>,
     user: User,
@@ -114,11 +114,11 @@ impl Harness {
             .get(&session, web::now())
             .expect("the session")
             .csrf;
-        let skipme_down = Arc::new(AtomicBool::new(false));
-        let skipme_calls = Arc::new(AtomicUsize::new(0));
+        let segments_down = Arc::new(AtomicBool::new(false));
+        let segment_calls = Arc::new(AtomicUsize::new(0));
         let meta = Arc::new(Meta::new(Catalog {
-            skipme_down: Arc::clone(&skipme_down),
-            skipme_calls: Arc::clone(&skipme_calls),
+            segments_down: Arc::clone(&segments_down),
+            segment_calls: Arc::clone(&segment_calls),
         }));
         meta.refresh_libraries(web::now())
             .await
@@ -134,8 +134,8 @@ impl Harness {
                 Thresholds::from_settings(),
             ))),
             releases,
-            skipme_down,
-            skipme_calls,
+            segments_down,
+            segment_calls,
             user,
             session,
             csrf,

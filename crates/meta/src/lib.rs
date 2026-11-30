@@ -34,10 +34,7 @@ pub use model::{
     Credit, Details, Episode, ExternalIds, Genre, Images, Person, Release, Role, SearchHit, Season,
     SeasonSummary, Summary,
 };
-pub use skips::{
-    MOVIES_PATH, MediaResponse, MovieLookup, SHOWS_PATH, SeriesResponse, ShowLookup, Skip,
-    Timestamp, episode_marks, movie_marks,
-};
+pub use skips::{Skip, Timestamp};
 pub use snapshot::{Restored, SavedMapping, SnapshotError, save_mapping};
 pub use stored::{ImageStore, StoredUsage};
 pub use time::{date, iso8601};
@@ -69,8 +66,6 @@ const PAGE_ATTEMPTS: usize = 2;
 const MAX_IDLE_PAGES: usize = 3;
 const LIST_REQUESTS_IN_FLIGHT: usize = 8;
 const MAX_NEXT_UP_SEASONS: usize = 4;
-const SERIES_CAPACITY: usize = 64;
-const SERIES_LIFETIME_SECONDS: i64 = 60 * 60;
 const MOVIE_APPENDS: &str =
     "credits,keywords,external_ids,recommendations,similar,release_dates,videos,images";
 const SHOW_APPENDS: &str =
@@ -85,6 +80,8 @@ pub enum Error {
     NotFound,
     RecentlyFailed,
     Limited(Option<Duration>),
+    Unavailable(String),
+    Paused,
     Pending,
 }
 
@@ -102,6 +99,10 @@ impl fmt::Display for Error {
             Self::NotFound => formatter.write_str("the item is not on TMDB"),
             Self::RecentlyFailed => formatter.write_str("the metadata request failed recently"),
             Self::Limited(_) => formatter.write_str("the service limits the requests"),
+            Self::Unavailable(reason) => {
+                write!(formatter, "the metadata service is not available: {reason}")
+            }
+            Self::Paused => formatter.write_str("the lookups pause after a limit or an outage"),
             Self::Pending => formatter.write_str("the same lookup is still running"),
         }
     }
@@ -111,7 +112,10 @@ impl std::error::Error for Error {}
 
 impl Error {
     pub fn remembered(&self) -> bool {
-        !matches!(self, Self::Limited(_) | Self::Unreachable(_))
+        !matches!(
+            self,
+            Self::Limited(_) | Self::Unreachable(_) | Self::Unavailable(_) | Self::Paused
+        )
     }
 }
 
@@ -174,12 +178,9 @@ pub struct Meta<S> {
     pending_image_writes: Arc<tokio::sync::Semaphore>,
     image_writers: Arc<tokio::sync::Semaphore>,
     stored_image_reads: tokio::sync::Semaphore,
-    skips: skips::Skips,
-    series: Cache<u32, Option<Arc<SeriesResponse>>>,
+    skip_pause: skips::Pause,
     skip_errors: Cache<ItemKey, ()>,
-    series_errors: Cache<u32, ()>,
     skips_running: Claims,
-    series_running: Claims,
     details_flights: Flights<(ItemKey, Language), Arc<Details>>,
     season_flights: Flights<(u32, u16, Language), Arc<Season>>,
     person_flights: Flights<(u32, Language), Arc<Person>>,
@@ -329,12 +330,9 @@ impl<S: Source> Meta<S> {
             )),
             image_writers: Arc::new(tokio::sync::Semaphore::new(MAX_IMAGE_WRITES)),
             stored_image_reads: tokio::sync::Semaphore::new(MAX_STORED_IMAGE_READS),
-            skips: skips::Skips::default(),
-            series: Cache::new(SERIES_CAPACITY, SERIES_LIFETIME_SECONDS),
+            skip_pause: skips::Pause::default(),
             skip_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
-            series_errors: Cache::new(ERRORS_CAPACITY, SKIP_ERROR_LIFETIME_SECONDS),
             skips_running: Claims::default(),
-            series_running: Claims::default(),
             details_flights: Flights::default(),
             season_flights: Flights::default(),
             person_flights: Flights::default(),
@@ -346,22 +344,28 @@ impl<S: Source> Meta<S> {
         &self,
         key: ItemKey,
         duration: Duration,
-        language: Language,
         now: i64,
     ) -> Result<Vec<Timestamp>, Error> {
         if self.skip_errors.get(&key, now).is_some() {
             return Err(Error::RecentlyFailed);
+        }
+        if self.skip_pause.active(now) {
+            return Err(Error::Paused);
         }
         let Some(_running) = Running::claim(&self.skips_running, key) else {
             self.skips_running.released(key).await;
             return Err(Error::Pending);
         };
         let started = std::time::Instant::now();
-        let result = self.look_up_skips(key, duration, language, now).await;
-        if result.as_ref().is_err_and(Error::remembered) {
-            let elapsed = i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX);
-            self.skip_errors
-                .insert(key, (), now.saturating_add(elapsed));
+        let result = self.look_up_skips(key, duration).await;
+        let elapsed = i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX);
+        let finished = now.saturating_add(elapsed);
+        if let Err(error) = &result {
+            if let Some(wait) = skips::pause_after(error) {
+                self.skip_pause.start(finished, wait);
+            } else if error.remembered() {
+                self.skip_errors.insert(key, (), finished);
+            }
         }
         result
     }
@@ -370,119 +374,28 @@ impl<S: Source> Meta<S> {
         &self,
         key: ItemKey,
         duration: Duration,
-        language: Language,
-        now: i64,
     ) -> Result<Vec<Timestamp>, Error> {
-        if self.skips.paused(now) {
-            return Err(Error::Limited(None));
-        }
-        match key {
-            ItemKey::Movie(id) => {
-                let details = self.details(key, language, now).await.ok();
-                let mapping = self.mapping();
-                let anime = mapping.movie(id);
-                let lookup = MovieLookup {
-                    tmdb_id: Some(id),
-                    imdb_id: details
-                        .as_ref()
-                        .and_then(|details| details.external.imdb.clone())
-                        .or_else(|| anime.and_then(|ids| ids.imdb.clone())),
-                    tvdb_id: details
-                        .as_ref()
-                        .and_then(|details| details.external.tvdb)
-                        .or_else(|| anime.and_then(|ids| ids.tvdb)),
-                    anilist_id: anime.and_then(|ids| ids.anilist),
-                    season: None,
-                    episode: None,
-                    duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-                };
-                let response = self
-                    .skips
-                    .lookup(&self.skips.movies, lookup, now, |body| {
-                        self.source.skipme(MOVIES_PATH, body)
-                    })
-                    .await?;
-                Ok(response.map_or_else(Vec::new, |response| movie_marks(&response, duration)))
-            }
+        let mut query = match key {
+            ItemKey::Movie(id) => vec![(skips::TMDB_ID, id.to_string())],
             ItemKey::Episode {
                 show,
                 season,
                 episode,
-            } => {
-                let series = match self.series.get(&show, now) {
-                    Some(series) => series,
-                    None => self.shared_series(show, language, now).await?,
-                };
-                Ok(series.map_or_else(Vec::new, |series| {
-                    episode_marks(&series, season, episode, duration)
-                }))
-            }
-            _ => Ok(Vec::new()),
-        }
-    }
-
-    async fn shared_series(
-        &self,
-        show: u32,
-        language: Language,
-        now: i64,
-    ) -> Result<Option<Arc<SeriesResponse>>, Error> {
-        let shared = ItemKey::Show(show);
-        if self.series_errors.get(&show, now).is_some() && self.series.get(&show, now).is_none() {
-            return Err(Error::RecentlyFailed);
-        }
-        let claim = Running::claim(&self.series_running, shared);
-        if claim.is_none() {
-            self.series_running.released(shared).await;
-            if let Some(series) = self.series.get(&show, now) {
-                return Ok(series);
-            }
-            if self.series_errors.get(&show, now).is_some() {
-                return Err(Error::RecentlyFailed);
-            }
-        }
-        let series = match self.series_skips(show, language, now).await {
-            Ok(series) => series,
-            Err(error) => {
-                if error.remembered() {
-                    self.series_errors.insert(show, (), now);
-                }
-                return Err(error);
-            }
+            } => vec![
+                (skips::TMDB_ID, show.to_string()),
+                (skips::SEASON, season.to_string()),
+                (skips::EPISODE, episode.to_string()),
+            ],
+            _ => return Ok(Vec::new()),
         };
-        self.series.insert(show, series.clone(), now);
-        drop(claim);
-        Ok(series)
-    }
-
-    async fn series_skips(
-        &self,
-        show: u32,
-        language: Language,
-        now: i64,
-    ) -> Result<Option<Arc<SeriesResponse>>, Error> {
-        let details = self.details(ItemKey::Show(show), language, now).await.ok();
-        let mapping = self.mapping();
-        let anime = mapping.show(show);
-        let lookup = ShowLookup {
-            tvdb_series_id: details
-                .as_ref()
-                .and_then(|details| details.external.tvdb)
-                .or_else(|| anime.and_then(|ids| ids.tvdb)),
-            tmdb_id: Some(show),
-            imdb_series_id: details
-                .as_ref()
-                .and_then(|details| details.external.imdb.clone())
-                .or_else(|| anime.and_then(|ids| ids.imdb.clone())),
-            anilist_id: anime.and_then(|ids| ids.anilist),
+        query.push((skips::DURATION_MS, duration.as_millis().to_string()));
+        query.push((skips::DETAILS, true.to_string()));
+        let Some(answer) = self.source.segments(&query).await? else {
+            return Ok(Vec::new());
         };
-        let response = self
-            .skips
-            .lookup(&self.skips.shows, lookup, now, |body| {
-                self.source.skipme(SHOWS_PATH, body)
-            })
-            .await?;
-        Ok(response.map(Arc::new))
+        let response: skips::MediaResponse = serde_json::from_value(answer)
+            .map_err(|_| Error::Malformed("the segment answer is not valid"))?;
+        Ok(skips::marks(&response, duration))
     }
 
     pub async fn image(

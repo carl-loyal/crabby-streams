@@ -146,15 +146,13 @@ fn store<B: Backend>(app: &App<B>, id: &str, data: Arc<[u8]>) {
 
 async fn looked_up<B: Backend>(
     app: &App<B>,
-    viewer: &Viewer,
     key: ItemKey,
     duration: Duration,
     now: i64,
 ) -> Option<Vec<MediaSegment>> {
     let app = app.clone();
-    let language = viewer.language;
     let lookup = tokio::spawn(async move {
-        match app.meta.skips(key, duration, language, now).await {
+        match app.meta.skips(key, duration, now).await {
             Ok(marks) => {
                 let segments = rounded(tidy(marks.into_iter().map(segment).collect(), duration));
                 let id = items::id(key);
@@ -173,9 +171,9 @@ async fn looked_up<B: Backend>(
             Err(Error::Pending) => stored(&app, &items::id(key))
                 .filter(|stored| close(stored.duration, Some(duration)))
                 .map(|stored| tidy(stored.segments, duration)),
-            Err(Error::RecentlyFailed) => None,
+            Err(Error::RecentlyFailed | Error::Paused) => None,
             Err(error) => {
-                eprintln!("{}: the SkipMe.db lookup failed: {error}", crate::NAME);
+                eprintln!("{}: the TheIntroDB lookup failed: {error}", crate::NAME);
                 None
             }
         }
@@ -222,7 +220,7 @@ async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<M
     });
     if !current
         && let Some(duration) = duration
-        && let Some(segments) = looked_up(app, viewer, key, duration, now).await
+        && let Some(segments) = looked_up(app, key, duration, now).await
     {
         return segments;
     }

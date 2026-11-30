@@ -206,7 +206,7 @@ let
     "api.torbox.app"
     "search-api.torbox.app"
     "torrentio.strem.fun"
-    "database.skipme.deno.net"
+    "api.theintrodb.org"
   ];
 
   vmPackage = packageWithSettings {

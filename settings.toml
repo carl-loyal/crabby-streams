@@ -107,10 +107,9 @@ de-2160p = "german-anime-hd-bluray-web"
 extra-roots = []
 
 [segments]
-skipme-url = "https://database.skipme.deno.net/v3"
+theintrodb-url = "https://api.theintrodb.org/v4"
 duration-tolerance-ms = 5000
-requests-per-minute = 30
-batch-size = 50
+requests-per-ten-seconds = 25
 
 [media]
 encoder = "qsv"

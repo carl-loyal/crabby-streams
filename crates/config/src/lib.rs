@@ -116,7 +116,7 @@ mod tests {
             PUBLIC_URL,
             tmdb::API_URL,
             torbox::API_URL,
-            segments::SKIPME_URL,
+            segments::THEINTRODB_URL,
             subtitles::OPENSUBTITLES.url,
             subtitles::SUBDL.url,
             subtitles::SUBSOURCE.url,

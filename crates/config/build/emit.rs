@@ -341,10 +341,13 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
 
     let segments = &settings.segments;
     code.module("segments", |code| {
-        code.url("SKIPME_URL", &segments.skipme_url);
+        code.url("THEINTRODB_URL", &segments.theintrodb_url);
         code.milliseconds("DURATION_TOLERANCE", segments.duration_tolerance_ms);
-        code.number("REQUESTS_PER_MINUTE", "u32", segments.requests_per_minute);
-        code.number("BATCH_SIZE", "usize", segments.batch_size);
+        code.number(
+            "REQUESTS_PER_TEN_SECONDS",
+            "u32",
+            segments.requests_per_ten_seconds,
+        );
     });
 
     let media = &settings.media;

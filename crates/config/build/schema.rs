@@ -203,10 +203,9 @@ pub struct Tls {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Segments {
-    pub skipme_url: String,
+    pub theintrodb_url: String,
     pub duration_tolerance_ms: u64,
-    pub requests_per_minute: u32,
-    pub batch_size: u32,
+    pub requests_per_ten_seconds: u32,
 }
 
 #[derive(Deserialize)]

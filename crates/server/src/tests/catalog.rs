@@ -18,8 +18,8 @@ pub const PNG_SIGNATURE: &[u8] = b"\x89PNG";
 pub const SVG_START: &[u8] = b"<sv";
 
 pub struct Catalog {
-    pub skipme_down: Arc<AtomicBool>,
-    pub skipme_calls: Arc<AtomicUsize>,
+    pub segments_down: Arc<AtomicBool>,
+    pub segment_calls: Arc<AtomicUsize>,
 }
 
 impl Source for Catalog {
@@ -49,12 +49,12 @@ impl Source for Catalog {
         Ok(Some(Bytes::from(body)))
     }
 
-    async fn skipme(&self, path: &'static str, body: Value) -> Result<Value, Error> {
-        self.skipme_calls.fetch_add(1, Ordering::SeqCst);
-        if self.skipme_down.load(Ordering::SeqCst) {
+    async fn segments(&self, query: &[(&'static str, String)]) -> Result<Option<Value>, Error> {
+        self.segment_calls.fetch_add(1, Ordering::SeqCst);
+        if self.segments_down.load(Ordering::SeqCst) {
             return Err(Error::Transport("the test lookup fails".to_owned()));
         }
-        Ok(skipme(path, &body))
+        Ok(segments(query))
     }
 }
 
@@ -194,34 +194,31 @@ pub const SKIP_SOURCE_MILLISECONDS: i64 = 6_000;
 pub const SKIP_INTRO: (i64, i64) = (1_500, 2_500);
 pub const SKIP_CREDITS: (i64, i64) = (4_500, 6_500);
 
-fn skipme(path: &str, body: &Value) -> Value {
-    let lookups = body.as_array().cloned().unwrap_or_default();
-    let answers = lookups.iter().map(|lookup| match path {
-        "movies" if lookup["tmdb_id"] == json!(ARRIVAL) => json!({
-            "tmdb_id": ARRIVAL,
-            "intro": [
-                {"start_ms": 0, "end_ms": null, "duration_ms": SKIP_SOURCE_MILLISECONDS},
-                {"start_ms": SKIP_INTRO.0, "end_ms": SKIP_INTRO.1,
-                 "duration_ms": SKIP_SOURCE_MILLISECONDS, "submissions": 3},
-            ],
-            "credits": [{"start_ms": SKIP_CREDITS.0, "end_ms": SKIP_CREDITS.1,
-                         "duration_ms": SKIP_SOURCE_MILLISECONDS}],
-            "recap": [{"start_ms": 0, "end_ms": 500, "duration_ms": 60_000}],
-        }),
-        "shows" if lookup["tmdb_id"] == json!(COASTLINE) => json!({
-            "tmdb_id": COASTLINE,
-            "segments": [
-                {"season": 1, "episode": 2, "segment": "intro", "start_ms": 0, "end_ms": 900,
-                 "duration_ms": SKIP_SOURCE_MILLISECONDS},
-                {"season": 1, "episode": 1, "segment": "commercial", "start_ms": 0,
-                 "end_ms": 900, "duration_ms": SKIP_SOURCE_MILLISECONDS},
-                {"season": 1, "episode": 1, "segment": "intro", "start_ms": SKIP_INTRO.0,
-                 "end_ms": SKIP_INTRO.1, "duration_ms": SKIP_SOURCE_MILLISECONDS},
-                {"season": 1, "episode": 1, "segment": "intro", "start_ms": 0, "end_ms": 300,
-                 "duration_ms": SKIP_SOURCE_MILLISECONDS},
-            ],
-        }),
-        _ => Value::Null,
-    });
-    Value::Array(answers.collect())
+fn segments(query: &[(&'static str, String)]) -> Option<Value> {
+    let asked = |name: &str| {
+        query
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, value)| value.as_str())
+    };
+    asked("duration_ms")?;
+    let movie = ARRIVAL.to_string();
+    let show = COASTLINE.to_string();
+    match (asked("tmdb_id"), asked("season"), asked("episode")) {
+        (Some(id), None, None) if id == movie => Some(json!({
+            "type": "movie",
+            "group_duration_ms": SKIP_SOURCE_MILLISECONDS,
+            "intro": [{"start_ms": SKIP_INTRO.0, "end_ms": SKIP_INTRO.1}],
+            "credits": [{"start_ms": SKIP_CREDITS.0, "end_ms": null}],
+            "recap": [{"start_ms": null, "end_ms": 0}],
+        })),
+        (Some(id), Some("1"), Some("1")) if id == show => Some(json!({
+            "type": "tv",
+            "season": 1,
+            "episode": 1,
+            "group_duration_ms": SKIP_SOURCE_MILLISECONDS,
+            "intro": [{"start_ms": SKIP_INTRO.0, "end_ms": SKIP_INTRO.1}],
+        })),
+        _ => None,
+    }
 }
