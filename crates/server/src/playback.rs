@@ -345,18 +345,17 @@ fn preference<'a, M>(opened: &'a Opened<M>, viewer: &Viewer) -> Preference<'a> {
 }
 
 pub fn embedded_fallback<M>(opened: &Opened<M>, viewer: &Viewer) -> Option<usize> {
-    default_tracks(&opened.info, &preference(opened, viewer))
-        .subtitle
-        .filter(|index| readable_text(&opened.info, *index))
+    let mut readable = opened.info.clone();
+    readable
+        .streams
+        .retain(|stream| !matches!(stream.kind, Kind::Subtitle(_)) || readable_text(stream));
+    default_tracks(&readable, &preference(opened, viewer)).subtitle
 }
 
-fn readable_text(info: &MediaInfo, index: usize) -> bool {
-    info.streams.iter().any(|stream| {
-        stream.index == index
-            && matches!(&stream.kind, Kind::Subtitle(subtitle) if subtitle.text)
-            && !crabby_media::is_forced(stream)
-            && !crabby_media::signs_only(stream)
-    })
+fn readable_text(stream: &StreamInfo) -> bool {
+    matches!(&stream.kind, Kind::Subtitle(subtitle) if subtitle.text)
+        && !crabby_media::is_forced(stream)
+        && !crabby_media::signs_only(stream)
 }
 
 fn replaceable(info: &MediaInfo, index: usize) -> bool {
@@ -683,9 +682,7 @@ pub async fn playback_info<B: Backend>(
     request.subtitle = match asked.subtitle {
         Some(_) if external_asked => match &track {
             Some(track) => Some(track.index),
-            None => defaults
-                .subtitle
-                .filter(|index| readable_text(&opened.info, *index)),
+            None => embedded_fallback(&opened, &viewer),
         },
         Some(chosen) => chosen,
         None => preferred,

@@ -41,7 +41,7 @@ pub struct Searched {
 
 #[derive(Clone, Debug)]
 pub struct Fetched {
-    script: Option<Arc<Script>>,
+    downloaded: Option<(Arc<Script>, Track)>,
     at: i64,
 }
 
@@ -268,7 +268,7 @@ async fn fetch(
     release: Found,
     language: Language,
     below: BelowMinimum,
-) -> Option<Arc<Script>> {
+) -> Option<(Arc<Script>, Track)> {
     let Some(searched) = searched(search, Wait::Search.duration()).await else {
         eprintln!("{}: no subtitle search answered", crate::NAME);
         return None;
@@ -287,10 +287,16 @@ async fn fetch(
             return None;
         }
     };
+    let track = Track {
+        index: index(language),
+        language,
+        source: downloaded.scored.candidate.source,
+        hearing_impaired: downloaded.scored.candidate.hearing_impaired,
+    };
     let text = Bytes::from(downloaded.subtitle.text);
     let read = tokio::task::spawn_blocking(move || crabby_media::read_subtitle_text(text)).await;
     match read {
-        Ok(Ok(script)) => Some(Arc::new(script)),
+        Ok(Ok(script)) => Some((Arc::new(script), track)),
         Ok(Err(error)) => {
             eprintln!(
                 "{}: a subtitle from {} cannot be read: {error}",
@@ -319,7 +325,7 @@ fn kept_for(error: &crabby_subtitles::Error) -> i64 {
 }
 
 fn kept(fetched: &Fetched, now: i64) -> bool {
-    fetched.script.is_some() || now.saturating_sub(fetched.at) < FAILED_LIFETIME_SECONDS
+    fetched.downloaded.is_some() || now.saturating_sub(fetched.at) < FAILED_LIFETIME_SECONDS
 }
 
 fn query(video: &Video, language: Language) -> Query<'_> {
@@ -476,11 +482,11 @@ impl External {
         now: i64,
     ) -> Option<Track> {
         let flight_key = (opened.key, language, opened.release.identity.clone());
-        let failed = self.scripts.get(&flight_key).is_some_and(|known| {
-            matches!(known.peek(), Some(Ok(fetched)) if kept(&fetched, now) && fetched.script.is_none())
-        });
-        if failed {
-            return None;
+        if let Some(known) = self.scripts.get(&flight_key)
+            && let Some(Ok(fetched)) = known.peek()
+            && kept(&fetched, now)
+        {
+            return fetched.downloaded.as_ref().map(|(_, track)| track.clone());
         }
         let searched = searched(flight, wait.duration()).await?;
         let below = below_minimum(&opened.info, language);
@@ -507,7 +513,7 @@ impl External {
             && let Some(Ok(fetched)) = flight.peek()
             && kept(&fetched, now)
         {
-            return fetched.script.clone().ok_or_else(|| NO_SUBTITLE.to_owned());
+            return script_of(&fetched);
         }
         let search = self.begin(meta, key, language, now);
         let work = fetch(
@@ -520,20 +526,26 @@ impl External {
         let mut flight = self
             .scripts
             .renew(flight_key, |fetched| kept(fetched, now), async move {
-                let script = work.await;
+                let downloaded = work.await;
                 Ok(Arc::new(Fetched {
-                    script,
+                    downloaded,
                     at: crate::web::now(),
                 }))
             });
-        flight
+        let fetched = flight
             .wait()
             .await
-            .unwrap_or_else(|| Err("the subtitle download stopped".to_owned()))?
-            .script
-            .clone()
-            .ok_or_else(|| NO_SUBTITLE.to_owned())
+            .unwrap_or_else(|| Err("the subtitle download stopped".to_owned()))?;
+        script_of(&fetched)
     }
+}
+
+fn script_of(fetched: &Fetched) -> Result<Arc<Script>, String> {
+    fetched
+        .downloaded
+        .as_ref()
+        .map(|(script, _)| Arc::clone(script))
+        .ok_or_else(|| NO_SUBTITLE.to_owned())
 }
 
 #[cfg(test)]
