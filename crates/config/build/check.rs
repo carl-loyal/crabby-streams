@@ -16,8 +16,8 @@ const SUBTITLE_MANAGER_PRODUCT: &str = "Bazarr";
 const MAX_SUBTITLE_CONCURRENT_REQUESTS: u64 = 16;
 const MAX_SUBTITLE_REQUESTS_PER_SECOND: u64 = 100;
 const MAX_SUBTITLE_REQUESTS_PER_MINUTE: u64 = 6000;
-const MAX_SUBTITLE_REQUESTS_PER_HOUR: u64 = 360_000;
-const MAX_SUBTITLE_REQUESTS_PER_DAY: u64 = 10_000_000;
+const MAX_SUBTITLE_REQUESTS_PER_HOUR: u64 = 100_000;
+const MAX_SUBTITLE_REQUESTS_PER_DAY: u64 = 100_000;
 const MAX_PERCENT: u64 = 100;
 const MAX_SEARCH_DEADLINE_MS: u64 = 120_000;
 const MOVIE_GUIDE: &str = "radarr";
@@ -897,16 +897,22 @@ fn check_subtitles(problems: &mut Problems, settings: &Settings) {
         subtitles.search_deadline_ms,
         MAX_SEARCH_DEADLINE_MS,
     );
-    problems.bounded(
-        "subtitles.minimum-score-episode",
-        subtitles.minimum_score_episode,
-        MAX_PERCENT,
-    );
-    problems.bounded(
-        "subtitles.minimum-score-movie",
-        subtitles.minimum_score_movie,
-        MAX_PERCENT,
-    );
+    for (key, value) in [
+        (
+            "subtitles.minimum-score-episode",
+            subtitles.minimum_score_episode,
+        ),
+        (
+            "subtitles.minimum-score-movie",
+            subtitles.minimum_score_movie,
+        ),
+    ] {
+        problems.require(
+            u64::from(value) <= MAX_PERCENT,
+            key,
+            format!("must be from 0 to {MAX_PERCENT}"),
+        );
+    }
     for (name, source) in [
         ("opensubtitles", &subtitles.opensubtitles),
         ("subdl", &subtitles.subdl),

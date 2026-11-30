@@ -165,7 +165,10 @@ fn subtitle_source(source: &SubtitleSource) -> String {
          concurrent_requests: {}, requests_per_second: {:?}, requests_per_minute: {:?}, \
          requests_per_hour: {:?}, requests_per_day: {:?}, downloads_per_day: {:?} }} }}",
         source.enabled,
-        source.url.trim_end_matches('/'),
+        Url::parse(&source.url)
+            .expect("the check accepted the URL")
+            .as_str()
+            .trim_end_matches('/'),
         source.concurrent_requests,
         source.requests_per_second,
         source.requests_per_minute,

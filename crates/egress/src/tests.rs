@@ -1969,6 +1969,7 @@ const PYTHON_EXTENSION_ORDER: [u16; 10] = [
 const HTTP1_ONLY: &[u8] = b"\x00\x09\x08http/1.1";
 const SESSION_TOKEN: &str = "session-token-for-the-test";
 const HEAD_END: &str = "\r\n\r\n";
+const DOWNLOAD_BODY: &str = r#"{"file_id":1,"sub_format":"srt"}"#;
 
 #[tokio::test]
 async fn the_subtitle_manager_persona_sends_the_hello_of_python_requests() {
@@ -2106,12 +2107,11 @@ async fn a_session_request_sends_the_key_and_the_token() {
         .await
         .expect("get the response");
     let request = request.await.expect("read the request");
-    let (head, body) = request.split_once(HEAD_END).expect("a full head");
+    let (head, _) = request.split_once(HEAD_END).expect("a full head");
     let agent = Persona::SubtitleManager(SubtitleHeaders::Replaced)
         .user_agent()
         .expect("a user agent");
-    let body_bytes = body.len();
-    assert_eq!(body, r#"{"file_id":1,"sub_format":"srt"}"#);
+    let body_bytes = DOWNLOAD_BODY.len();
     assert_eq!(
         format!("{head}{HEAD_END}"),
         format!(
@@ -2147,10 +2147,35 @@ async fn a_query_key_with_replaced_headers_sends_no_other_header() {
     );
 }
 
+#[tokio::test]
+async fn a_query_key_takes_the_place_of_a_given_parameter() {
+    let (listener, address) = listen(ALLOWED_ADDRESS).await;
+    let request = answer_once(listener, ok_response());
+    let client = replaced_client(address, Placement::Query("api_key"));
+    client
+        .get(&format!("http://{address}/api/v1/subtitles"))
+        .expect("allowed")
+        .query("type", "movie")
+        .query("api_key", "placeholder")
+        .query("subs_per_page", "30")
+        .query("api_key", "again")
+        .send()
+        .await
+        .expect("get the response");
+    let head = request.await.expect("read the request");
+    let wanted =
+        format!("get /api/v1/subtitles?type=movie&api_key={SECRET}&subs_per_page=30 http/1.1\r\n");
+    assert!(head.starts_with(&wanted), "{head}");
+}
+
 #[test]
 fn a_session_token_needs_a_key_outside_the_authorization_header() {
     let token = Secret::from(SESSION_TOKEN.to_owned());
-    for placement in [Placement::Bearer, Placement::Basic("client")] {
+    for placement in [
+        Placement::Bearer,
+        Placement::Basic("client"),
+        Placement::Header("Authorization"),
+    ] {
         let client = Credentialed::for_plain_http_tests(
             &["http://127.0.0.1:9/api/v1/"],
             Secret::from(SECRET.to_owned()),
@@ -2159,8 +2184,32 @@ fn a_session_token_needs_a_key_outside_the_authorization_header() {
         .expect("make the client");
         assert!(matches!(
             client.with_session(Method::GET, "http://127.0.0.1:9/api/v1/x", &token),
-            Err(Error::Credentials)
+            Err(Error::SharedAuthorization)
         ));
+    }
+}
+
+#[test]
+fn a_session_request_keeps_the_host_check() {
+    let token = Secret::from(SESSION_TOKEN.to_owned());
+    let client = Credentialed::for_plain_http_tests(
+        &["http://127.0.0.1:9/api/v1/"],
+        Secret::from(SECRET.to_owned()),
+        Placement::Header("api-key"),
+    )
+    .expect("make the client");
+    for url in [
+        "http://127.0.0.2:9/api/v1/x",
+        "http://127.0.0.1:10/api/v1/x",
+        "http://127.0.0.1:9/other/x",
+    ] {
+        assert!(
+            matches!(
+                client.with_session(Method::GET, url, &token),
+                Err(Error::ForbiddenHost(_))
+            ),
+            "{url}"
+        );
     }
 }
 

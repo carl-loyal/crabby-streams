@@ -12,9 +12,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
 use wreq::header::{
-    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONNECTION, CONTENT_ENCODING, CONTENT_RANGE,
-    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH,
-    OrigHeaderMap, RANGE, USER_AGENT,
+    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, AUTHORIZATION, CONNECTION, CONTENT_ENCODING,
+    CONTENT_RANGE, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, IF_MODIFIED_SINCE,
+    IF_NONE_MATCH, OrigHeaderMap, RANGE, USER_AGENT,
 };
 use wreq::http2::{Http2Options, PseudoId, PseudoOrder, SettingId, SettingsOrder};
 use wreq::redirect::{Action, Attempt, Policy};
@@ -132,6 +132,7 @@ pub enum Error {
     InvalidUrl(String),
     InsecureScheme,
     Credentials,
+    SharedAuthorization,
     ForbiddenHost(String),
     ForbiddenHeader(HeaderName),
     Encode(String),
@@ -167,6 +168,9 @@ impl fmt::Display for Error {
             Self::InvalidUrl(reason) => write!(formatter, "the URL is not valid: {reason}"),
             Self::InsecureScheme => formatter.write_str("the URL does not use https"),
             Self::Credentials => formatter.write_str("the URL contains credentials"),
+            Self::SharedAuthorization => formatter.write_str(
+                "the key uses the Authorization header and cannot go with a session token",
+            ),
             Self::ForbiddenHost(host) => {
                 write!(formatter, "the request cannot go to the host {host}")
             }
@@ -660,15 +664,29 @@ impl<'a> Request<'a> {
             placement: Placement::Query(parameter),
         }) = self.credential
         {
-            let kept: Vec<(String, String)> = url
+            let mut placed = false;
+            let kept: Vec<(String, Option<String>)> = url
                 .query_pairs()
-                .filter(|(name, _)| name != parameter)
-                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .filter_map(|(name, value)| {
+                    if name != parameter {
+                        return Some((name.into_owned(), Some(value.into_owned())));
+                    }
+                    if placed {
+                        return None;
+                    }
+                    placed = true;
+                    Some((name.into_owned(), None))
+                })
                 .collect();
-            url.query_pairs_mut()
-                .clear()
-                .extend_pairs(kept)
-                .append_pair(parameter, secret.expose());
+            let mut query = url.query_pairs_mut();
+            query.clear();
+            for (name, value) in &kept {
+                query.append_pair(name, value.as_deref().unwrap_or(secret.expose()));
+            }
+            if !placed {
+                query.append_pair(parameter, secret.expose());
+            }
+            drop(query);
         }
         let mut request = self
             .client
@@ -1172,8 +1190,13 @@ impl Credentialed {
         url: &str,
         token: &'a Secret,
     ) -> Result<Request<'a>, Error> {
-        if matches!(self.placement, Placement::Bearer | Placement::Basic(_)) {
-            return Err(Error::Credentials);
+        let authorization = match self.placement {
+            Placement::Bearer | Placement::Basic(_) => true,
+            Placement::Header(name) => name.eq_ignore_ascii_case(AUTHORIZATION.as_str()),
+            Placement::Query(_) => false,
+        };
+        if authorization {
+            return Err(Error::SharedAuthorization);
         }
         let mut request = self.request(method, url)?;
         request.session = Some(token);

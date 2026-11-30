@@ -71,6 +71,15 @@ let
     "the news server login is required" = refuses {
       usenet.direct-streaming = true;
     } baseCredentials "torbox-nntp-username, torbox-nntp-password";
+    "an enabled subtitle source needs its secrets" = refuses {
+      subtitles.opensubtitles.enabled = true;
+    } baseCredentials "opensubtitles-api-key, opensubtitles-username, opensubtitles-password";
+    "an enabled subtitle source with its secret passes" =
+      failures { subtitles.subdl.enabled = true; } (
+        baseCredentials // { subdl-api-key = "/run/secrets/subdl"; }
+      ) == [ ];
+    "a secret of a disabled subtitle source is accepted" =
+      failures { } (baseCredentials // { subsource-api-key = "/run/secrets/subsource"; }) == [ ];
     "an unknown name is refused" = refuses { } (
       baseCredentials // { torbox-api-kye = "/run/secrets/typo"; }
     ) "unknown names: torbox-api-kye";

@@ -297,6 +297,18 @@ let
         }
       ];
     } "sources.newznab.concurrent-requests: must be from 1 to 64")
+    (settingsRefusal "torbox-subtitle-source" {
+      subtitles.gestdown.url = "https://api.torbox.app/subtitles";
+    } "\"api.torbox.app\" is a TorBox host")
+    (settingsRefusal "zero-subtitle-requests" {
+      subtitles.tsukihime.requests-per-second = 0;
+    } "subtitles.tsukihime.requests-per-second: must be from 1 to 100")
+    (settingsRefusal "plain-subtitle-source" {
+      subtitles.subdl.url = "http://api.subdl.com/api/v1";
+    } "subtitles.subdl.url: must use https")
+    (settingsRefusal "large-minimum-subtitle-score" {
+      subtitles.minimum-score-movie = 101;
+    } "subtitles.minimum-score-movie: must be from 0 to 100")
     (settingsRefusal "large-cached-score" {
       trash.cached-score = 100001;
     } "trash.cached-score: must be from 0 to 100000")
