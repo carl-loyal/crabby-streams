@@ -499,7 +499,9 @@ impl<S: Source> Meta<S> {
             return Ok(Some(bytes));
         }
         let found = self.source.image(size, file).await?;
-        if let (Some(store), Some(bytes)) = (store, found.clone()) {
+        if let (Some(store), Some(bytes)) = (store, found.clone())
+            && served_type(&bytes, declared).is_some()
+        {
             let name = file.to_owned();
             let _ = tokio::task::spawn_blocking(move || store.write(size, &name, &bytes)).await;
         }

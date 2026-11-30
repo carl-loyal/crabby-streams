@@ -167,7 +167,10 @@ impl ImageStore {
             Ok(bytes) => Some(Bytes::from(bytes)),
             Err(error) => {
                 if error.kind() == io::ErrorKind::NotFound {
-                    self.index().forget(&path);
+                    let mut index = self.index();
+                    if !path.exists() {
+                        index.forget(&path);
+                    }
                 }
                 None
             }
@@ -218,6 +221,7 @@ impl ImageStore {
             .open(&partial)?;
         let written = file
             .write_all(bytes)
+            .and_then(|()| file.sync_data())
             .and_then(|()| fs::rename(&partial, path));
         if written.is_err() {
             let _ = fs::remove_file(&partial);
