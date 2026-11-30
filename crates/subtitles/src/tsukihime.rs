@@ -250,11 +250,11 @@ fn matching_files<'a>(video: &Video, files: &'a [Value], reference: &str) -> Vec
         }
         return best.map(|(file, _)| file).into_iter().collect();
     }
-    let expected: Vec<u32> = [video.anidb_episode, video.episode]
+    let expected: Vec<u32> = [video.anidb_episode, video.episode, video.absolute_episode]
         .into_iter()
         .flatten()
         .collect();
-    let matching: Vec<&Value> = files
+    files
         .iter()
         .filter(|file| {
             Release::guess(&filename(file), Kind::Episode)
@@ -262,12 +262,7 @@ fn matching_files<'a>(video: &Video, files: &'a [Value], reference: &str) -> Vec
                 .iter()
                 .any(|episode| expected.contains(episode))
         })
-        .collect();
-    if matching.is_empty() {
-        files.iter().collect()
-    } else {
-        matching
-    }
+        .collect()
 }
 
 fn is_uncached(info: &Value) -> bool {
@@ -792,18 +787,26 @@ mod tests {
     }
 
     #[test]
-    fn episode_files_fall_back_to_all_files() {
-        let video = episode();
+    fn a_batch_gives_only_the_files_of_the_episode() {
+        let mut video = episode();
         let files = vec![
             json!({"filename": "[Group] Other - 01.mkv"}),
             json!({"filename": "[Group] Other - 02.mkv"}),
         ];
-        assert_eq!(matching_files(&video, &files, "").len(), 2);
+        assert!(matching_files(&video, &files, "").is_empty());
+        let single = vec![json!({"filename": "[Group] Sintel Stories.mkv"})];
+        assert_eq!(matching_files(&video, &single, "").len(), 1);
         let files = vec![
             json!({"filename": "[Group] Sintel Stories - 03.mkv"}),
             json!({"filename": "[Group] Sintel Stories - 04.mkv"}),
         ];
         assert_eq!(matching_files(&video, &files, "").len(), 1);
+        video.anidb_episode = None;
+        video.episode = Some(1);
+        video.absolute_episode = Some(4);
+        let chosen = matching_files(&video, &files, "");
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(filename(chosen[0]), "[Group] Sintel Stories - 04.mkv");
     }
 
     #[test]

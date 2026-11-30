@@ -199,6 +199,7 @@ fn with_release(searched: &Searched, release: &Found) -> Video {
     let mut video = searched.video.clone();
     video.release_name.clone_from(&release.title);
     video.release = Release::guess(&release.title, video.kind);
+    video.original_series = video.release.year.is_none();
     video.size = Some(release.size);
     if let Identity::Torrent(hash) = &release.identity {
         video.info_hash = Some(hash.hex());
@@ -500,6 +501,49 @@ impl External {
 mod tests {
     use super::*;
     use crabby_subtitles::Error;
+
+    fn found(title: &str) -> Found {
+        Found {
+            title: title.to_owned(),
+            identity: Identity::Nzb("release".to_owned()),
+            size: 1,
+            seeders: None,
+            peers: None,
+            age_hours: None,
+            file_index: None,
+            filename: None,
+            nzb: None,
+            origins: Vec::new(),
+            cached: false,
+            immediate: false,
+            format_score: 0,
+        }
+    }
+
+    #[test]
+    fn a_year_in_the_release_name_marks_a_later_series() {
+        let searched = Searched {
+            video: Video {
+                kind: VideoKind::Episode,
+                series: "Sintel Stories".to_owned(),
+                year: Some(2024),
+                season: Some(1),
+                episode: Some(2),
+                original_series: true,
+                ..Video::default()
+            },
+            candidates: Vec::new(),
+            at: 0,
+            lifetime: 0,
+        };
+        let plain = with_release(&searched, &found("Sintel.Stories.S01E02.1080p.WEB-DL-GRP"));
+        assert!(plain.original_series);
+        let dated = with_release(
+            &searched,
+            &found("Sintel.Stories.2024.S01E02.1080p.WEB-DL-GRP"),
+        );
+        assert!(!dated.original_series);
+    }
 
     #[test]
     fn a_failure_keeps_the_search_for_as_long_as_its_pause() {
