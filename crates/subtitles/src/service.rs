@@ -23,12 +23,14 @@ const DOWNLOAD_TRIES: usize = 4;
 const DOWNLOAD_DEADLINES: u32 = 2;
 const SHORTEST_TRY_PARTS: u32 = 2;
 const EPISODE_NEEDS: Matches = Matches::of(&[Match::Season, Match::Episode]);
-const WORK_IDS: Matches = Matches::of(&[
+const IDENTIFYING: Matches = Matches::of(&[
+    Match::Year,
     Match::ImdbId,
     Match::SeriesImdbId,
     Match::TvdbId,
     Match::SeriesTvdbId,
 ]);
+const YEAR_TOLERANCE: u32 = 1;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -262,13 +264,13 @@ fn of_another_year(video: &Video, prepared: &Prepared) -> bool {
     let Some(year) = video.year else {
         return false;
     };
-    let identified = prepared.candidate.matches.intersection(WORK_IDS) != Matches::EMPTY;
-    !identified
-        && !prepared.guessed.is_empty()
-        && prepared
-            .guessed
-            .iter()
-            .all(|guessed| guessed.release().year.is_some_and(|found| found != year))
+    let identified = prepared.candidate.matches.intersection(IDENTIFYING) != Matches::EMPTY;
+    let mut years = prepared
+        .guessed
+        .iter()
+        .filter_map(|guessed| guessed.release().year);
+    let fits = |found: u32| found.abs_diff(year) <= YEAR_TOLERANCE;
+    !identified && years.clone().any(|found| !fits(found)) && !years.any(fits)
 }
 
 pub fn rank<'a>(
@@ -644,21 +646,36 @@ mod tests {
             ..episode()
         };
         let query = query(&video);
+        let mut dated = candidate(SourceName::Subdl, "dated", "Sintel.Stories.1999.S01E02");
+        dated.releases.push("Sintel.Stories.S01E02.WEB".to_owned());
+        let mut verified = candidate(
+            SourceName::TsukiHime,
+            "verified",
+            "Sintel Stories (2013) - 02",
+        );
+        verified.matches = Matches::of(&[Match::Series, Match::Season, Match::Episode]);
         let found = prepare(
             vec![
                 candidate(SourceName::TsukiHime, "weak", "Sintel.Stories.S01E02"),
                 candidate(SourceName::TsukiHime, "wrong", "Sintel.Stories.S01E05"),
-                candidate(SourceName::TsukiHime, "dated", "Sintel.Stories.1999.S01E02"),
+                candidate(SourceName::TsukiHime, "near", "Sintel.Stories.2011.S01E02"),
+                dated,
             ],
             Kind::Episode,
         );
         assert!(service.rank(&query, &found).is_empty());
         let below = service.rank_below(&query, &found);
-        let ids: Vec<&str> = below
+        let mut ids: Vec<&str> = below
             .iter()
             .map(|scored| scored.candidate.id.as_str())
             .collect();
-        assert_eq!(ids, ["weak"]);
+        ids.sort_unstable();
+        assert_eq!(ids, ["near", "weak"]);
+        let unverified = prepare(vec![verified.clone()], Kind::Episode);
+        assert!(service.rank_below(&query, &unverified).is_empty());
+        verified.matches.insert(Match::Year);
+        let verified = prepare(vec![verified], Kind::Episode);
+        assert_eq!(service.rank(&query, &verified).len(), 1);
     }
 
     #[test]

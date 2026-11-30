@@ -268,8 +268,9 @@ impl Releases for Clips {
                 tried: false,
             });
         }
+        let length = self.bytes().len();
         let available = if found.title == FLAKY {
-            CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
+            length * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
         } else if found.title == BUSY
             || (found.title == EXPIRING && self.always_expiring.load(Ordering::SeqCst))
         {
@@ -278,10 +279,10 @@ impl Releases for Clips {
             if self.probe_expiring.load(Ordering::SeqCst) {
                 0
             } else {
-                CLIP.len() * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
+                length * FLAKY_NUMERATOR / FLAKY_DENOMINATOR
             }
         } else {
-            CLIP.len()
+            length
         };
         let failure = match found.title.as_str() {
             BUSY => Failure::Passing,
