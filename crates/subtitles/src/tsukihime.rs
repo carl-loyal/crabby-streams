@@ -338,8 +338,15 @@ fn numbered_files<'a>(
             (Some(anidb), Some(absolute))
                 if anidb != absolute && count(absolute) > 0 && count(anidb) <= count(absolute)
         );
+    let both_present = matches!(
+        (video.anidb_episode, video.absolute_episode),
+        (Some(anidb), Some(absolute)) if anidb != absolute && count(anidb) > 0 && count(absolute) > 0
+    );
+    if numbering != Numbering::Wanted && episodes.is_none() && both_present {
+        return Vec::new();
+    }
     let relative = video.episode.filter(|_| numbering == Numbering::Wanted);
-    let joined = numbering == Numbering::Joined && episodes.is_none();
+    let joined = numbering == Numbering::Joined && beyond_entry;
     let order = if continuous || joined {
         [video.absolute_episode, video.anidb_episode, relative]
     } else {
@@ -1078,10 +1085,23 @@ mod tests {
             absolute_episode: Some(15),
             ..episode()
         };
-        let files: Vec<Value> = (1..=24)
+        let mut files: Vec<Value> = (1..=24)
             .map(|number| json!({"filename": format!("Sintel.Stories.S01E{number:02}.mkv")}))
             .collect();
-        let chosen: Vec<String> = matching_files(&video, &files, "", None)
+        files.push(json!({"filename": "Sintel.Stories.S01E03.REPACK.mkv"}));
+        let chosen = |episodes| -> Vec<String> {
+            matching_files(&video, &files, "", episodes)
+                .into_iter()
+                .map(filename)
+                .collect()
+        };
+        assert_eq!(chosen(Some(12)), ["Sintel.Stories.S01E15.mkv"]);
+        assert!(chosen(None).is_empty());
+        let only_absolute = Video {
+            anidb_episode: None,
+            ..video.clone()
+        };
+        let chosen: Vec<String> = matching_files(&only_absolute, &files, "", None)
             .into_iter()
             .map(filename)
             .collect();
