@@ -139,6 +139,7 @@ pub struct FetchedMapping {
 pub struct WarmedReleases {
     pub known: usize,
     pub checked: usize,
+    pub unreachable: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1136,6 +1137,7 @@ impl<S: Source> Meta<S> {
         let mut warmed = WarmedReleases {
             known: known.len(),
             checked: 0,
+            unreachable: 0,
         };
         for batch in stale.chunks(RELEASE_WARM_BATCH) {
             let found = join::all(
@@ -1145,11 +1147,17 @@ impl<S: Source> Meta<S> {
                     .collect(),
             )
             .await;
-            for details in found.into_iter().flatten() {
-                self.releases
-                    .insert(details.summary.key, details.release.clone(), now);
-                warmed.known += 1;
-                warmed.checked += 1;
+            for details in found {
+                match details {
+                    Ok(details) => {
+                        self.releases
+                            .insert(details.summary.key, details.release.clone(), now);
+                        warmed.known += 1;
+                        warmed.checked += 1;
+                    }
+                    Err(Error::Unreachable(_)) => warmed.unreachable += 1,
+                    Err(_) => {}
+                }
             }
         }
         warmed

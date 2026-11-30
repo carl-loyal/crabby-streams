@@ -1915,7 +1915,8 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
         meta.warm_releases(NOW).await,
         WarmedReleases {
             known: 5,
-            checked: 5
+            checked: 5,
+            unreachable: 0
         }
     );
     assert_eq!(movie_lookups(&mock) - before, 5);
@@ -1971,6 +1972,24 @@ async fn warmed_release_dates_serve_the_latest_titles_in_every_language() {
 }
 
 #[tokio::test]
+async fn a_warm_up_without_network_counts_the_unreachable_lookups() {
+    let mock = Mock::new(releases);
+    let meta = Meta::new(Arc::clone(&mock));
+    meta.refresh_libraries(NOW).await.expect("the libraries");
+    mock.unreachable.store(true, Ordering::SeqCst);
+    assert_eq!(
+        meta.warm_releases(NOW).await,
+        WarmedReleases {
+            known: 0,
+            checked: 0,
+            unreachable: 5
+        }
+    );
+    mock.unreachable.store(false, Ordering::SeqCst);
+    assert_eq!(meta.warm_releases(NOW + 1).await.checked, 5);
+}
+
+#[tokio::test]
 async fn recent_release_dates_are_not_looked_up_again() {
     let mock = Mock::new(releases);
     let meta = Meta::new(Arc::clone(&mock));
@@ -1990,7 +2009,8 @@ async fn recent_release_dates_are_not_looked_up_again() {
         meta.warm_releases(restarted).await,
         WarmedReleases {
             known: 5,
-            checked: 0
+            checked: 0,
+            unreachable: 0
         }
     );
     assert_eq!(movie_lookups(&mock) - before, 5);

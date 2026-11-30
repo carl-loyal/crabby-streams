@@ -35,7 +35,7 @@ use crabby_config::{Encoder, anime, cache, credentials, library, media, oidc, us
 use crabby_media::Hardware;
 use crabby_meta::{
     FetchedMapping, ImageStore, Live, Meta, Restored, SavedMapping, Source, StoredUsage,
-    save_mapping,
+    WarmedReleases, save_mapping,
 };
 use crabby_sources::Resolver;
 use crabby_store::Store;
@@ -62,6 +62,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const FIRST_METADATA_RETRY: Duration = Duration::from_secs(30);
 const FIRST_UNREACHABLE_RETRY: Duration = Duration::from_secs(5);
 const UNREACHABLE_RETRY_LIMIT: Duration = Duration::from_secs(60);
+const UNREACHABLE_RETRIES: u32 = 10;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
@@ -456,18 +457,36 @@ async fn refresh_libraries<S: Source>(
     refreshed
 }
 
-async fn warm_releases<S: Source>(meta: &Meta<S>, mapping: &mut watch::Receiver<bool>) {
+async fn warm_releases<S: Source>(
+    meta: &Meta<S>,
+    mapping: &mut watch::Receiver<bool>,
+) -> WarmedReleases {
     let _ = mapping.wait_for(|attempted| *attempted).await;
     let warmed = meta.warm_releases(web::now()).await;
     eprintln!(
-        "{NAME}: {} movies have release dates, {} of them were checked again",
-        warmed.known, warmed.checked
+        "{NAME}: {} movies have release dates, {} of them were checked again and {} lookups could not reach TMDB",
+        warmed.known, warmed.checked, warmed.unreachable
     );
+    warmed
+}
+
+async fn first_warm_releases<S: Source>(meta: &Meta<S>, mapping: &mut watch::Receiver<bool>) {
+    let mut retry = Backoff::new(library::REFRESH);
+    for _ in 1..UNREACHABLE_RETRIES {
+        if warm_releases(meta, mapping).await.unreachable == 0 {
+            return;
+        }
+        if let Some(wait) = retry.next(Refresh::Unreachable) {
+            tokio::time::sleep(wait).await;
+        }
+    }
+    warm_releases(meta, mapping).await;
 }
 
 struct Backoff {
     failed: Duration,
     unreachable: Duration,
+    unreachable_tries: u32,
     limit: Duration,
 }
 
@@ -476,6 +495,7 @@ impl Backoff {
         Self {
             failed: FIRST_METADATA_RETRY.min(limit),
             unreachable: FIRST_UNREACHABLE_RETRY.min(limit),
+            unreachable_tries: 0,
             limit,
         }
     }
@@ -486,12 +506,16 @@ impl Backoff {
                 *self = Self::new(self.limit);
                 None
             }
+            Refresh::Unreachable if self.unreachable_tries >= UNREACHABLE_RETRIES => {
+                self.next(Refresh::Failed)
+            }
             Refresh::Failed => {
                 let wait = self.failed;
                 self.failed = self.failed.saturating_mul(2).min(self.limit);
                 Some(wait)
             }
             Refresh::Unreachable => {
+                self.unreachable_tries += 1;
                 let wait = self.unreachable;
                 self.unreachable = self
                     .unreachable
@@ -546,7 +570,7 @@ async fn library_loop<S: Source + Send + Sync + 'static>(
     libraries.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut retry = Backoff::new(library::REFRESH);
     if !first.is_zero() {
-        warm_releases(&meta, &mut mapping).await;
+        first_warm_releases(&meta, &mut mapping).await;
     }
     loop {
         libraries.tick().await;

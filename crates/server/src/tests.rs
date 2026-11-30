@@ -14,8 +14,8 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 use super::{
-    Backoff, FIRST_METADATA_RETRY, FIRST_UNREACHABLE_RETRY, Refresh, UNREACHABLE_RETRY_LIMIT,
-    router, seconds_until, web,
+    Backoff, FIRST_METADATA_RETRY, FIRST_UNREACHABLE_RETRY, Refresh, UNREACHABLE_RETRIES,
+    UNREACHABLE_RETRY_LIMIT, router, seconds_until, web,
 };
 use crate::app::{App, Backend};
 use crate::play::Playback;
@@ -1058,6 +1058,28 @@ fn a_failed_refresh_is_retried_soon_and_then_less_often() {
     assert_eq!(backoff.next(Refresh::Failed), Some(FIRST_METADATA_RETRY));
     let short = FIRST_METADATA_RETRY / 2;
     assert_eq!(Backoff::new(short).next(Refresh::Failed), Some(short));
+}
+
+#[test]
+fn a_long_unreachable_network_falls_back_to_the_longer_waits() {
+    let mut backoff = Backoff::new(FIRST_METADATA_RETRY * 1000);
+    for _ in 0..UNREACHABLE_RETRIES {
+        let wait = backoff.next(Refresh::Unreachable).expect("a wait");
+        assert!(wait <= UNREACHABLE_RETRY_LIMIT);
+    }
+    assert_eq!(
+        backoff.next(Refresh::Unreachable),
+        Some(FIRST_METADATA_RETRY)
+    );
+    assert_eq!(
+        backoff.next(Refresh::Unreachable),
+        Some(FIRST_METADATA_RETRY * 2)
+    );
+    assert_eq!(backoff.next(Refresh::Done), None);
+    assert_eq!(
+        backoff.next(Refresh::Unreachable),
+        Some(FIRST_UNREACHABLE_RETRY)
+    );
 }
 
 #[test]
