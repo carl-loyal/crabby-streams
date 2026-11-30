@@ -6,6 +6,8 @@ mod opensubtitles;
 mod score;
 mod service;
 mod subdl;
+mod subsource;
+mod values;
 mod video;
 
 use std::fmt;
@@ -27,6 +29,7 @@ pub use service::{
     SourceName, Thresholds, rank, read_download, score,
 };
 pub use subdl::Subdl;
+pub use subsource::SubSource;
 pub use video::{Ids, Kind, Video};
 
 #[derive(Debug)]

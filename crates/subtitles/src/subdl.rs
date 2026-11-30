@@ -16,6 +16,7 @@ use crate::guess::Release;
 use crate::limits::Limits;
 use crate::matches::{Match, Matches};
 use crate::service::{BoxFuture, Candidate, Provider, Query, SourceName, read_download};
+use crate::values::{first_text, is_falsy, is_set, number, positive};
 use crate::video::{Kind, Video};
 
 const KEY_PARAMETER: &str = "api_key";
@@ -54,7 +55,7 @@ const AUTHENTICATION_WORDS: [&str; 3] = ["key", "auth", "forbidden"];
 const UNSAFE_TITLE_LETTERS: [char; 14] = [
     '<', '>', '{', '}', '[', ']', '\'', '"', '`', '\u{b4}', '\u{2019}', ';', '\\', '/',
 ];
-const FANCY_SDH: &str = "\u{1d4e2}\u{1d4d3}\u{1d4d7}";
+pub(crate) const FANCY_SDH: &str = "\u{1d4e2}\u{1d4d3}\u{1d4d7}";
 const WORD_START: &str = "(?<![a-z0-9])";
 const WORD_END: &str = "(?![a-z0-9])";
 const GAP: &str = r"[\s._-]?";
@@ -160,50 +161,6 @@ pub struct Subdl {
     base: &'static str,
     limits: Limits,
     policy: Mutex<Policy>,
-}
-
-fn is_falsy(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::Bool(flag) => !flag,
-        Value::Number(number) => number.as_f64() == Some(0.0),
-        Value::String(text) => text.is_empty(),
-        Value::Array(list) => list.is_empty(),
-        Value::Object(map) => map.is_empty(),
-    }
-}
-
-fn is_set(value: Option<&Value>) -> bool {
-    value.is_some_and(|value| !is_falsy(value))
-}
-
-fn number(value: Option<&Value>) -> Option<u32> {
-    let value = value?;
-    value
-        .as_u64()
-        .and_then(|number| u32::try_from(number).ok())
-        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
-}
-
-fn positive(value: Option<&Value>) -> Option<u32> {
-    number(value).filter(|number| *number > 0)
-}
-
-fn text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(value) if !is_falsy(value) => value.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn first_text(first: Option<&Value>, second: Option<&Value>) -> String {
-    let found = text(first);
-    if found.is_empty() {
-        text(second)
-    } else {
-        found
-    }
 }
 
 fn found(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {

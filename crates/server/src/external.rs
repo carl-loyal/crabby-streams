@@ -11,7 +11,7 @@ use crabby_pipeline::{Flight, Flights};
 use crabby_sources::{Found, Identity};
 use crabby_subtitles::{
     Candidate, Ids, Kind as VideoKind, OpenSubtitles, Provider, Query, Release, Scored, Service,
-    SourceName, Subdl, Video,
+    SourceName, SubSource, Subdl, Video,
 };
 
 use crate::play::{Opened, SEARCH_LANGUAGE, absolute_number, year};
@@ -67,6 +67,10 @@ pub fn providers(keys: SubtitleKeys) -> Result<Vec<Box<dyn Provider>>, crabby_su
     let subdl = &crabby_config::subtitles::SUBDL;
     if let Some(key) = keys.subdl.filter(|_| subdl.enabled) {
         providers.push(Box::new(Subdl::new(subdl, key)?));
+    }
+    let subsource = &crabby_config::subtitles::SUBSOURCE;
+    if let Some(key) = keys.subsource.filter(|_| subsource.enabled) {
+        providers.push(Box::new(SubSource::new(subsource, key)?));
     }
     Ok(providers)
 }
