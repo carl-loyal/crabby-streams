@@ -8,7 +8,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::Error;
 use crate::decode::{self, Subtitle};
-use crate::guess::{Release, release_matches};
+use crate::guess::{Release, release_matches, updated_matches};
 use crate::matches::{Match, Matches};
 use crate::score::{Score, compute, minimum};
 use crate::video::{Kind, Video};
@@ -41,6 +41,10 @@ impl SourceName {
             Self::Gestdown => "Gestdown",
             Self::TsukiHime => "TsukiHime",
         }
+    }
+
+    const fn updates_matches(self) -> bool {
+        matches!(self, Self::Subdl | Self::SubSource | Self::Gestdown)
     }
 }
 
@@ -158,9 +162,12 @@ async fn join_all<'a, T>(mut futures: Vec<BoxFuture<'a, T>>) -> Vec<T> {
 
 pub fn score(query: &Query<'_>, candidate: Candidate) -> Scored {
     let video = query.video;
-    let matches = candidate
-        .matches
-        .union(release_matches(video, &candidate.releases, false));
+    let releases = if candidate.source.updates_matches() {
+        updated_matches(video, &candidate.releases)
+    } else {
+        release_matches(video, &candidate.releases, false)
+    };
+    let matches = candidate.matches.union(releases);
     let score = compute(
         matches,
         candidate.hash_verifiable,

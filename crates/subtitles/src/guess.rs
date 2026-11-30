@@ -16,6 +16,8 @@ const FIRST_YEAR: u32 = 1900;
 const LAST_YEAR: u32 = 2099;
 const BRACKET_OPEN: char = '[';
 const BRACKET_CLOSE: char = ']';
+const RELEASE_LINE: char = '\n';
+const WORD_JOINER: char = '_';
 const EQUIVALENT_RELEASE_GROUPS: [&[&str]; 4] = [
     &["FRAMESTOR", "W4NK3R", "BHDSTUDIO"],
     &["LOL", "DIMENSION"],
@@ -640,9 +642,71 @@ pub fn release_matches(video: &Video, names: &[String], partial: bool) -> Matche
         .fold(Matches::EMPTY, Matches::union)
 }
 
+fn is_word(letter: Option<char>) -> bool {
+    letter.is_some_and(|letter| letter.is_alphanumeric() || letter == WORD_JOINER)
+}
+
+fn is_boundary(text: &str, at: usize) -> bool {
+    is_word(text[..at].chars().next_back()) != is_word(text[at..].chars().next())
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    !word.is_empty()
+        && text.match_indices(word).any(|(start, found)| {
+            is_boundary(text, start) && is_boundary(text, start + found.len())
+        })
+}
+
+pub fn updated_matches(video: &Video, releases: &[String]) -> Matches {
+    let own = video
+        .release
+        .release_group
+        .as_deref()
+        .map(sanitize_release_group)
+        .unwrap_or_default();
+    let mut matches = Matches::EMPTY;
+    for line in releases
+        .iter()
+        .flat_map(|release| release.split(RELEASE_LINE))
+    {
+        let sanitized = sanitize_release_group(line.trim());
+        matches = matches.union(guess_matches(
+            video,
+            &Release::guess(&sanitized, video.kind),
+            false,
+        ));
+        if !matches.contains(Match::ReleaseGroup) && has_word(&sanitized, &own) {
+            matches.insert(Match::ReleaseGroup);
+        }
+    }
+    matches
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_matches_finds_the_release_group_as_a_whole_word() {
+        let video = episode_video("Sintel.Stories.S01E01.1080p.WEB-DL.x264-GROUP");
+        let joined = ["Sintel.Stories.S01E01.720p.HDTV.x264-GROUP, \
+            Sintel.Stories.S01E01.1080p.BluRay.x264-OTHER"
+            .to_owned()];
+        assert!(updated_matches(&video, &joined).contains(Match::ReleaseGroup));
+        assert!(!release_matches(&video, &joined, false).contains(Match::ReleaseGroup));
+        let inside = ["Sintel.Stories.S01E01.720p.HDTV.x264-GROUPIE".to_owned()];
+        assert!(!updated_matches(&video, &inside).contains(Match::ReleaseGroup));
+        let lines = ["Sintel.Stories.S01E01.720p.HDTV.x264-OTHER\n\
+            [eztv] Sintel.Stories.S01E01.1080p.WEB-DL.x264-GROUP"
+            .to_owned()];
+        let found = updated_matches(&video, &lines);
+        assert!(found.contains(Match::ReleaseGroup));
+        assert!(found.contains(Match::Resolution));
+        assert!(has_word("A-GROUP", "GROUP"));
+        assert!(has_word("GROUP", "GROUP"));
+        assert!(!has_word("A_GROUP", "GROUP"));
+        assert!(!has_word("GROUP", ""));
+    }
 
     fn episode_video(name: &str) -> Video {
         Video {
