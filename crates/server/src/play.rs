@@ -75,6 +75,8 @@ const MAX_FAILOVERS: usize = 2;
 const MAX_REOPENS: usize = 4;
 const DEAD_HOLD_SECONDS: i64 = 7 * 24 * 60 * 60;
 const PROBE_HOLD_SECONDS: i64 = 60 * 60;
+const SLOW_PROBE_HOLD_SECONDS: i64 = 10 * 60;
+const KIBIBYTE: u64 = 1024;
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -1099,12 +1101,12 @@ impl ProbeFailure {
         }
     }
 
-    fn unfinished(reason: &str, cause: &Cause) -> Self {
+    fn unfinished(reason: &str, hold: i64, cause: &Cause) -> Self {
         match cause.take() {
             Some(upstream) => Self::upstream(&upstream),
             None => Self {
                 reason: reason.to_owned(),
-                hold: Some(PROBE_HOLD_SECONDS),
+                hold: Some(hold),
                 expired: false,
             },
         }
@@ -1150,12 +1152,24 @@ async fn probed<M: Upstream>(
     let runtime = Handle::current();
     let cause = Arc::new(Cause::default());
     let recorded = Arc::clone(&cause);
+    let read = Arc::clone(&spans);
     let work = tokio::task::spawn_blocking(move || probe(upstream, spans, stop, runtime, recorded));
     match tokio::time::timeout(PROBE_LIMIT, work).await {
         Ok(Ok(result)) => result,
         Ok(Err(error)) if error.is_cancelled() => Err(ProbeFailure::passing("the probe stopped")),
-        Ok(Err(_)) => Err(ProbeFailure::unfinished("the probe failed", &cause)),
-        Err(_) => Err(ProbeFailure::unfinished("the probe took too long", &cause)),
+        Ok(Err(_)) => Err(ProbeFailure::unfinished(
+            "the probe failed",
+            PROBE_HOLD_SECONDS,
+            &cause,
+        )),
+        Err(_) => Err(ProbeFailure::unfinished(
+            &format!(
+                "the probe took too long after {} KiB",
+                read.bytes() / KIBIBYTE
+            ),
+            SLOW_PROBE_HOLD_SECONDS,
+            &cause,
+        )),
     }
 }
 
