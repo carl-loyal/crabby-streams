@@ -75,6 +75,13 @@ impl RateLimiter {
         state.granted.front().map(|oldest| *oldest + self.period)
     }
 
+    pub fn ready_in(&self) -> Duration {
+        let mut state = self.state();
+        let now = Instant::now();
+        self.ready_at(&mut state, now)
+            .map_or(Duration::ZERO, |ready| ready - now)
+    }
+
     pub async fn acquire(&self) {
         acquire_all(&[self]).await;
     }
@@ -180,6 +187,19 @@ mod tests {
         assert_eq!(Instant::now(), start);
         limiter.acquire().await;
         assert_eq!(Instant::now() - start, MINUTE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_window_tells_when_it_is_ready() {
+        let limiter = RateLimiter::per_hour(capacity(2));
+        assert_eq!(limiter.ready_in(), Duration::ZERO);
+        limiter.acquire().await;
+        tokio::time::advance(MINUTE).await;
+        limiter.acquire().await;
+        assert_eq!(limiter.ready_in(), HOUR - MINUTE);
+        assert_eq!(limiter.paused_for(), Duration::ZERO);
+        limiter.block_for(HOUR * 2);
+        assert_eq!(limiter.ready_in(), HOUR * 2);
     }
 
     #[tokio::test(start_paused = true)]

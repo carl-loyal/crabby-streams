@@ -35,6 +35,11 @@ const ERROR_PAUSE: Duration = Duration::from_secs(60);
 const LOGIN_FAILED_PAUSE: Duration = Duration::from_secs(12 * 3600);
 const REFUSED_PAUSE: Duration = Duration::from_secs(12 * 3600);
 const THROTTLED_PAUSE: Duration = Duration::from_secs(10 * 60);
+const LOGIN_INVALID: &str = "the login answer is not valid";
+const SEARCH_INVALID: &str = "the search answer is not valid";
+const DOWNLOAD_INVALID: &str = "the download answer is not valid";
+const ANSWER_ERRORS: [&str; 3] = [LOGIN_INVALID, SEARCH_INVALID, DOWNLOAD_INVALID];
+const MESSAGE: &str = "message";
 const LONGEST_ANSWER_BYTES: u64 = 4 * 1024 * 1024;
 const LOGIN_ATTEMPTS: usize = 2;
 
@@ -121,6 +126,19 @@ struct Session {
     server: &'static str,
     vip: bool,
     started: Instant,
+}
+
+struct QuotaEnd<'a> {
+    limits: &'a Limits,
+    spent: bool,
+}
+
+impl Drop for QuotaEnd<'_> {
+    fn drop(&mut self) {
+        if self.spent {
+            self.limits.end_downloads_for(QUOTA_PAUSE);
+        }
+    }
 }
 
 pub struct OpenSubtitles {
@@ -300,7 +318,7 @@ impl OpenSubtitles {
         }
     }
 
-    fn checked(&self, response: Response) -> Result<Option<Response>, Error> {
+    async fn checked(&self, response: Response) -> Result<Option<Response>, Error> {
         match response.status() {
             StatusCode::OK => Ok(Some(response)),
             StatusCode::UNAUTHORIZED => Ok(None),
@@ -309,7 +327,10 @@ impl OpenSubtitles {
                 Err(Error::QuotaReached)
             }
             StatusCode::BAD_REQUEST => {
-                self.limits.pause(REFUSED_PAUSE);
+                let answer: Result<Value, Error> = read_json(response, LOGIN_INVALID).await;
+                let refused = answer.is_ok_and(|answer| answer.get(MESSAGE).is_some());
+                self.limits
+                    .pause(if refused { REFUSED_PAUSE } else { ERROR_PAUSE });
                 Err(Error::Status(StatusCode::BAD_REQUEST))
             }
             StatusCode::BAD_GATEWAY => {
@@ -333,11 +354,11 @@ impl OpenSubtitles {
             .limits
             .request(|| self.client.post(&url)?.python_json(&body))
             .await?;
-        let Some(response) = self.checked(response)? else {
+        let Some(response) = self.checked(response).await? else {
             self.limits.pause(LOGIN_FAILED_PAUSE);
             return Err(Error::Status(StatusCode::UNAUTHORIZED));
         };
-        let answer: LoginAnswer = read_json(response, "the login answer is not valid").await?;
+        let answer: LoginAnswer = read_json(response, LOGIN_INVALID).await?;
         Ok(Session {
             vip: answer.base_url.starts_with(VIP_PREFIX),
             server: self.server_for(&answer.base_url),
@@ -411,10 +432,9 @@ impl OpenSubtitles {
                     ))
                 })
                 .await?;
-            match self.checked(response)? {
+            match self.checked(response).await? {
                 Some(response) => {
-                    let answer: SearchAnswer =
-                        read_json(response, "the search answer is not valid").await?;
+                    let answer: SearchAnswer = read_json(response, SEARCH_INVALID).await?;
                     return Ok(candidates(query.video, answer));
                 }
                 None => self.forget(&session).await,
@@ -424,14 +444,18 @@ impl OpenSubtitles {
         Err(Error::Status(StatusCode::UNAUTHORIZED))
     }
 
-    async fn link(&self, file_id: u64) -> Result<(Arc<Session>, String), Error> {
+    async fn link(&self, file_id: u64) -> Result<(Arc<Session>, String, bool), Error> {
         let body = DownloadBody {
             file_id,
             sub_format: SUBTITLE_FORMAT,
         };
-        self.limits.take_download()?;
+        let mut taken = false;
         for _ in 0..LOGIN_ATTEMPTS {
             let session = self.session().await?;
+            if !taken {
+                self.limits.take_download()?;
+                taken = true;
+            }
             let url = format!("{}/download", session.server);
             let response = self
                 .limits
@@ -441,14 +465,11 @@ impl OpenSubtitles {
                         .python_json(&body)
                 })
                 .await?;
-            match self.checked(response)? {
+            match self.checked(response).await? {
                 Some(response) => {
-                    let answer: DownloadAnswer =
-                        read_json(response, "the download answer is not valid").await?;
-                    if answer.remaining.is_some_and(|remaining| remaining <= 0) {
-                        self.limits.end_downloads_for(QUOTA_PAUSE);
-                    }
-                    return Ok((session, answer.link));
+                    let answer: DownloadAnswer = read_json(response, DOWNLOAD_INVALID).await?;
+                    let spent = answer.remaining.is_some_and(|remaining| remaining <= 0);
+                    return Ok((session, answer.link, spent));
                 }
                 None => self.forget(&session).await,
             }
@@ -462,12 +483,16 @@ impl OpenSubtitles {
             .id
             .parse()
             .map_err(|_| Error::Response("the file id is not a number"))?;
-        let (session, link) = self.link(file_id).await?;
+        let (session, link, spent) = self.link(file_id).await?;
+        let _quota = QuotaEnd {
+            limits: &self.limits,
+            spent,
+        };
         let response = self
             .limits
             .request(|| self.plain(&session, Method::GET, &link))
             .await?;
-        let Some(response) = self.checked(response)? else {
+        let Some(response) = self.checked(response).await? else {
             self.forget(&session).await;
             return Err(Error::Status(StatusCode::UNAUTHORIZED));
         };
@@ -481,7 +506,18 @@ impl OpenSubtitles {
     }
 
     fn noticed(&self, error: &Error) {
-        if matches!(error, Error::Response(_) | Error::Egress(_)) {
+        let from_source = match error {
+            Error::Response(reason) => ANSWER_ERRORS.contains(reason),
+            Error::Egress(error) => matches!(
+                error,
+                crabby_egress::Error::Transport(_)
+                    | crabby_egress::Error::TooLarge(_)
+                    | crabby_egress::Error::Truncated
+                    | crabby_egress::Error::Status(_)
+            ),
+            _ => false,
+        };
+        if from_source {
             self.limits.pause(ERROR_PAUSE);
         }
     }

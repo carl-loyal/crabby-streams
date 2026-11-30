@@ -180,7 +180,13 @@ fn ranked(
     language: Language,
 ) -> (Video, Vec<Scored>) {
     let video = with_release(searched, release);
-    let ranked = service.rank(&query(&video, language), &searched.candidates);
+    let usable: Vec<Candidate> = searched
+        .candidates
+        .iter()
+        .filter(|candidate| !service.is_paused(candidate.source))
+        .cloned()
+        .collect();
+    let ranked = service.rank(&query(&video, language), &usable);
     (video, ranked)
 }
 

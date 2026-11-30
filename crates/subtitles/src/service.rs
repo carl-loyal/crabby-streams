@@ -325,6 +325,11 @@ impl Service {
         collected
     }
 
+    pub fn is_paused(&self, source: SourceName) -> bool {
+        self.provider(source)
+            .is_none_or(|provider| provider.paused_for() >= self.thresholds.deadline)
+    }
+
     pub fn rank(&self, query: &Query<'_>, candidates: &[Candidate]) -> Vec<Scored> {
         rank(
             query,
@@ -610,6 +615,9 @@ mod tests {
         assert_eq!(failed, [SourceName::TsukiHime, SourceName::Subdl]);
         assert!(matches!(found.failures[0].1, Error::TimedOut));
         assert!(matches!(found.failures[1].1, Error::Paused(_)));
+        assert!(service.is_paused(SourceName::Subdl));
+        assert!(!service.is_paused(SourceName::Gestdown));
+        assert!(service.is_paused(SourceName::OpenSubtitles));
     }
 
     #[tokio::test(start_paused = true)]

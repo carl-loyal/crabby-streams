@@ -127,8 +127,8 @@ impl Limits {
     pub fn paused_for(&self) -> Duration {
         self.windows
             .iter()
-            .chain(&self.downloads)
             .map(RateLimiter::paused_for)
+            .chain(self.downloads.iter().map(RateLimiter::ready_in))
             .max()
             .unwrap_or(Duration::ZERO)
     }
@@ -174,6 +174,7 @@ mod tests {
         assert!(quota.take_download().is_ok());
         assert!(quota.take_download().is_ok());
         assert!(matches!(quota.take_download(), Err(Error::QuotaReached)));
+        assert_eq!(quota.paused_for(), DAY);
         assert!(limits(Some(1), None, None).take_download().is_ok());
     }
 
