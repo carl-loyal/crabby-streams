@@ -838,3 +838,28 @@ fn an_indexed_read_ignores_a_block_that_only_seems_to_be_at_the_guessed_place() 
     };
     assert_eq!(indexed.cues, full.cues);
 }
+
+#[test]
+fn a_subtitle_file_reads_into_a_script() {
+    const SRT: &str = "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello <i>there</i>\r\n\r\n\
+                       2\r\n00:00:03,000 --> 00:00:04,000\r\nWorld\r\n";
+    const VTT: &str = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello\n\n\
+                       00:00:03.000 --> 00:00:04.000\nWorld\n";
+    let ass = format!(
+        "{HEADER}Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,Hello\n\
+         Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,World\n"
+    );
+    for source in [SRT.to_owned(), VTT.to_owned(), ass] {
+        let script = read_subtitle_text(bytes::Bytes::from(source.clone())).expect("a script");
+        assert_eq!(script.cues.len(), 2, "{source}");
+        assert_eq!(script.cues[0].start, Duration::from_secs(1), "{source}");
+        assert_eq!(script.cues[1].end, Duration::from_secs(4), "{source}");
+        let rendered = render(&script, TextFormat::Vtt, Duration::ZERO);
+        let vtt = text(&rendered);
+        assert!(
+            vtt.contains("00:00:03.000 --> 00:00:04.000\nWorld"),
+            "{vtt}"
+        );
+    }
+    assert!(read_subtitle_text(bytes::Bytes::from_static(b"<html></html>")).is_err());
+}

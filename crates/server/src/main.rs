@@ -2,6 +2,7 @@
 
 mod app;
 mod browse;
+mod external;
 mod ids;
 mod images;
 mod items;
@@ -660,6 +661,10 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
         auth: Arc::clone(&auth),
         meta: Arc::clone(&meta),
         play: Arc::new(play::Playback::new(Arc::new(releases), Arc::clone(&store))),
+        subtitles: Arc::new(external::External::new(crabby_subtitles::Service::new(
+            Vec::new(),
+            crabby_subtitles::Thresholds::from_settings(),
+        ))),
         stop: stop_receiver.clone(),
     };
     let mut refresher = tokio::spawn(refresh_loop(Arc::clone(&auth), stop_receiver.clone()));

@@ -1,6 +1,8 @@
 use std::fmt::{self, Write as _};
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -171,6 +173,18 @@ fn subtitle_stream(demuxer: &mut Demuxer, index: usize) -> Result<Stream<'_>, Er
         .stream(index)
         .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Subtitle)
         .ok_or(Error::NoStreams)
+}
+
+pub fn read_subtitle_text(text: Bytes) -> Result<Script, Error> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut demuxer = crate::probe::open(Cursor::new(text), Arc::clone(&cancel))?;
+    let index = demuxer
+        .input()
+        .streams()
+        .find(|stream| stream.parameters().medium() == ffmpeg::media::Type::Subtitle)
+        .map(|stream| stream.index())
+        .ok_or(Error::NoStreams)?;
+    read_text(&mut demuxer, index, &cancel)
 }
 
 pub fn read_text(

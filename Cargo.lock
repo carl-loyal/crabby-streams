@@ -397,6 +397,7 @@ dependencies = [
  "crabby-pipeline",
  "crabby-sources",
  "crabby-store",
+ "crabby-subtitles",
  "crabby-usenet",
  "flate2",
  "futures-core",

@@ -18,7 +18,9 @@ use super::{
     UNREACHABLE_RETRY_LIMIT, router, seconds_until, web,
 };
 use crate::app::{App, Backend};
+use crate::external::External;
 use crate::play::Playback;
+use crabby_subtitles::{Service, Thresholds};
 
 mod browse;
 mod catalog;
@@ -63,6 +65,7 @@ struct Harness {
     skipme_down: Arc<AtomicBool>,
     skipme_calls: Arc<AtomicUsize>,
     play: Arc<Playback<Clips>>,
+    subtitles: Arc<External>,
     user: User,
     session: String,
     csrf: String,
@@ -126,6 +129,10 @@ impl Harness {
             auth,
             meta,
             play: Arc::new(Playback::new(Arc::clone(&releases), store)),
+            subtitles: Arc::new(External::new(Service::new(
+                Vec::new(),
+                Thresholds::from_settings(),
+            ))),
             releases,
             skipme_down,
             skipme_calls,
@@ -141,6 +148,7 @@ impl Harness {
             auth: Arc::clone(&self.auth),
             meta: Arc::clone(&self.meta),
             play: Arc::clone(&self.play),
+            subtitles: Arc::clone(&self.subtitles),
             stop: self.stop.subscribe(),
         }
     }

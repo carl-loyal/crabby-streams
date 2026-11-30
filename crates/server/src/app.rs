@@ -10,6 +10,7 @@ use crabby_sources::Taste;
 use crabby_store::{Store, User};
 use tokio::sync::watch;
 
+use crate::external::External;
 use crate::jellyfin::{self, Binding};
 use crate::play::{Playback, Releases};
 use crate::{ids, web};
@@ -24,6 +25,7 @@ pub struct App<B: Backend> {
     pub auth: Arc<Auth<B::Transport>>,
     pub meta: Arc<Meta<B::Source>>,
     pub play: Arc<Playback<B::Releases>>,
+    pub subtitles: Arc<External>,
     pub stop: watch::Receiver<bool>,
 }
 
@@ -33,6 +35,7 @@ impl<B: Backend> Clone for App<B> {
             auth: Arc::clone(&self.auth),
             meta: Arc::clone(&self.meta),
             play: Arc::clone(&self.play),
+            subtitles: Arc::clone(&self.subtitles),
             stop: self.stop.clone(),
         }
     }

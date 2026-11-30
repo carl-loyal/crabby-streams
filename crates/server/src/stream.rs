@@ -15,6 +15,7 @@ use crabby_meta::ItemKey;
 use crabby_pipeline::{Feed, Upstream};
 
 use crate::app::{App, Backend, Viewer};
+use crate::external;
 use crate::items;
 use crate::play::{Opened, Play};
 use crate::web;
@@ -472,6 +473,26 @@ pub async fn subtitle<B: Backend>(
         Ok(opened) => opened,
         Err(status) => return status.into_response(),
     };
+    if let Some(language) = external::language(index) {
+        let Some(format) = TextFormat::from_name(format) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        return match app
+            .subtitles
+            .script(&app.meta, &opened, language, web::now())
+            .await
+        {
+            Ok(script) => {
+                let shift = Duration::from_micros(ticks / TICKS_PER_MICROSECOND);
+                let data = crabby_media::render(&script, format, shift);
+                bytes(&format!("{}{TEXT_CHARSET}", format.mime_type()), data)
+            }
+            Err(error) => {
+                eprintln!("{}: an external subtitle failed: {error}", crate::NAME);
+                StatusCode::NOT_FOUND.into_response()
+            }
+        };
+    }
     let Some(text) = opened
         .info
         .streams

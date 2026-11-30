@@ -44,7 +44,7 @@ const LEASE_INTERVAL_SECONDS: i64 = {
 };
 const DEFAULT_EPISODE_MINUTES: u32 = 45;
 const YEAR_DIGITS: usize = 4;
-const SEARCH_LANGUAGE: Language = Language::En;
+pub(crate) const SEARCH_LANGUAGE: Language = Language::En;
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 const OPEN_LIFETIME_SECONDS: i64 = 30 * 60;
 const LINK_MARGIN_SECONDS: i64 = 5 * 60;
@@ -966,7 +966,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn year(date: Option<&str>) -> Option<u16> {
+pub(crate) fn year(date: Option<&str>) -> Option<u16> {
     date?.get(..YEAR_DIGITS)?.parse().ok()
 }
 
@@ -979,7 +979,7 @@ fn air_date(date: Option<&str>) -> Option<Date> {
     })
 }
 
-fn absolute_number(seasons: &[SeasonSummary], season: u16, episode: u16) -> Option<u16> {
+pub(crate) fn absolute_number(seasons: &[SeasonSummary], season: u16, episode: u16) -> Option<u16> {
     if season == SPECIALS_SEASON {
         return None;
     }

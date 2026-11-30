@@ -44,6 +44,7 @@ pub use profile::{
 };
 pub use session::{Hardware, Plan, Segment, Session, hardware, session_encoder, usable_encoder};
 pub use subtitle::{
-    Cue, Script, TextFormat, extract_sup, font_extension, read_text, render, write_fonts,
+    Cue, Script, TextFormat, extract_sup, font_extension, read_subtitle_text, read_text, render,
+    write_fonts,
 };
 pub use tracks::{Preference, Tracks, default_tracks, same_language};

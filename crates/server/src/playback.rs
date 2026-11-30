@@ -15,6 +15,7 @@ use crabby_pipeline::Upstream;
 use serde_json::{Map, Value, json};
 
 use crate::app::{App, Backend, Viewer};
+use crate::external::{self, Track};
 use crate::items::{self, TICKS_PER_SECOND};
 use crate::play::{Choice, Opened, Request as Remembered};
 use crate::web;
@@ -417,6 +418,7 @@ struct Answer<'a, M> {
     device: &'a str,
     session: &'a str,
     transcodable: bool,
+    external: Option<&'a Track>,
 }
 
 fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
@@ -429,11 +431,21 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
         session: answer.session,
         original: answer.opened.original_language.as_deref(),
     };
-    let streams: Vec<Value> = info
+    let mut streams: Vec<Value> = info
         .streams
         .iter()
         .filter_map(|stream| stream_dto(stream, &links, answer.deliveries.get(&stream.index)))
         .collect();
+    if let Some(track) = answer.external
+        && let Some(mut dto) = stream_dto(
+            &external::stream(track),
+            &links,
+            answer.deliveries.get(&track.index),
+        )
+    {
+        dto["IsExternal"] = json!(true);
+        streams.push(dto);
+    }
     let runtime = info.duration.map(|duration| ticks(duration.as_secs_f64()));
     let direct = decision.method == Method::DirectPlay;
     let mut source = json!({
@@ -548,6 +560,10 @@ pub async fn playback_info<B: Backend>(
                 .transcoding_profiles
                 .iter()
                 .any(|profile| profile.kind == ProfileType::Video));
+    let external_format = external::format(&asked.profile, asked.profiled);
+    let search = external_format
+        .as_ref()
+        .and_then(|_| app.subtitles.begin(&app.meta, key, viewer.language, now));
     let opened = match app.play.open(&app.meta, key, viewer.taste(), now).await {
         Ok(opened) => opened,
         Err(error) => {
@@ -555,6 +571,7 @@ pub async fn playback_info<B: Backend>(
             return failure(NO_COMPATIBLE_STREAM);
         }
     };
+    let track = app.subtitles.track(search, &opened, viewer.language).await;
     let defaults = default_tracks(
         &opened.info,
         &Preference {
@@ -566,7 +583,26 @@ pub async fn playback_info<B: Backend>(
     );
     let mut request = Request::new(&asked.profile);
     request.audio = asked.audio.unwrap_or(defaults.audio);
-    request.subtitle = asked.subtitle.unwrap_or(defaults.subtitle);
+    request.subtitle = asked.subtitle.unwrap_or_else(|| match &track {
+        Some(track)
+            if external::wanted(
+                &opened.info,
+                request.audio,
+                defaults.subtitle,
+                viewer.language,
+                opened.original_language.as_deref(),
+            ) =>
+        {
+            Some(track.index)
+        }
+        _ => defaults.subtitle,
+    });
+    let external_choice = request
+        .subtitle
+        .filter(|index| *index >= external::FIRST_INDEX);
+    if external_choice.is_some() {
+        request.subtitle = None;
+    }
     request.max_bitrate = asked.max_bitrate.or(asked.profile.max_streaming_bitrate);
     request.max_audio_channels = asked.max_audio_channels;
     request.burn_in = asked.burn_in;
@@ -579,7 +615,7 @@ pub async fn playback_info<B: Backend>(
         request.allow.video_copy = false;
         chosen(&opened.info, &request, asked.profiled)
     });
-    let decision = match decision {
+    let mut decision = match decision {
         Ok(decision) => decision,
         Err(unplayable) => {
             let reasons: Vec<&str> = unplayable
@@ -595,11 +631,21 @@ pub async fn playback_info<B: Backend>(
             return failure(NO_COMPATIBLE_STREAM);
         }
     };
-    let deliveries = if asked.profiled {
+    let mut deliveries = if asked.profiled {
         deliveries(&opened.info, &request, &decision)
     } else {
         embedded(&opened.info)
     };
+    if let (Some(track), Some(format)) = (&track, external_format) {
+        if external_choice == Some(track.index) {
+            decision.subtitle = Some(SubtitleDelivery {
+                index: track.index,
+                method: DeliveryMethod::External,
+                format: format.clone(),
+            });
+        }
+        deliveries.insert(track.index, (DeliveryMethod::External, format));
+    }
     let Some(session) = session_id() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -615,8 +661,12 @@ pub async fn playback_info<B: Backend>(
         device: &authorization.client.device_id,
         session: &session,
         transcodable,
+        external: track.as_ref(),
     });
-    let (audio, subtitle, max_bitrate) = (request.audio, request.subtitle, request.max_bitrate);
+    let (audio, max_bitrate) = (request.audio, request.max_bitrate);
+    let subtitle = external_choice
+        .filter(|index| track.as_ref().is_some_and(|track| track.index == *index))
+        .or(request.subtitle);
     let choice = Choice {
         allow: request.allow,
         burn_in: request.burn_in,

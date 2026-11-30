@@ -11,9 +11,14 @@ use serde_json::{Value, json};
 
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKIP_INTRO};
 use super::{Harness, body_json, signed, text, web_header};
+use crate::external::{self, External};
 use crate::items::{TICKS_PER_SECOND, id};
 use crate::play::{Lease, Opening, Refusal, Releases};
 use crate::web;
+use crabby_subtitles::{
+    BoxFuture, Candidate, Matches, Provider, Query as SubtitleQuery, Service, SourceName, Subtitle,
+    Thresholds, Video, read_download,
+};
 
 const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
 const CLIP_SECONDS: i64 = 6;
@@ -1962,4 +1967,164 @@ async fn a_link_that_expires_at_each_probe_is_renewed_only_once() {
         .info(ItemKey::Movie(ARRIVAL), &direct_profile())
         .await;
     assert_eq!(releases.forgotten(), vec![EXPIRING.to_owned()]);
+}
+
+const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";
+const EXTERNAL_TEXT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nExternal line\r\n";
+const UNUSED_EXTERNAL_INDEX: usize = external::FIRST_INDEX + 2;
+
+struct Subtitles {
+    searches: Arc<AtomicUsize>,
+    downloads: Arc<AtomicUsize>,
+}
+
+impl Provider for Subtitles {
+    fn name(&self) -> SourceName {
+        SourceName::Gestdown
+    }
+
+    fn paused_for(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
+    fn search<'a>(
+        &'a self,
+        query: &'a SubtitleQuery<'a>,
+    ) -> BoxFuture<'a, Result<Vec<Candidate>, crabby_subtitles::Error>> {
+        self.searches.fetch_add(1, Ordering::Relaxed);
+        let candidate = Candidate {
+            source: SourceName::Gestdown,
+            id: "external".to_owned(),
+            language: query.language,
+            hearing_impaired: false,
+            forced: false,
+            releases: vec![EXTERNAL_RELEASE.to_owned()],
+            matches: Matches::EMPTY,
+            hash_verifiable: false,
+        };
+        Box::pin(async move { Ok(vec![candidate]) })
+    }
+
+    fn download<'a>(
+        &'a self,
+        _candidate: &'a Candidate,
+        video: &'a Video,
+    ) -> BoxFuture<'a, Result<Subtitle, crabby_subtitles::Error>> {
+        self.downloads.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move { read_download(EXTERNAL_TEXT.as_bytes(), video) })
+    }
+}
+
+async fn external_client() -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let mut client = Client::new().await;
+    let searches = Arc::new(AtomicUsize::new(0));
+    let downloads = Arc::new(AtomicUsize::new(0));
+    client.harness.subtitles = Arc::new(External::new(Service::new(
+        vec![Box::new(Subtitles {
+            searches: Arc::clone(&searches),
+            downloads: Arc::clone(&downloads),
+        })],
+        Thresholds::from_settings(),
+    )));
+    (client, searches, downloads)
+}
+
+fn external_stream(source: &Value) -> Option<Value> {
+    source["MediaStreams"]
+        .as_array()
+        .expect("streams")
+        .iter()
+        .find(|stream| stream["IsExternal"] == json!(true))
+        .cloned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_subtitle_is_listed_and_served_as_a_whole_file() {
+    let (client, searches, downloads) = external_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    let stream = external_stream(&source).expect("an external subtitle");
+    assert_eq!(stream["Index"], json!(external::FIRST_INDEX));
+    assert_eq!(stream["Type"], json!("Subtitle"));
+    assert_eq!(stream["Language"], json!("eng"));
+    assert_eq!(stream["IsTextSubtitleStream"], json!(true));
+    assert_eq!(stream["DeliveryMethod"], json!("External"));
+    for field in REQUIRED_STREAM_FIELDS {
+        assert!(stream.get(field).is_some(), "{field}");
+    }
+    let url = stream["DeliveryUrl"].as_str().expect("a delivery URL");
+    assert!(
+        url.contains(&format!("/Subtitles/{}/", external::FIRST_INDEX)),
+        "{url}"
+    );
+    let vtt = client
+        .harness
+        .send(Request::get(url).body(Body::empty()).expect("a request"))
+        .await;
+    assert_eq!(vtt.status(), StatusCode::OK);
+    assert!(header_text(&vtt, header::CONTENT_TYPE).starts_with("text/vtt"));
+    let vtt = text(vtt).await;
+    assert!(vtt.starts_with("WEBVTT"), "{vtt}");
+    assert!(vtt.contains("External line"), "{vtt}");
+    let srt = text(
+        client
+            .fetch(
+                "GET",
+                &format!(
+                    "/Videos/{item}/{item}/Subtitles/{}/Stream.srt",
+                    external::FIRST_INDEX
+                ),
+                None,
+            )
+            .await,
+    )
+    .await;
+    assert!(srt.contains("00:00:01,000 --> 00:00:02,000"), "{srt}");
+    assert!(srt.contains("External line"), "{srt}");
+    let (_, again) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&again).is_some());
+    assert_eq!(searches.load(Ordering::Relaxed), 1);
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+    let unused = client
+        .fetch(
+            "GET",
+            &format!("/Videos/{item}/{item}/Subtitles/{UNUSED_EXTERNAL_INDEX}/Stream.vtt"),
+            None,
+        )
+        .await;
+    assert_eq!(unused.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_subtitle_can_be_chosen_by_its_index() {
+    let (client, _, _) = external_client().await;
+    let mut profile = segment_profile("ts");
+    profile["SubtitleStreamIndex"] = json!(external::FIRST_INDEX);
+    let (_, source) = client.session(ItemKey::Movie(ARRIVAL), &profile).await;
+    assert_eq!(
+        source["DefaultSubtitleStreamIndex"],
+        json!(external::FIRST_INDEX)
+    );
+    assert!(source.get("TranscodingUrl").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_sources_no_external_subtitle_is_listed() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_none());
+    let response = client
+        .fetch(
+            "GET",
+            &format!(
+                "/Videos/{item}/{item}/Subtitles/{}/Stream.vtt",
+                external::FIRST_INDEX
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

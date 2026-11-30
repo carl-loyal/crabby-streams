@@ -27,6 +27,7 @@ crabby-pipeline = { path = "crates/pipeline" }
 crabby-regex = { path = "crates/regex" }
 crabby-sources = { path = "crates/sources" }
 crabby-store = { path = "crates/store" }
+crabby-subtitles = { path = "crates/subtitles" }
 crabby-trash = { path = "crates/trash" }
 crabby-usenet = { path = "crates/usenet" }
 crc32fast = "1.5.6"
