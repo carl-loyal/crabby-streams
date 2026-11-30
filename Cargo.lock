@@ -410,6 +410,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabby-subtitles"
+version = "0.1.0"
+dependencies = [
+ "crabby-config",
+ "crabby-egress",
+ "crabby-parse",
+ "flate2",
+ "lzma-rust2",
+ "tokio",
+]
+
+[[package]]
 name = "crabby-trash"
 version = "0.1.0"
 dependencies = [

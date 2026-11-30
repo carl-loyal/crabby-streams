@@ -1,0 +1,72 @@
+mod decode;
+mod guess;
+mod limits;
+mod matches;
+mod score;
+mod service;
+mod video;
+
+use std::fmt;
+use std::time::Duration;
+
+use crabby_egress::StatusCode;
+
+pub use decode::{Format, Subtitle};
+pub use guess::{
+    AudioCodec, Edition, Release, SourceGroup, StreamingService, VideoCodec, guess_matches,
+    release_matches, sanitize, sanitize_release_group,
+};
+pub use limits::Limits;
+pub use matches::{Match, Matches};
+pub use score::{Score, compute, maximum, minimum, weight};
+pub use service::{
+    BoxFuture, Candidate, Downloaded, Found, Provider, Query, Scored, Service, SourceName,
+    Thresholds, rank, read_download, score,
+};
+pub use video::{Ids, Kind, Video};
+
+#[derive(Debug)]
+pub enum Error {
+    Egress(crabby_egress::Error),
+    Status(StatusCode),
+    Response(&'static str),
+    Archive(&'static str),
+    NotText,
+    QuotaReached,
+    Paused(Duration),
+    TimedOut,
+    Closed,
+    UnknownSource,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Egress(error) => write!(formatter, "{error}"),
+            Self::Status(status) => write!(formatter, "the source answered with {status}"),
+            Self::Response(reason) => write!(formatter, "the source answer is not valid: {reason}"),
+            Self::Archive(reason) => formatter.write_str(reason),
+            Self::NotText => formatter.write_str("the download is not a text subtitle"),
+            Self::QuotaReached => formatter.write_str("the download quota is used"),
+            Self::Paused(wait) => write!(
+                formatter,
+                "the source asked for a pause of {} seconds",
+                wait.as_secs()
+            ),
+            Self::TimedOut => formatter.write_str("the source did not answer in time"),
+            Self::Closed => formatter.write_str("the source is closed"),
+            Self::UnknownSource => formatter.write_str("the source is not enabled"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<crabby_egress::Error> for Error {
+    fn from(error: crabby_egress::Error) -> Self {
+        match error {
+            crabby_egress::Error::RateLimited(wait) => Self::Paused(wait),
+            other => Self::Egress(other),
+        }
+    }
+}

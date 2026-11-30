@@ -1,0 +1,580 @@
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::Duration;
+
+use crabby_config::Language;
+use tokio::time::timeout;
+
+use crate::Error;
+use crate::decode::{self, Subtitle};
+use crate::guess::{Release, release_matches};
+use crate::matches::{Match, Matches};
+use crate::score::{Score, compute, minimum};
+use crate::video::{Kind, Video};
+
+const EPISODE_NEEDS: Matches = Matches::of(&[Match::Season, Match::Episode]);
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SourceName {
+    OpenSubtitles,
+    Subdl,
+    SubSource,
+    Gestdown,
+    TsukiHime,
+}
+
+impl SourceName {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OpenSubtitles => "OpenSubtitles.com",
+            Self::Subdl => "SubDL",
+            Self::SubSource => "SubSource",
+            Self::Gestdown => "Gestdown",
+            Self::TsukiHime => "TsukiHime",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Query<'a> {
+    pub video: &'a Video,
+    pub language: Language,
+    pub hearing_impaired: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub source: SourceName,
+    pub id: String,
+    pub language: Language,
+    pub hearing_impaired: bool,
+    pub forced: bool,
+    pub releases: Vec<String>,
+    pub matches: Matches,
+    pub hash_verifiable: bool,
+}
+
+pub trait Provider: Send + Sync {
+    fn name(&self) -> SourceName;
+
+    fn paused_for(&self) -> Duration;
+
+    fn search<'a>(&'a self, query: &'a Query<'a>) -> BoxFuture<'a, Result<Vec<Candidate>, Error>>;
+
+    fn download<'a>(
+        &'a self,
+        candidate: &'a Candidate,
+        video: &'a Video,
+    ) -> BoxFuture<'a, Result<Subtitle, Error>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scored {
+    pub candidate: Candidate,
+    pub matches: Matches,
+    pub score: Score,
+}
+
+#[derive(Debug, Default)]
+pub struct Found {
+    pub scored: Vec<Scored>,
+    pub failures: Vec<(SourceName, Error)>,
+}
+
+#[derive(Debug)]
+pub struct Downloaded {
+    pub scored: Scored,
+    pub subtitle: Subtitle,
+    pub failures: Vec<(SourceName, Error)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Thresholds {
+    pub deadline: Duration,
+    pub minimum_episode_percent: u32,
+    pub minimum_movie_percent: u32,
+}
+
+impl Thresholds {
+    pub fn from_settings() -> Self {
+        Self {
+            deadline: crabby_config::subtitles::SEARCH_DEADLINE,
+            minimum_episode_percent: crabby_config::subtitles::MINIMUM_SCORE_EPISODE,
+            minimum_movie_percent: crabby_config::subtitles::MINIMUM_SCORE_MOVIE,
+        }
+    }
+
+    pub fn minimum(self, kind: Kind) -> u32 {
+        let percent = match kind {
+            Kind::Episode => self.minimum_episode_percent,
+            Kind::Movie => self.minimum_movie_percent,
+        };
+        minimum(kind, percent)
+    }
+}
+
+pub struct Service {
+    providers: Vec<Box<dyn Provider>>,
+    thresholds: Thresholds,
+}
+
+async fn join_all<'a, T>(mut futures: Vec<BoxFuture<'a, T>>) -> Vec<T> {
+    let mut results: Vec<Option<T>> = futures.iter().map(|_| None).collect();
+    poll_fn(|context| {
+        let mut waiting = false;
+        for (future, result) in futures.iter_mut().zip(results.iter_mut()) {
+            if result.is_some() {
+                continue;
+            }
+            match future.as_mut().poll(context) {
+                Poll::Ready(value) => *result = Some(value),
+                Poll::Pending => waiting = true,
+            }
+        }
+        if waiting {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    results.into_iter().flatten().collect()
+}
+
+pub fn score(query: &Query<'_>, candidate: Candidate) -> Scored {
+    let video = query.video;
+    let matches = candidate
+        .matches
+        .union(release_matches(video, &candidate.releases, false));
+    let score = compute(
+        matches,
+        candidate.hash_verifiable,
+        video,
+        query.hearing_impaired,
+        candidate.hearing_impaired,
+    );
+    Scored {
+        candidate,
+        matches,
+        score,
+    }
+}
+
+fn matches_the_episode(scored: &Scored) -> bool {
+    let matches = scored.matches;
+    let unverifiable_hash = matches.contains(Match::Hash) && !scored.candidate.hash_verifiable;
+    unverifiable_hash
+        || (matches.contains_all(EPISODE_NEEDS)
+            && (matches.contains(Match::Series) || matches.contains(Match::ImdbId)))
+}
+
+pub fn rank(query: &Query<'_>, candidates: Vec<Candidate>, least: u32) -> Vec<Scored> {
+    let episode = query.video.kind == Kind::Episode;
+    let mut scored: Vec<Scored> = candidates
+        .into_iter()
+        .filter(|candidate| candidate.language == query.language && !candidate.forced)
+        .map(|candidate| score(query, candidate))
+        .filter(|scored| scored.score.total >= least)
+        .filter(|scored| !episode || matches_the_episode(scored))
+        .collect();
+    scored.sort_by(|left, right| {
+        (right.score.total, right.score.without_hash)
+            .cmp(&(left.score.total, left.score.without_hash))
+    });
+    scored
+}
+
+fn episode_entry(names: &[String], video: &Video) -> Option<usize> {
+    let season = video.season?;
+    let episode = video.episode?;
+    names.iter().position(|name| {
+        let guess = Release::guess(name, Kind::Episode);
+        guess.seasons.contains(&season) && guess.episodes.contains(&episode)
+    })
+}
+
+pub fn read_download(bytes: &[u8], video: &Video) -> Result<Subtitle, Error> {
+    let bytes = decode::unpack(bytes)?;
+    if !decode::is_zip(&bytes) {
+        return decode::subtitle(&bytes);
+    }
+    let entries: Vec<_> = decode::zip_entries(&bytes)?
+        .into_iter()
+        .filter(|entry| decode::is_subtitle_name(&entry.name))
+        .collect();
+    let chosen = match entries.as_slice() {
+        [] => return Err(Error::Archive("the archive has no subtitle")),
+        [only] => only,
+        _ if video.kind == Kind::Episode => {
+            let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
+            let index = episode_entry(&names, video).ok_or(Error::Archive(
+                "the archive has no subtitle for the episode",
+            ))?;
+            &entries[index]
+        }
+        [first, ..] => first,
+    };
+    decode::subtitle(&decode::zip_extract(&bytes, chosen)?)
+}
+
+impl Service {
+    pub fn new(providers: Vec<Box<dyn Provider>>, thresholds: Thresholds) -> Self {
+        Self {
+            providers,
+            thresholds,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.providers.is_empty()
+    }
+
+    fn provider(&self, name: SourceName) -> Option<&dyn Provider> {
+        self.providers
+            .iter()
+            .find(|provider| provider.name() == name)
+            .map(AsRef::as_ref)
+    }
+
+    pub async fn search(&self, query: &Query<'_>) -> Found {
+        let deadline = self.thresholds.deadline;
+        let searches = self
+            .providers
+            .iter()
+            .map(|provider| {
+                let search: BoxFuture<'_, (SourceName, Result<Vec<Candidate>, Error>)> =
+                    Box::pin(async move {
+                        let name = provider.name();
+                        let paused = provider.paused_for();
+                        if paused >= deadline {
+                            return (name, Err(Error::Paused(paused)));
+                        }
+                        let found = timeout(deadline, provider.search(query))
+                            .await
+                            .unwrap_or(Err(Error::TimedOut));
+                        (name, found)
+                    });
+                search
+            })
+            .collect();
+        let mut found = Found::default();
+        let mut candidates = Vec::new();
+        for (name, result) in join_all(searches).await {
+            match result {
+                Ok(list) => candidates.extend(list),
+                Err(error) => found.failures.push((name, error)),
+            }
+        }
+        found.scored = rank(query, candidates, self.thresholds.minimum(query.video.kind));
+        found
+    }
+
+    pub async fn download(&self, scored: Vec<Scored>, video: &Video) -> Result<Downloaded, Found> {
+        let deadline = self.thresholds.deadline;
+        let mut failures = Vec::new();
+        for choice in scored {
+            let source = choice.candidate.source;
+            let Some(provider) = self.provider(source) else {
+                failures.push((source, Error::UnknownSource));
+                continue;
+            };
+            let result = timeout(deadline, provider.download(&choice.candidate, video))
+                .await
+                .unwrap_or(Err(Error::TimedOut));
+            match result {
+                Ok(subtitle) => {
+                    return Ok(Downloaded {
+                        scored: choice,
+                        subtitle,
+                        failures,
+                    });
+                }
+                Err(error) => failures.push((source, error)),
+            }
+        }
+        Err(Found {
+            scored: Vec::new(),
+            failures,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::decode::Format;
+
+    const CUES: &str = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+    const ARCHIVE: &[u8] = include_bytes!("../tests/data/subtitles.zip");
+    const BLOCKS_XZ: &[u8] = include_bytes!("../tests/data/blocks.srt.xz");
+
+    struct Fake {
+        name: SourceName,
+        candidates: Vec<Candidate>,
+        broken: Vec<String>,
+        paused: Duration,
+        delay: Duration,
+        searches: AtomicUsize,
+        downloads: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(name: SourceName, candidates: Vec<Candidate>) -> Self {
+            Self {
+                name,
+                candidates,
+                broken: Vec::new(),
+                paused: Duration::ZERO,
+                delay: Duration::ZERO,
+                searches: AtomicUsize::new(0),
+                downloads: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Provider for Fake {
+        fn name(&self) -> SourceName {
+            self.name
+        }
+
+        fn paused_for(&self) -> Duration {
+            self.paused
+        }
+
+        fn search<'a>(
+            &'a self,
+            _query: &'a Query<'a>,
+        ) -> BoxFuture<'a, Result<Vec<Candidate>, Error>> {
+            Box::pin(async move {
+                self.searches.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(self.delay).await;
+                Ok(self.candidates.clone())
+            })
+        }
+
+        fn download<'a>(
+            &'a self,
+            candidate: &'a Candidate,
+            video: &'a Video,
+        ) -> BoxFuture<'a, Result<Subtitle, Error>> {
+            Box::pin(async move {
+                self.downloads
+                    .lock()
+                    .expect("downloads")
+                    .push(candidate.id.clone());
+                if self.broken.contains(&candidate.id) {
+                    return read_download(b"<html>limit</html>", video);
+                }
+                read_download(CUES.as_bytes(), video)
+            })
+        }
+    }
+
+    fn episode() -> Video {
+        Video {
+            kind: Kind::Episode,
+            series: "Sintel Stories".to_owned(),
+            season: Some(1),
+            episode: Some(2),
+            year: Some(2010),
+            original_series: true,
+            release: Release::guess(
+                "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP",
+                Kind::Episode,
+            ),
+            ..Video::default()
+        }
+    }
+
+    fn candidate(source: SourceName, id: &str, release: &str) -> Candidate {
+        Candidate {
+            source,
+            id: id.to_owned(),
+            language: Language::En,
+            hearing_impaired: false,
+            forced: false,
+            releases: vec![release.to_owned()],
+            matches: Matches::EMPTY,
+            hash_verifiable: false,
+        }
+    }
+
+    fn thresholds(deadline: Duration) -> Thresholds {
+        Thresholds {
+            deadline,
+            minimum_episode_percent: 50,
+            minimum_movie_percent: 50,
+        }
+    }
+
+    fn query(video: &Video) -> Query<'_> {
+        Query {
+            video,
+            language: Language::En,
+            hearing_impaired: Some(false),
+        }
+    }
+
+    #[test]
+    fn ranking_follows_the_bazarr_score() {
+        let video = episode();
+        let query = query(&video);
+        let exact = candidate(
+            SourceName::Gestdown,
+            "exact",
+            "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP",
+        );
+        let other_group = candidate(
+            SourceName::Subdl,
+            "group",
+            "Sintel.Stories.S01E02.720p.HDTV.x264-OTHER",
+        );
+        let wrong_episode = candidate(
+            SourceName::Subdl,
+            "wrong",
+            "Sintel.Stories.S01E03.1080p.WEB-DL.x264-GROUP",
+        );
+        let mut german = exact.clone();
+        german.id = "german".to_owned();
+        german.language = Language::De;
+        let mut forced = exact.clone();
+        forced.id = "forced".to_owned();
+        forced.forced = true;
+        let ranked = rank(
+            &query,
+            vec![other_group, wrong_episode, german, forced, exact],
+            thresholds(Duration::from_secs(1)).minimum(Kind::Episode),
+        );
+        let ids: Vec<&str> = ranked
+            .iter()
+            .map(|scored| scored.candidate.id.as_str())
+            .collect();
+        assert_eq!(ids, ["exact", "group"]);
+        assert_eq!(
+            ranked[0].score.total,
+            160 + 90 + 30 + 30 + 25 + 20 + 1 + 1 + 1 + 1
+        );
+        assert!(ranked[0].matches.contains(Match::ReleaseGroup));
+    }
+
+    #[test]
+    fn equal_scores_keep_the_order_of_the_sources() {
+        let video = episode();
+        let query = query(&video);
+        let release = "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP";
+        let first = candidate(SourceName::OpenSubtitles, "first", release);
+        let second = candidate(SourceName::Subdl, "second", release);
+        let ranked = rank(&query, vec![first, second], 0);
+        let ids: Vec<&str> = ranked
+            .iter()
+            .map(|scored| scored.candidate.id.as_str())
+            .collect();
+        assert_eq!(ids, ["first", "second"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_search_asks_each_source_and_skips_a_paused_one() {
+        let video = episode();
+        let query = query(&video);
+        let release = "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP";
+        let mut slow = Fake::new(
+            SourceName::Gestdown,
+            vec![candidate(SourceName::Gestdown, "slow", release)],
+        );
+        slow.delay = Duration::from_secs(5);
+        let mut late = Fake::new(
+            SourceName::TsukiHime,
+            vec![candidate(SourceName::TsukiHime, "late", release)],
+        );
+        late.delay = Duration::from_secs(20);
+        let mut paused = Fake::new(
+            SourceName::Subdl,
+            vec![candidate(SourceName::Subdl, "paused", release)],
+        );
+        paused.paused = Duration::from_secs(60);
+        let service = Service::new(
+            vec![Box::new(slow), Box::new(late), Box::new(paused)],
+            thresholds(Duration::from_secs(10)),
+        );
+        let start = tokio::time::Instant::now();
+        let found = service.search(&query).await;
+        assert_eq!(tokio::time::Instant::now() - start, Duration::from_secs(10));
+        let ids: Vec<&str> = found
+            .scored
+            .iter()
+            .map(|scored| scored.candidate.id.as_str())
+            .collect();
+        assert_eq!(ids, ["slow"]);
+        let failed: Vec<SourceName> = found.failures.iter().map(|(name, _)| *name).collect();
+        assert_eq!(failed, [SourceName::TsukiHime, SourceName::Subdl]);
+        assert!(matches!(found.failures[0].1, Error::TimedOut));
+        assert!(matches!(found.failures[1].1, Error::Paused(_)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_download_falls_back_to_the_next_candidate() {
+        let video = episode();
+        let query = query(&video);
+        let release = "Sintel.Stories.S01E02.1080p.WEB-DL.x264-GROUP";
+        let mut fake = Fake::new(
+            SourceName::Gestdown,
+            vec![
+                candidate(SourceName::Gestdown, "page", release),
+                candidate(SourceName::Gestdown, "good", release),
+            ],
+        );
+        fake.broken = vec!["page".to_owned()];
+        let service = Service::new(vec![Box::new(fake)], thresholds(Duration::from_secs(10)));
+        let found = service.search(&query).await;
+        let downloaded = service
+            .download(found.scored, &video)
+            .await
+            .expect("a subtitle");
+        assert_eq!(downloaded.scored.candidate.id, "good");
+        assert_eq!(downloaded.subtitle.format, Format::Srt);
+        assert!(matches!(
+            downloaded.failures.as_slice(),
+            [(SourceName::Gestdown, Error::NotText)]
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_download_without_candidates_fails() {
+        let service = Service::new(Vec::new(), thresholds(Duration::from_secs(1)));
+        assert!(service.is_empty());
+        let video = episode();
+        let failed = service
+            .download(Vec::new(), &video)
+            .await
+            .expect_err("nothing");
+        assert!(failed.failures.is_empty());
+    }
+
+    #[test]
+    fn an_archive_gives_the_subtitle_of_the_episode() {
+        let mut video = episode();
+        let second = read_download(ARCHIVE, &video).expect("the second episode");
+        assert!(second.text.contains("Second line 40"));
+        video.episode = Some(1);
+        let first = read_download(ARCHIVE, &video).expect("the first episode");
+        assert!(first.text.contains("First line 3"));
+        video.episode = Some(9);
+        assert!(read_download(ARCHIVE, &video).is_err());
+        video.kind = Kind::Movie;
+        let any = read_download(ARCHIVE, &video).expect("the first subtitle");
+        assert!(any.text.contains("First line 1"));
+    }
+
+    #[test]
+    fn an_xz_download_is_unpacked() {
+        let found = read_download(BLOCKS_XZ, &episode()).expect("unpack");
+        assert_eq!(found.format, Format::Srt);
+        assert!(found.text.contains("Synthetic line 600"));
+    }
+}
