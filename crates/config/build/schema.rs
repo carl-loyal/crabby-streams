@@ -206,6 +206,7 @@ pub struct Segments {
     pub theintrodb_url: String,
     pub duration_tolerance_ms: u64,
     pub requests_per_ten_seconds: u32,
+    pub authenticated_requests_per_ten_seconds: u32,
 }
 
 #[derive(Deserialize)]

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use crabby_config::credentials::{IndexerKey, Secret};
-use crabby_config::{Indexer, oidc, timeouts, tls, tmdb, torbox, user_agents};
+use crabby_config::{Indexer, oidc, segments, timeouts, tls, tmdb, torbox, user_agents};
 use futures_core::Stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1174,6 +1174,18 @@ impl Credentialed {
         Self::new(
             vec![(Origin::of_base(tmdb::API_URL)?, Persona::MetadataLibrary)],
             read_token,
+            Placement::Bearer,
+            AddressOrder::Race,
+        )
+    }
+
+    pub fn segments(api_key: Secret) -> Result<Self, Error> {
+        Self::new(
+            vec![(
+                Origin::of_base(segments::THEINTRODB_URL)?,
+                Persona::MediaServer,
+            )],
+            api_key,
             Placement::Bearer,
             AddressOrder::Race,
         )

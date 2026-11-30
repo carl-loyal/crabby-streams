@@ -110,6 +110,7 @@ extra-roots = []
 theintrodb-url = "https://api.theintrodb.org/v4"
 duration-tolerance-ms = 5000
 requests-per-ten-seconds = 25
+authenticated-requests-per-ten-seconds = 100
 
 [media]
 encoder = "qsv"

@@ -18,6 +18,7 @@ pub const OPENSUBTITLES_USERNAME: &str = "opensubtitles-username";
 pub const OPENSUBTITLES_PASSWORD: &str = "opensubtitles-password";
 pub const SUBDL_API_KEY: &str = "subdl-api-key";
 pub const SUBSOURCE_API_KEY: &str = "subsource-api-key";
+pub const THEINTRODB_API_KEY: &str = "theintrodb-api-key";
 
 pub struct Secret(String);
 
@@ -82,6 +83,7 @@ pub struct Credentials {
     pub nntp: Option<NntpLogin>,
     pub indexer_keys: Vec<IndexerKey>,
     pub subtitles: SubtitleKeys,
+    pub theintrodb_api_key: Option<Secret>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -205,6 +207,7 @@ fn load_with(directory: &Path, needs: Needs) -> Result<Credentials, Error> {
         nntp,
         indexer_keys,
         subtitles: subtitle_keys(directory, needs)?,
+        theintrodb_api_key: read_optional(directory, THEINTRODB_API_KEY)?,
     })
 }
 
@@ -391,6 +394,22 @@ mod tests {
         assert_eq!(
             credentials.nntp.expect("the login").username.expose(),
             "user"
+        );
+    }
+
+    #[test]
+    fn the_theintrodb_key_is_read_only_when_it_is_there() {
+        let directory = Directory::complete();
+        let credentials = load_with(&directory.0, NEEDS).expect("load the credentials");
+        assert!(credentials.theintrodb_api_key.is_none());
+        directory.put(THEINTRODB_API_KEY, b"value-of-theintrodb-api-key\n");
+        let credentials = load_with(&directory.0, NEEDS).expect("load the credentials");
+        assert_eq!(
+            credentials
+                .theintrodb_api_key
+                .expect("the TheIntroDB key")
+                .expose(),
+            "value-of-theintrodb-api-key"
         );
     }
 

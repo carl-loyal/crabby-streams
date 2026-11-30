@@ -348,6 +348,11 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
             "u32",
             segments.requests_per_ten_seconds,
         );
+        code.number(
+            "AUTHENTICATED_REQUESTS_PER_TEN_SECONDS",
+            "u32",
+            segments.authenticated_requests_per_ten_seconds,
+        );
     });
 
     let media = &settings.media;

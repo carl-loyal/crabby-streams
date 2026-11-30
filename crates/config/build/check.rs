@@ -51,6 +51,7 @@ const MAX_CONNECTIONS: u64 = 65_536;
 const MAX_PLAYBACK_INFO_MS: u64 = 60_000;
 const MAX_SEGMENT_TOLERANCE_MS: u64 = 5000;
 const MAX_THEINTRODB_REQUESTS_PER_TEN_SECONDS: u64 = 30;
+const MAX_THEINTRODB_AUTHENTICATED_REQUESTS_PER_TEN_SECONDS: u64 = 120;
 const MAX_PROBE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PROBE_DURATION_MS: u64 = 60_000;
 const MAX_READ_AHEAD_BYTES: u64 = 1024 * 1024 * 1024;
@@ -532,6 +533,11 @@ fn check_metadata(problems: &mut Problems, settings: &Settings) {
         "segments.requests-per-ten-seconds",
         segments.requests_per_ten_seconds,
         MAX_THEINTRODB_REQUESTS_PER_TEN_SECONDS,
+    );
+    problems.bounded(
+        "segments.authenticated-requests-per-ten-seconds",
+        segments.authenticated_requests_per_ten_seconds,
+        MAX_THEINTRODB_AUTHENTICATED_REQUESTS_PER_TEN_SECONDS,
     );
 }
 

@@ -46,7 +46,8 @@ let
   ++ indexerNames
   ++ enabledSubtitleNames
   ++ lib.optionals settings.usenet."direct-streaming" nntpNames;
-  known = required ++ nntpNames ++ lib.concatLists (lib.attrValues subtitleNames);
+  optionalNames = [ "theintrodb-api-key" ];
+  known = required ++ nntpNames ++ optionalNames ++ lib.concatLists (lib.attrValues subtitleNames);
   missing = lib.filter (name: !(cfg.credentials ? ${name})) required;
   unknown = lib.filter (name: !(lib.elem name known)) (lib.attrNames cfg.credentials);
   filesPerConnection = 8;

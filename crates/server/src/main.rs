@@ -622,7 +622,10 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
     let subtitle_sources = external::providers(credentials.subtitles)?;
     let egress = Egress::new(credentials.oidc_client_secret)?;
     let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
-    let meta = Arc::new(Meta::new(Live::new(credentials.tmdb_read_token)?));
+    let meta = Arc::new(Meta::new(Live::new(
+        credentials.tmdb_read_token,
+        credentials.theintrodb_api_key,
+    )?));
     let metadata_cache = state.join(METADATA_CACHE_FILE);
     load_metadata(Arc::clone(&meta), metadata_cache.clone()).await;
     let mapping_file = state.join(MAPPING_FILE);

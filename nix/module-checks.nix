@@ -78,6 +78,8 @@ let
       failures { subtitles.subdl.enabled = true; } (
         baseCredentials // { subdl-api-key = "/run/secrets/subdl"; }
       ) == [ ];
+    "the optional TheIntroDB key is accepted" =
+      failures { } (baseCredentials // { theintrodb-api-key = "/run/secrets/theintrodb"; }) == [ ];
     "a secret of a disabled subtitle source is accepted" =
       failures { } (baseCredentials // { subsource-api-key = "/run/secrets/subsource"; }) == [ ];
     "an unknown name is refused" = refuses { } (

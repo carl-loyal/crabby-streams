@@ -100,6 +100,7 @@ pub struct Live {
     tmdb: Credentialed,
     anonymous: Anonymous,
     limiter: RateLimiter,
+    segment_client: Option<Credentialed>,
     segment_limiter: RateLimiter,
 }
 
@@ -112,14 +113,24 @@ fn transport(error: crabby_egress::Error) -> Error {
 }
 
 impl Live {
-    pub fn new(read_token: Secret) -> Result<Self, Error> {
+    pub fn new(read_token: Secret, segment_key: Option<Secret>) -> Result<Self, Error> {
+        let segment_client = segment_key
+            .map(Credentialed::segments)
+            .transpose()
+            .map_err(transport)?;
+        let segment_requests = if segment_client.is_some() {
+            segments::AUTHENTICATED_REQUESTS_PER_TEN_SECONDS
+        } else {
+            segments::REQUESTS_PER_TEN_SECONDS
+        };
         let capacity = NonZeroU32::new(tmdb::REQUESTS_PER_SECOND).unwrap_or(NonZeroU32::MIN);
         Ok(Self {
             tmdb: Credentialed::tmdb(read_token).map_err(transport)?,
             anonymous: Anonymous::new(Persona::MediaServer).map_err(transport)?,
             limiter: RateLimiter::new(capacity, SECOND),
+            segment_client,
             segment_limiter: RateLimiter::new(
-                NonZeroU32::new(segments::REQUESTS_PER_TEN_SECONDS).unwrap_or(NonZeroU32::MIN),
+                NonZeroU32::new(segment_requests).unwrap_or(NonZeroU32::MIN),
                 SEGMENT_WINDOW,
             ),
         })
@@ -202,7 +213,11 @@ impl Source for Live {
     async fn segments(&self, query: &[(&'static str, String)]) -> Result<Option<Value>, Error> {
         let url = format!("{}/{}", segments::THEINTRODB_URL, crate::skips::MEDIA_PATH);
         self.segment_limiter.acquire().await;
-        let mut request = self.anonymous.get(&url).map_err(transport)?;
+        let mut request = match &self.segment_client {
+            Some(client) => client.get(&url),
+            None => self.anonymous.get(&url),
+        }
+        .map_err(transport)?;
         for (name, value) in query {
             request = request.query(name, value);
         }
