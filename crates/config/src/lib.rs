@@ -123,6 +123,7 @@ mod tests {
             subtitles::SUBSOURCE.url,
             subtitles::GESTDOWN.url,
             subtitles::TSUKIHIME.url,
+            subtitles::TSUKIHIME.storage_url.unwrap_or_default(),
         ] {
             assert!(!url.ends_with('/'), "{url}");
         }

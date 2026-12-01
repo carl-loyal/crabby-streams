@@ -50,6 +50,7 @@ const SPECIALS_SEASON: u32 = 0;
 const EPISODE_MATCHES: [Match; 4] = [Match::Series, Match::Year, Match::Season, Match::Episode];
 const INVALID_ANSWER: &str = "the answer of TsukiHime is not valid";
 const INVALID_ID: &str = "the subtitle id is not valid";
+const NO_STORAGE_ADDRESS: &str = "the storage address is not set";
 const UNKNOWN_ARCHIVE: &str = "TsukiHime returned an unidentified archive type";
 const HEARING_IMPAIRED_MARKER: &str =
     r"(?i)(?:^|[\s_.\-\[(])(?:cc|sdh|hearing[\s_.\-]*impaired)(?:$|[\s_.\-)\]])";
@@ -62,7 +63,7 @@ static SIGNS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(SIGNS_MARKER
 pub struct TsukiHime {
     client: Anonymous,
     base: &'static str,
-    storage: &'static str,
+    storage_base: &'static str,
     limits: Limits,
 }
 
@@ -529,7 +530,9 @@ impl TsukiHime {
         Ok(Self {
             client: Anonymous::new(Persona::SubtitleManager(SubtitleHeaders::ProductOnly))?,
             base: settings.url,
-            storage: settings.storage_url.unwrap_or_default(),
+            storage_base: settings
+                .storage_url
+                .ok_or(Error::Response(NO_STORAGE_ADDRESS))?,
             limits: Limits::new(settings.limits),
         })
     }
@@ -662,7 +665,8 @@ impl TsukiHime {
     }
 
     async fn fetch(&self, candidate: &Candidate, video: &Video) -> Result<Subtitle, Error> {
-        let url = storage_url(self.storage, &candidate.id).ok_or(Error::Response(INVALID_ID))?;
+        let url =
+            storage_url(self.storage_base, &candidate.id).ok_or(Error::Response(INVALID_ID))?;
         let response = self.send(true, &url).await?;
         let bytes = self.noticed(
             response
@@ -1331,11 +1335,20 @@ mod tests {
     }
 
     #[test]
+    fn a_source_without_a_storage_address_is_refused() {
+        let settings = crabby_config::SubtitleSource {
+            storage_url: None,
+            ..crabby_config::subtitles::TSUKIHIME
+        };
+        assert!(matches!(
+            TsukiHime::new(&settings),
+            Err(Error::Response(NO_STORAGE_ADDRESS))
+        ));
+    }
+
+    #[test]
     fn the_storage_url_follows_the_attachment_id() {
-        let base = crabby_config::subtitles::TSUKIHIME
-            .storage_url
-            .expect("a storage address");
-        assert_eq!(base, "https://storage.tsukihime.org");
+        let base = "https://storage.tsukihime.org";
         assert_eq!(
             storage_url(base, "7:attach:906").as_deref(),
             Some("https://storage.tsukihime.org/attach/0000038A/906.xz")
@@ -1348,6 +1361,10 @@ mod tests {
         assert_eq!(storage_url(base, "7:attach:+16"), None);
         assert_eq!(storage_url(base, "../7:attach:16"), None);
         assert_eq!(storage_url(base, "7:attach"), None);
+        assert_eq!(
+            storage_url("https://mirror.example.org/tsuki", "7:attach:16").as_deref(),
+            Some("https://mirror.example.org/tsuki/attach/00000010/16.xz")
+        );
     }
 
     #[test]

@@ -944,35 +944,35 @@ fn check_subtitles(problems: &mut Problems, settings: &Settings) {
         ("subdl", &subtitles.subdl),
         ("subsource", &subtitles.subsource),
         ("gestdown", &subtitles.gestdown),
-        ("tsukihime", &subtitles.tsukihime),
     ] {
-        check_subtitle_source(problems, &format!("subtitles.{name}"), source);
+        let key = format!("subtitles.{name}");
+        check_subtitle_source(problems, &key, source);
+        problems.require(
+            source.storage_url.is_none(),
+            &format!("{key}.storage-url"),
+            "is only for tsukihime",
+        );
     }
-    problems.require(
-        subtitles.tsukihime.storage_url.is_some(),
-        "subtitles.tsukihime.storage-url",
-        "is missing",
-    );
+    check_subtitle_source(problems, "subtitles.tsukihime", &subtitles.tsukihime);
+    match &subtitles.tsukihime.storage_url {
+        Some(storage) => check_subtitle_host(problems, "subtitles.tsukihime.storage-url", storage),
+        None => problems.add("subtitles.tsukihime.storage-url", "is missing"),
+    }
+}
+
+fn check_subtitle_host(problems: &mut Problems, key: &str, value: &str) {
+    if let Some(url) = problems.outbound_url(key, value) {
+        let host = url.host_str().unwrap_or_default();
+        problems.require(
+            !is_torbox_host(host),
+            key,
+            format!("{host:?} is a TorBox host"),
+        );
+    }
 }
 
 fn check_subtitle_source(problems: &mut Problems, key: &str, source: &SubtitleSource) {
-    let urls = [
-        ("url", Some(&source.url)),
-        ("storage-url", source.storage_url.as_ref()),
-    ];
-    for (name, value) in urls {
-        let Some(value) = value else {
-            continue;
-        };
-        if let Some(url) = problems.outbound_url(&format!("{key}.{name}"), value) {
-            let host = url.host_str().unwrap_or_default();
-            problems.require(
-                !is_torbox_host(host),
-                &format!("{key}.{name}"),
-                format!("{host:?} is a TorBox host"),
-            );
-        }
-    }
+    check_subtitle_host(problems, &format!("{key}.url"), &source.url);
     problems.bounded(
         &format!("{key}.concurrent-requests"),
         source.concurrent_requests,

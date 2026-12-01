@@ -308,6 +308,15 @@ let
     (settingsRefusal "plain-subtitle-source" {
       subtitles.subdl.url = "http://api.subdl.com/api/v1";
     } "subtitles.subdl.url: must use https")
+    (settingsRefusal "plain-subtitle-storage" {
+      subtitles.tsukihime.storage-url = "http://storage.tsukihime.org";
+    } "subtitles.tsukihime.storage-url: must use https")
+    (settingsRefusal "torbox-subtitle-storage" {
+      subtitles.tsukihime.storage-url = "https://api.torbox.app/storage";
+    } "\"api.torbox.app\" is a TorBox host")
+    (settingsRefusal "storage-for-other-source" {
+      subtitles.gestdown.storage-url = "https://storage.example.org";
+    } "subtitles.gestdown.storage-url: is only for tsukihime")
     (settingsRefusal "large-minimum-subtitle-score" {
       subtitles.minimum-score-movie = 101;
     } "subtitles.minimum-score-movie: must be from 0 to 100")
