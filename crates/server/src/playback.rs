@@ -757,11 +757,15 @@ pub async fn playback_info<B: Backend>(
     if let Some(index) = extracted(&opened.info, decision.subtitle.as_ref()) {
         app.play.prepare_script(&opened, index);
     }
-    let fonts = match (
-        client_script(&opened.info, decision.subtitle.as_ref()),
-        &track,
-    ) {
-        (Some(index), None) => app.play.used_fonts(&opened, index).await,
+    let styled_external =
+        track
+            .as_ref()
+            .zip(external_formats.as_ref())
+            .is_some_and(|(track, formats)| {
+                ASS_CODECS.contains(&formats.for_track(track).to_ascii_lowercase().as_str())
+            });
+    let fonts = match client_script(&opened.info, decision.subtitle.as_ref()) {
+        Some(index) if !styled_external => app.play.used_fonts(&opened, index).await,
         _ => None,
     };
     let mut deliveries = if asked.profiled {

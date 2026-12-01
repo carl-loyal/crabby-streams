@@ -34,7 +34,7 @@ pub use decide::{
     primary_audio,
 };
 pub use error::Error;
-pub use fonts::{attached_fonts, font_names, script_fonts, used_fonts};
+pub use fonts::{FontNames, attached_fonts, font_names, script_fonts, used_fonts};
 pub use hls::{Variant, boundaries, copy_boundaries, master_playlist, media_playlist, variant};
 pub use indexed::{Fetch, Indexed, read_text_indexed};
 pub use info::{

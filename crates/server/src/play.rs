@@ -103,7 +103,7 @@ const FRAME_RATE_TOLERANCE: f64 = 0.01;
 const DURATION_TOLERANCE_SECONDS: f64 = 5.0;
 
 type Attachments = Arc<HashMap<usize, Bytes>>;
-type FontNames = Arc<HashMap<usize, HashSet<String>>>;
+type AttachedFonts = Arc<HashMap<usize, crabby_media::FontNames>>;
 
 pub trait Releases: Send + Sync + 'static {
     type Media: Upstream;
@@ -400,7 +400,7 @@ pub struct Opened<M> {
     kept: Arc<Mutex<Kept>>,
     pictures: Flights<usize, Bytes, String>,
     attachments: Flights<(), Attachments, String>,
-    fonts: tokio::sync::OnceCell<FontNames>,
+    fonts: tokio::sync::OnceCell<AttachedFonts>,
     claimed: watch::Sender<bool>,
 }
 
@@ -2622,7 +2622,7 @@ fn ass_tracks(info: &MediaInfo) -> impl Iterator<Item = usize> + '_ {
         .map(|stream| stream.index)
 }
 
-async fn font_names<M: Upstream>(opened: &Arc<Opened<M>>) -> Option<FontNames> {
+async fn font_names<M: Upstream>(opened: &Arc<Opened<M>>) -> Option<AttachedFonts> {
     opened
         .fonts
         .get_or_try_init(|| async {

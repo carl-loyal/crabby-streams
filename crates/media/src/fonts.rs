@@ -54,11 +54,15 @@ fn normalized(name: &str) -> String {
         .to_lowercase()
 }
 
-fn decoded(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontNames {
+    pub names: HashSet<String>,
+    pub readable: bool,
+}
+
+fn decoded(platform: u16, encoding: u16, raw: &[u8]) -> Option<(String, bool)> {
     match platform {
-        UNICODE_PLATFORM | WINDOWS_PLATFORM
-            if platform == UNICODE_PLATFORM || WINDOWS_UTF16_ENCODINGS.contains(&encoding) =>
-        {
+        UNICODE_PLATFORM | WINDOWS_PLATFORM => {
             let units: Vec<u16> = raw
                 .as_chunks::<2>()
                 .0
@@ -66,14 +70,19 @@ fn decoded(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
                 .copied()
                 .map(u16::from_be_bytes)
                 .collect();
-            Some(String::from_utf16_lossy(&units))
+            let reliable =
+                platform == UNICODE_PLATFORM || WINDOWS_UTF16_ENCODINGS.contains(&encoding);
+            Some((String::from_utf16_lossy(&units), reliable))
         }
-        MAC_PLATFORM if raw.is_ascii() => Some(raw.iter().copied().map(char::from).collect()),
+        MAC_PLATFORM => Some((
+            raw.iter().copied().map(char::from).collect(),
+            raw.is_ascii(),
+        )),
         _ => None,
     }
 }
 
-fn face_names(data: &[u8], face: usize, names: &mut HashSet<String>) -> Option<()> {
+fn face_names(data: &[u8], face: usize, names: &mut FontNames) -> Option<()> {
     let tables = usize::from(u16_at(data, face.checked_add(TABLE_COUNT_AT)?)?);
     let table = (0..tables)
         .map(|table| face + OFFSET_TABLE_BYTES + table * TABLE_RECORD_BYTES)
@@ -90,17 +99,18 @@ fn face_names(data: &[u8], face: usize, names: &mut HashSet<String>) -> Option<(
         }
         let length = usize::from(u16_at(data, record + RECORD_LENGTH_AT)?);
         let offset = strings.checked_add(usize::from(u16_at(data, record + RECORD_OFFSET_AT)?))?;
-        if let Some(name) = data
+        if let Some((name, reliable)) = data
             .get(offset..offset.checked_add(length)?)
             .and_then(|raw| decoded(platform, encoding, raw))
         {
-            names.insert(normalized(&name));
+            names.names.insert(normalized(&name));
+            names.readable |= reliable;
         }
     }
     Some(())
 }
 
-pub fn font_names(data: &[u8]) -> HashSet<String> {
+pub fn font_names(data: &[u8]) -> FontNames {
     let faces: Vec<usize> = if data.get(..COLLECTION_TAG.len()) == Some(COLLECTION_TAG) {
         let count = u32_at(data, COLLECTION_COUNT_AT)
             .unwrap_or(0)
@@ -116,7 +126,7 @@ pub fn font_names(data: &[u8]) -> HashSet<String> {
     } else {
         vec![0]
     };
-    let mut names = HashSet::new();
+    let mut names = FontNames::default();
     for face in faces {
         let _ = face_names(data, face, &mut names);
     }
@@ -160,7 +170,7 @@ pub fn script_fonts(script: &Script) -> HashSet<String> {
 pub fn attached_fonts(
     info: &MediaInfo,
     attachments: &HashMap<usize, Bytes>,
-) -> HashMap<usize, HashSet<String>> {
+) -> HashMap<usize, FontNames> {
     info.streams
         .iter()
         .filter(|stream| {
@@ -178,17 +188,17 @@ pub fn attached_fonts(
 
 pub fn used_fonts<'a>(
     scripts: impl IntoIterator<Item = &'a Script>,
-    fonts: &HashMap<usize, HashSet<String>>,
+    fonts: &HashMap<usize, FontNames>,
 ) -> Option<HashSet<usize>> {
     let wanted: HashSet<String> = scripts.into_iter().flat_map(script_fonts).collect();
-    let named = |names: &HashSet<String>| names.iter().any(|name| wanted.contains(name));
+    let named = |font: &FontNames| font.names.iter().any(|name| wanted.contains(name));
     if !fonts.values().any(named) {
         return None;
     }
     Some(
         fonts
             .iter()
-            .filter(|(_, names)| names.is_empty() || named(names))
+            .filter(|(_, font)| !font.readable || named(font))
             .map(|(&index, _)| index)
             .collect(),
     )

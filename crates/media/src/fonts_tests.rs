@@ -91,22 +91,38 @@ fn names(list: &[&str]) -> HashSet<String> {
     list.iter().map(|name| (*name).to_owned()).collect()
 }
 
+fn readable(list: &[&str]) -> FontNames {
+    FontNames {
+        names: names(list),
+        readable: true,
+    }
+}
+
 #[test]
 fn font_files_and_collections_give_their_family_names() {
-    assert_eq!(font_names(&sfnt("DejaVu Sans", 0)), names(&["dejavu sans"]));
+    assert_eq!(
+        font_names(&sfnt("DejaVu Sans", 0)),
+        readable(&["dejavu sans"])
+    );
     assert_eq!(
         font_names(&collection(&["Alpha", "Beta Bold"])),
-        names(&["alpha", "beta bold"])
+        readable(&["alpha", "beta bold"])
     );
     let font = sfnt("DejaVu Sans", 0);
     for length in 0..font.len() {
         let _ = font_names(&font[..length]);
     }
-    assert!(font_names(b"not a font").is_empty());
+    assert_eq!(font_names(b"not a font"), FontNames::default());
     let mut legacy = sfnt("Alpha", 0);
     let encoding = NAME_TABLE_START + NAME_HEADER_BYTES + RECORD_ENCODING_AT;
     legacy[encoding..encoding + 2].copy_from_slice(&SHIFT_JIS.to_be_bytes());
-    assert!(font_names(&legacy).is_empty());
+    assert_eq!(
+        font_names(&legacy),
+        FontNames {
+            names: names(&["alpha"]),
+            readable: false,
+        }
+    );
 }
 
 #[test]
@@ -172,15 +188,24 @@ fn the_fonts_of_every_script_and_each_unreadable_font_are_kept() {
         header: format!("[V4+ Styles]\nStyle: Default,{font},20\n"),
         cues: Vec::new(),
     };
+    let legacy = FontNames {
+        names: names(&["epsilon"]),
+        readable: false,
+    };
     let fonts = HashMap::from([
-        (1, names(&["alpha"])),
-        (2, names(&["beta"])),
-        (3, HashSet::new()),
-        (4, names(&["gamma"])),
+        (1, readable(&["alpha"])),
+        (2, readable(&["dfpbeta-w4", "beta"])),
+        (3, FontNames::default()),
+        (4, readable(&["gamma"])),
+        (5, legacy),
     ]);
     assert_eq!(
         used_fonts([&script("Alpha"), &script("Beta")], &fonts),
-        Some(HashSet::from([1, 2, 3]))
+        Some(HashSet::from([1, 2, 3, 5]))
+    );
+    assert_eq!(
+        used_fonts([&script("Epsilon")], &fonts),
+        Some(HashSet::from([3, 5]))
     );
     assert_eq!(used_fonts([&script("Delta")], &fonts), None);
 }
