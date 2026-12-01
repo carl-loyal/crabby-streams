@@ -36,6 +36,7 @@ const FONT_FIELD: &str = "fontname";
 const FONT_OVERRIDE: &str = "\\fn";
 const OVERRIDE_ENDS: [char; 2] = ['\\', '}'];
 const VERTICAL_PREFIX: char = '@';
+const NUL: char = '\0';
 
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
@@ -49,7 +50,10 @@ fn u32_at(data: &[u8], at: usize) -> Option<usize> {
 }
 
 fn normalized(name: &str) -> String {
-    name.trim()
+    name.split(NUL)
+        .next()
+        .unwrap_or_default()
+        .trim()
         .trim_start_matches(VERTICAL_PREFIX)
         .to_lowercase()
 }
@@ -103,8 +107,11 @@ fn face_names(data: &[u8], face: usize, names: &mut FontNames) -> Option<()> {
             .get(offset..offset.checked_add(length)?)
             .and_then(|raw| decoded(platform, encoding, raw))
         {
-            names.names.insert(normalized(&name));
-            names.readable |= reliable;
+            let name = normalized(&name);
+            if !name.is_empty() {
+                names.names.insert(name);
+                names.readable |= reliable;
+            }
         }
     }
     Some(())

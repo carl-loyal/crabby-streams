@@ -19,6 +19,7 @@ const NAME_STRINGS_START: u16 = 18;
 const WINDOWS_PLATFORM: u16 = 3;
 const UNICODE_BMP: u16 = 1;
 const SHIFT_JIS: u16 = 2;
+const MAC_PLATFORM: u16 = 1;
 const NAME_HEADER_BYTES: usize = 6;
 const RECORD_ENCODING_AT: usize = 2;
 const ENGLISH: u16 = 0x409;
@@ -120,6 +121,17 @@ fn font_files_and_collections_give_their_family_names() {
         font_names(&legacy),
         FontNames {
             names: names(&["alpha"]),
+            readable: false,
+        }
+    );
+    assert_eq!(font_names(&sfnt("Alpha\0\0", 0)), readable(&["alpha"]));
+    let mut mac = sfnt("\u{c3a9}", 0);
+    let platform = NAME_TABLE_START + NAME_HEADER_BYTES;
+    mac[platform..platform + 2].copy_from_slice(&MAC_PLATFORM.to_be_bytes());
+    assert_eq!(
+        font_names(&mac),
+        FontNames {
+            names: names(&["\u{e3}\u{a9}"]),
             readable: false,
         }
     );
