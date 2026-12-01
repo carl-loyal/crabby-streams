@@ -332,13 +332,23 @@ pub fn format(profile: &DeviceProfile, profiled: bool) -> Option<String> {
     if !profiled {
         return Some(UNPROFILED_FORMAT.to_owned());
     }
-    profile
+    let formats: Vec<String> = profile
         .subtitle_profiles
         .iter()
         .filter(|subtitle| subtitle.method == crabby_media::DeliveryMethod::External)
         .filter_map(|subtitle| subtitle.format.as_deref())
         .map(|format| format.trim().to_ascii_lowercase())
-        .find(|format| TextFormat::from_name(format).is_some_and(|text| text != TextFormat::Json))
+        .filter(|format| TextFormat::from_name(format).is_some_and(|text| text != TextFormat::Json))
+        .collect();
+    formats
+        .iter()
+        .find(|format| is_ass(format))
+        .or_else(|| formats.first())
+        .cloned()
+}
+
+fn is_ass(format: &str) -> bool {
+    TextFormat::from_name(format) == Some(TextFormat::Ass)
 }
 
 fn text_stream(
@@ -346,10 +356,11 @@ fn text_stream(
     language: Language,
     title: Option<String>,
     hearing_impaired: bool,
+    codec: &str,
 ) -> StreamInfo {
     StreamInfo {
         index,
-        codec: CODEC.to_owned(),
+        codec: codec.to_owned(),
         profile: None,
         language: Some(stream_language(language).to_owned()),
         title,
@@ -361,17 +372,19 @@ fn text_stream(
     }
 }
 
-pub fn stream(track: &Track) -> StreamInfo {
+pub fn stream(track: &Track, format: Option<&str>) -> StreamInfo {
+    let codec = format.filter(|format| is_ass(format)).unwrap_or(CODEC);
     text_stream(
         track.index,
         track.language,
         Some(track.source.name().to_owned()),
         track.hearing_impaired,
+        codec,
     )
 }
 
 pub fn placeholder(info: &MediaInfo, language: Language) -> StreamInfo {
-    text_stream(index(info), language, None, WANTED_HEARING_IMPAIRED)
+    text_stream(index(info), language, None, WANTED_HEARING_IMPAIRED, CODEC)
 }
 
 pub fn below_minimum(info: &MediaInfo, language: Language) -> BelowMinimum {
@@ -594,6 +607,44 @@ mod tests {
             &found("Sintel.Stories.2024.S01E02.1080p.WEB-DL-GRP"),
         );
         assert!(!dated.original_series);
+    }
+
+    fn profile(formats: &[(&str, crabby_media::DeliveryMethod)]) -> DeviceProfile {
+        DeviceProfile {
+            subtitle_profiles: formats
+                .iter()
+                .map(|(format, method)| crabby_media::SubtitleProfile {
+                    format: Some((*format).to_owned()),
+                    method: *method,
+                    ..crabby_media::SubtitleProfile::default()
+                })
+                .collect(),
+            ..DeviceProfile::default()
+        }
+    }
+
+    #[test]
+    fn an_ass_format_is_preferred_for_the_external_subtitle() {
+        use crabby_media::DeliveryMethod::{Embed, External, Hls};
+        let web = profile(&[("vtt", External), ("ass", External), ("ssa", External)]);
+        assert_eq!(format(&web, true).as_deref(), Some("ass"));
+        let ssa = profile(&[("srt", External), (" SSA ", External)]);
+        assert_eq!(format(&ssa, true).as_deref(), Some("ssa"));
+        let embedded = profile(&[("ass", Embed), ("ass", Hls), ("srt", External)]);
+        assert_eq!(format(&embedded, true).as_deref(), Some("srt"));
+        let json = profile(&[("json", External), ("vtt", External)]);
+        assert_eq!(format(&json, true).as_deref(), Some("vtt"));
+        assert_eq!(format(&profile(&[("ass", Embed)]), true), None);
+        assert_eq!(format(&web, false).as_deref(), Some(UNPROFILED_FORMAT));
+        let track = Track {
+            index: 4,
+            language: Language::En,
+            source: SourceName::TsukiHime,
+            hearing_impaired: false,
+        };
+        assert_eq!(stream(&track, Some("ssa")).codec, "ssa");
+        assert_eq!(stream(&track, Some("vtt")).codec, CODEC);
+        assert_eq!(stream(&track, None).codec, CODEC);
     }
 
     #[test]

@@ -2237,6 +2237,44 @@ async fn an_external_subtitle_is_listed_and_served_as_a_whole_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_renders_ass_gets_the_external_subtitle_as_ass() {
+    let (client, _, _) = external_client().await;
+    let mut profile = segment_profile("ts");
+    profile["DeviceProfile"]["SubtitleProfiles"] = json!([
+        {"Format": "vtt", "Method": "External"},
+        {"Format": "ass", "Method": "External"},
+        {"Format": "ssa", "Method": "External"},
+        {"Format": "vtt", "Method": "Hls"}
+    ]);
+    let (_, source) = client.session(ItemKey::Movie(ARRIVAL), &profile).await;
+    let stream = external_stream(&source).expect("an external subtitle");
+    assert_eq!(stream["Codec"], json!("ass"));
+    assert_eq!(stream["DeliveryMethod"], json!("External"));
+    assert_eq!(stream["IsTextSubtitleStream"], json!(true));
+    let url = stream["DeliveryUrl"].as_str().expect("a delivery URL");
+    assert!(url.contains("/Stream.ass"), "{url}");
+    let ass = client
+        .harness
+        .send(Request::get(url).body(Body::empty()).expect("a request"))
+        .await;
+    assert_eq!(ass.status(), StatusCode::OK);
+    assert!(header_text(&ass, header::CONTENT_TYPE).starts_with("text/x-ssa"));
+    let ass = text(ass).await;
+    assert!(ass.starts_with("[Script Info]"), "{ass}");
+    assert!(ass.contains(",External line"), "{ass}");
+    let (_, plain) = client
+        .session(ItemKey::Movie(ARRIVAL), &segment_profile("ts"))
+        .await;
+    let stream = external_stream(&plain).expect("an external subtitle");
+    assert_eq!(stream["Codec"], json!("subrip"));
+    assert!(
+        stream["DeliveryUrl"]
+            .as_str()
+            .is_some_and(|url| url.contains("/Stream.vtt"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_external_subtitle_can_be_chosen_by_its_index() {
     let (client, _, _) = external_client().await;
     let mut profile = segment_profile("ts");

@@ -497,11 +497,14 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
         .iter()
         .filter_map(|stream| stream_dto(stream, &links, answer.deliveries.get(&stream.index)))
         .collect();
+    let external_delivery = answer
+        .external
+        .and_then(|track| answer.deliveries.get(&track.index));
     if let Some(track) = answer.external
         && let Some(mut dto) = stream_dto(
-            &external::stream(track),
+            &external::stream(track, external_delivery.map(|(_, format)| format.as_str())),
             &links,
-            answer.deliveries.get(&track.index),
+            external_delivery,
         )
     {
         dto["IsExternal"] = json!(true);
