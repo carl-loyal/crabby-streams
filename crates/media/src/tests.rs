@@ -11,6 +11,8 @@ const LONG_CLIP_FRAMES: i64 = 600;
 const HEADER_SHARE_DIVISOR: u64 = 4;
 const HEADER_ATTACHMENT_INDEX: usize = 2;
 const LONGER_CLIP_FRAMES: i64 = 2 * LONG_CLIP_FRAMES;
+const KNOWN_FONT_TYPE: &str = "application/x-truetype-font";
+const UNKNOWN_FONT_TYPE: &str = "font/ttf";
 
 struct Counted {
     inner: Cursor<Vec<u8>>,
@@ -68,33 +70,46 @@ fn a_header_open_gives_the_attachments_without_a_probe_read() {
     );
 }
 
-#[test]
-fn an_attachment_of_an_unknown_type_does_not_extend_the_probe() {
+fn read_by_open(mime_type: &'static str) -> (u64, MediaInfo, Option<Vec<u8>>) {
     let spec = Spec {
         video: VideoTrack {
             frames: LONGER_CLIP_FRAMES,
             ..Spec::h264().video
         },
-        attachment: Some(("font.ttf", "font/ttf", FONT.to_vec())),
+        audio: Vec::new(),
+        subtitles: Vec::new(),
+        attachment: Some(("font.ttf", mime_type, FONT.to_vec())),
         ..Spec::h264()
     };
-    let bytes = build(&spec);
-    let size = bytes.len() as u64;
-    let (reader, probed) = counted(bytes);
+    let (reader, probed) = counted(build(&spec));
     let demuxer = open(reader, Arc::new(AtomicBool::new(false))).expect("a demuxer");
-    let probed = probed.load(Ordering::Relaxed);
-    assert!(
-        probed < size / HEADER_SHARE_DIVISOR,
-        "the open read {probed} of {size} bytes"
-    );
     let info = demuxer.info();
-    let attachment = &info.streams[HEADER_ATTACHMENT_INDEX];
-    assert_eq!(attachment.codec, "none");
-    assert!(matches!(attachment.kind, Kind::Attachment(_)));
-    assert_eq!(
-        demuxer.attachment(HEADER_ATTACHMENT_INDEX).as_deref(),
-        Some(FONT)
+    let index = info
+        .streams
+        .iter()
+        .find(|stream| matches!(stream.kind, Kind::Attachment(_)))
+        .expect("an attachment")
+        .index;
+    let attachment = demuxer.attachment(index);
+    (probed.load(Ordering::Relaxed), info, attachment)
+}
+
+#[test]
+fn an_attachment_of_an_unknown_type_does_not_extend_the_probe() {
+    let (known, known_info, _) = read_by_open(KNOWN_FONT_TYPE);
+    let (unknown, info, attachment) = read_by_open(UNKNOWN_FONT_TYPE);
+    assert!(
+        unknown <= known,
+        "the open read {unknown} bytes, and {known} bytes for a known type"
     );
+    let stream = info
+        .streams
+        .iter()
+        .find(|stream| matches!(stream.kind, Kind::Attachment(_)))
+        .expect("an attachment");
+    assert_eq!(stream.codec, "none");
+    assert_ne!(known_info.streams[stream.index].codec, "none");
+    assert_eq!(attachment.as_deref(), Some(FONT));
 }
 
 fn probe(bytes: Vec<u8>) -> (Demuxer, MediaInfo) {
