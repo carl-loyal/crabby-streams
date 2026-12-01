@@ -21,6 +21,8 @@ use crate::{
 const SECRET: &str = "secret-value-for-the-test";
 const ALLOWED_ADDRESS: &str = "127.0.0.1:0";
 const OTHER_ADDRESS: &str = "127.0.0.2:0";
+const LOOPBACK_TEST_HOST: &str = "replica.localhost";
+const NAME_PORT: u16 = 443;
 const THIRD_ADDRESS: &str = "127.0.0.3:0";
 const NO_CONNECTION_WAIT: Duration = Duration::from_millis(300);
 const REQUEST_HEAD_LIMIT: usize = 16 * 1024;
@@ -290,6 +292,71 @@ async fn the_credential_does_not_follow_a_redirect() {
         "{head}"
     );
     assert_no_connection(&other).await;
+}
+
+#[test]
+fn only_localhost_and_its_subdomains_are_loopback_names() {
+    for name in [
+        "localhost",
+        "localhost.",
+        "LocalHost",
+        "a.localhost",
+        "api.torbox.replica.localhost",
+        "API.Replica.LOCALHOST.",
+    ] {
+        assert!(crate::names::is_loopback_name(name), "{name}");
+    }
+    for name in [
+        "",
+        ".localhost",
+        "xlocalhost",
+        "evil-localhost",
+        "localhost.example.org",
+        "localhost.localdomain",
+        "api.torbox.app",
+    ] {
+        assert!(!crate::names::is_loopback_name(name), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_loopback_name_resolves_without_a_query() {
+    let found = crate::names::lookup("api.torbox.replica.localhost", NAME_PORT)
+        .await
+        .expect("resolve a loopback name");
+    assert_eq!(
+        found,
+        [
+            SocketAddr::from(([127, 0, 0, 1], NAME_PORT)),
+            SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, NAME_PORT)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_credential_reaches_a_loopback_name_on_loopback() {
+    let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
+    let base = format!("http://{LOOPBACK_TEST_HOST}:{}/", allowed_address.port());
+    let request = answer_once(allowed, ok_response());
+    let client = Credentialed::for_plain_http_tests(
+        &[&base],
+        Secret::from(SECRET.to_owned()),
+        Placement::Bearer,
+    )
+    .expect("make the client");
+    let response = client
+        .get(&format!("{base}probe"))
+        .expect("allowed")
+        .send()
+        .await
+        .expect("reach the loopback name");
+    assert_eq!(response.status(), 200);
+    let head = request.await.expect("read the request");
+    assert!(head.contains(LOOPBACK_TEST_HOST), "{head}");
+    assert!(
+        head.contains(&format!("authorization: bearer {SECRET}")),
+        "{head}"
+    );
 }
 
 #[tokio::test]

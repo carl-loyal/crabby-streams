@@ -8,7 +8,7 @@ use btls::ssl::{SslConnector, SslMethod, SslVersion};
 use btls::x509::X509;
 use btls::x509::store::X509StoreBuilder;
 use crabby_config::{tls, usenet};
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_btls::SslStream;
@@ -70,7 +70,7 @@ pub fn interleave(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
 }
 
 async fn tcp(host: &str, port: u16) -> io::Result<TcpStream> {
-    let addresses = interleave(lookup_host((host, port)).await?.collect());
+    let addresses = interleave(crate::names::lookup(host, port).await?);
     let mut pending = addresses.into_iter();
     let mut attempts = JoinSet::new();
     let mut last_error = io::Error::from(io::ErrorKind::NotFound);

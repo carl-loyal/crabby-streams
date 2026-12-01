@@ -426,14 +426,28 @@ pub(crate) fn version_four_first(addresses: impl Iterator<Item = SocketAddr>) ->
     addresses
 }
 
+struct SystemNames;
+
+impl wreq::dns::Resolve for SystemNames {
+    fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let found = crate::names::lookup(&host, SCHEME_PORT).await?;
+            let addresses: wreq::dns::Addrs = Box::new(found.into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
 struct VersionFourFirst;
 
 impl wreq::dns::Resolve for VersionFourFirst {
     fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
         let host = name.as_str().to_owned();
         Box::pin(async move {
-            let found = tokio::net::lookup_host((host, SCHEME_PORT)).await?;
-            let addresses: wreq::dns::Addrs = Box::new(version_four_first(found).into_iter());
+            let found = crate::names::lookup(&host, SCHEME_PORT).await?;
+            let addresses: wreq::dns::Addrs =
+                Box::new(version_four_first(found.into_iter()).into_iter());
             Ok(addresses)
         })
     }
@@ -479,6 +493,7 @@ fn builder(persona: Persona) -> wreq::ClientBuilder {
         .read_timeout(timeouts::REQUEST)
         .referer(false)
         .no_proxy()
+        .dns_resolver(SystemNames)
 }
 
 static ROOTS: LazyLock<Option<Result<CertStore, String>>> = LazyLock::new(|| {

@@ -1,6 +1,7 @@
 mod client;
 mod lanes;
 mod limiter;
+mod names;
 mod news;
 
 pub use bytes::Bytes;
