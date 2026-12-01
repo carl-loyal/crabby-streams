@@ -2212,6 +2212,7 @@ fn releases_are_ranked_with_the_profile_of_the_user() {
         original_language: crabby_parse::Language::from_iso("en"),
         runtime_minutes: MOVIE_MINUTES,
         anime: false,
+        anilist: None,
     };
     let profile = profile(&title, english()).expect("a profile");
     assert_eq!(profile.slug(), "hd-bluray-web");
@@ -2260,6 +2261,7 @@ fn availability_adds_to_the_score_within_one_quality() {
         original_language: crabby_parse::Language::from_iso("en"),
         runtime_minutes: MOVIE_MINUTES,
         anime: false,
+        anilist: None,
     };
     let profile = profile(&title, english()).expect("a profile");
     let plain = "Example.Movie.2011.1080p.BluRay.x264-GRP";
@@ -2302,6 +2304,7 @@ fn episode_releases_must_cover_the_wanted_episode() {
         original_language: crabby_parse::Language::from_iso("EN"),
         runtime_minutes: EPISODE_MINUTES,
         anime: false,
+        anilist: None,
     };
     let profile = profile(&title, english()).expect("a profile");
     let pack = 20 * GIGABYTE;
@@ -2370,6 +2373,7 @@ fn anime_titles_use_an_anime_profile() {
         original_language: crabby_parse::Language::from_iso("ja"),
         runtime_minutes: ANIME_MINUTES,
         anime: true,
+        anilist: None,
     };
     let profile = profile(&title, english()).expect("a profile");
     assert_eq!(profile.slug(), "anime-remux-1080p");
@@ -2388,6 +2392,7 @@ fn show(season: u16, episode: u16, absolute: Option<u16>, anime: bool) -> Title 
         original_language: crabby_parse::Language::from_iso("en"),
         runtime_minutes: EPISODE_MINUTES,
         anime,
+        anilist: None,
     }
 }
 
@@ -2489,6 +2494,7 @@ fn movies_must_match_the_title_and_the_year() {
         original_language: crabby_parse::Language::from_iso("en"),
         runtime_minutes: MOVIE_MINUTES,
         anime: false,
+        anilist: None,
     };
     let profile = profile(&title, english()).expect("a profile");
     let ranked = order(

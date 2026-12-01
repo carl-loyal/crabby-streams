@@ -14,13 +14,15 @@ use crabby_media::{
     Allow, AudioPlan, Burn, Decision, Demuxer, DeviceProfile, Kind, MediaInfo, Output, Plan,
     Preference, Script, VideoPlan, boundaries, copy_boundaries, decide, default_tracks,
 };
-use crabby_meta::{Details, ItemKey, Meta, SeasonSummary, Source};
+use crabby_meta::{Details, ItemKey, Mapping, Meta, Numbering, SeasonSummary, Source};
 use crabby_parse::Date;
 use crabby_pipeline::{
     Cause, Cdn, Fault, Feed, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans, Stop,
     Timeline, Transcode, Transcoders, Upstream,
 };
-use crabby_sources::{Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted};
+use crabby_sources::{
+    AniList, Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted,
+};
 use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
@@ -1081,9 +1083,37 @@ pub async fn target<S: Source>(meta: &Meta<S>, key: ItemKey, now: i64) -> Option
             original_language,
             runtime_minutes: runtime,
             anime: summary.anime,
+            anilist: summary
+                .anime
+                .then(|| anilist(&meta.mapping(), key))
+                .flatten(),
         },
         original_language: summary.original_language.clone(),
     })
+}
+
+pub(crate) fn anilist(mapping: &Mapping, key: ItemKey) -> Option<AniList> {
+    match key {
+        ItemKey::Movie(id) => Some(AniList {
+            id: mapping.movie(id)?.anilist?,
+            episode: None,
+        }),
+        ItemKey::Episode {
+            show,
+            season,
+            episode,
+        } => {
+            let found = mapping.episode(show, season, episode)?;
+            Some(AniList {
+                id: found.ids.anilist?,
+                episode: match found.numbering {
+                    Numbering::Relative(number) => Some(number),
+                    Numbering::Absolute => None,
+                },
+            })
+        }
+        _ => None,
+    }
 }
 
 struct ProbeFailure {

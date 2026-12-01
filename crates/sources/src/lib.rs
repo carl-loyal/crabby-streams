@@ -22,7 +22,7 @@ pub use direct::{Direct, direct};
 pub use error::Error;
 pub use http::{Body, Call, Http, Live, Reply, Route};
 pub use links::Link;
-pub use model::{Found, Identity, InfoHash, NzbLink, Query, Wanted};
+pub use model::{AniList, Found, Identity, InfoHash, NzbLink, Query, Wanted};
 pub use nzb::parse_nzb;
 pub use resolve::{Resolved, Resolver};
 pub use search::{Report, Source, configured, dedupe, search};

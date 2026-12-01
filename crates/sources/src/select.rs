@@ -8,7 +8,7 @@ use crabby_trash::{AnimeAudio, Candidate, Profile, Protocol, Release, aggregate_
 use crabby_usenet::Connect;
 
 use crate::http::Http;
-use crate::model::{Found, Identity, Query, Wanted};
+use crate::model::{AniList, Found, Identity, Query, Wanted};
 use crate::resolve::Resolver;
 use crate::search::{Report, configured, search};
 
@@ -36,6 +36,7 @@ pub struct Title {
     pub original_language: Option<Language>,
     pub runtime_minutes: u32,
     pub anime: bool,
+    pub anilist: Option<AniList>,
 }
 
 impl Title {

@@ -4,16 +4,16 @@ use std::sync::{Arc, Mutex};
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use crabby_meta::ItemKey;
+use crabby_meta::{ItemKey, Mapping};
 use crabby_pipeline::{Sink, Upstream};
-use crabby_sources::{Found, Identity, InfoHash, Query, Taste, Title, Wanted};
+use crabby_sources::{AniList, Found, Identity, InfoHash, Query, Taste, Title, Wanted};
 use serde_json::{Value, json};
 
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKIP_INTRO};
 use super::{Harness, body_json, signed, text, web_header};
 use crate::external::External;
 use crate::items::{TICKS_PER_SECOND, id};
-use crate::play::{Lease, Opening, Refusal, Releases};
+use crate::play::{Lease, Opening, Refusal, Releases, anilist};
 use crate::web;
 use crabby_subtitles::{
     BoxFuture, Candidate, Match, Matches, Provider, Query as SubtitleQuery, Service, SourceName,
@@ -567,6 +567,66 @@ async fn playback_info_searches_an_episode_with_its_numbers_and_air_date() {
         })
     );
     assert!(!title.anime);
+    assert_eq!(title.anilist, None);
+}
+
+#[test]
+fn each_cour_and_anime_movie_has_its_anilist_entry() {
+    const SHOW: u32 = 100;
+    const ABSOLUTE_SHOW: u32 = 300;
+    const MOVIE: u32 = 200;
+    let mapping = Mapping::parse(
+        json!([
+            {"type": "TV", "anilist_id": 10, "themoviedb_id": {"tv": SHOW}, "season": {"tmdb": 1}},
+            {"type": "TV", "anilist_id": 11, "themoviedb_id": {"tv": SHOW}, "season": {"tmdb": 1},
+             "episode_offset": {"tmdb": 12}},
+            {"type": "Movie", "anilist_id": 12, "themoviedb_id": {"movie": [MOVIE]}},
+            {"type": "TV", "anilist_id": 13, "themoviedb_id": {"tv": ABSOLUTE_SHOW}},
+        ])
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("a mapping");
+    let episode = |show, season, episode| {
+        anilist(
+            &mapping,
+            ItemKey::Episode {
+                show,
+                season,
+                episode,
+            },
+        )
+    };
+    assert_eq!(
+        episode(SHOW, 1, 12),
+        Some(AniList {
+            id: 10,
+            episode: Some(12)
+        })
+    );
+    assert_eq!(
+        episode(SHOW, 1, 13),
+        Some(AniList {
+            id: 11,
+            episode: Some(1)
+        })
+    );
+    assert_eq!(
+        episode(ABSOLUTE_SHOW, 2, 5),
+        Some(AniList {
+            id: 13,
+            episode: None
+        })
+    );
+    assert_eq!(
+        anilist(&mapping, ItemKey::Movie(MOVIE)),
+        Some(AniList {
+            id: 12,
+            episode: None
+        })
+    );
+    assert_eq!(episode(SHOW, 2, 1), None);
+    assert_eq!(anilist(&mapping, ItemKey::Show(SHOW)), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -29,6 +29,12 @@ pub enum Wanted {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AniList {
+    pub id: u32,
+    pub episode: Option<u16>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     pub wanted: Wanted,
