@@ -386,7 +386,7 @@ pub struct Opened<M> {
     pub anime: bool,
     taste: Taste,
     wanted: Wanted,
-    candidates: Vec<Found>,
+    pub(crate) candidates: Vec<Found>,
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
@@ -1646,8 +1646,8 @@ async fn open_release<R: Releases>(
                     cues,
                     ..
                 } = probed;
-                skipped.extend(running.drain(..).map(|entry| entry.release));
                 skipped.extend(ranked);
+                skipped.extend(running.drain(..).map(|entry| entry.release));
                 return Ok(Arc::new(Opened {
                     key,
                     release,
@@ -1767,9 +1767,14 @@ async fn attempt<R: Releases>(
     (release, wanted, now): (Found, Wanted, i64),
     fresh: Arc<Spans>,
 ) -> Tried<R::Media> {
-    let opening = match releases.open(&release, wanted, now).await {
-        Ok(opening) => opening,
-        Err(refusal) => return Tried::Refused(refusal),
+    let link = tokio::spawn({
+        let release = release.clone();
+        async move { releases.open(&release, wanted, now).await }
+    });
+    let opening = match link.await {
+        Ok(Ok(opening)) => opening,
+        Ok(Err(refusal)) => return Tried::Refused(refusal),
+        Err(_) => return Tried::Failed(ProbeFailure::passing("the link request stopped")),
     };
     timeline.mark("resolve");
     let upstream = Arc::new(opening.media);
