@@ -83,6 +83,7 @@ const PROBE_HOLD_SECONDS: i64 = 60 * 60;
 const SLOW_PROBE_HOLD_SECONDS: i64 = 10 * 60;
 const KIBIBYTE: u64 = 1024;
 const CHECK_BYTES: usize = 4 * 1024;
+const PROBE_TAIL_BYTES: u64 = 1024 * 1024;
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -1185,13 +1186,19 @@ fn probe<M: Upstream>(
     lane: Lane,
 ) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
     let flag = stop.flag();
+    let tail = if upstream.size() > media::PROBE_BYTES.saturating_add(PROBE_TAIL_BYTES) {
+        PROBE_TAIL_BYTES
+    } else {
+        0
+    };
     let reader = Reader::new(upstream, spans, stop, runtime)
         .recording()
         .reporting(Arc::clone(&cause));
     let reader = match lane {
         Lane::Open => reader,
         Lane::Warm => reader.background(),
-    };
+    }
+    .prefetching(tail);
     let demuxer = crabby_media::open(reader, flag).map_err(|error| match cause.take() {
         Some(upstream) => ProbeFailure::upstream(&upstream),
         None => ProbeFailure {

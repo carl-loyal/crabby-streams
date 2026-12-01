@@ -7,11 +7,16 @@ use crabby_egress::Priority;
 use tokio::runtime::Handle;
 
 use crate::spans::Spans;
-use crate::stop::Stop;
+use crate::stop::{Stop, Task};
 use crate::window::{Chunk, Feed, Parts, Upstream};
 use crate::{Cause, Error};
 
 const SKIP_BYTES: u64 = 1024 * 1024;
+
+struct Tail {
+    start: u64,
+    task: Task<()>,
+}
 
 pub struct Reader<U: Upstream> {
     upstream: Arc<U>,
@@ -26,6 +31,7 @@ pub struct Reader<U: Upstream> {
     cause: Option<Arc<Cause>>,
     reported: bool,
     priority: Priority,
+    tail: Option<Tail>,
 }
 
 impl<U: Upstream> Reader<U> {
@@ -44,7 +50,47 @@ impl<U: Upstream> Reader<U> {
             cause: None,
             reported: false,
             priority: Priority::Playback,
+            tail: None,
         }
+    }
+
+    pub fn prefetching(mut self, length: u64) -> Self {
+        let start = self.size.saturating_sub(length);
+        if length == 0 || start < length || self.spans.get(start).is_some() {
+            return self;
+        }
+        let _context = self.runtime.enter();
+        let mut feed = Feed::start_with_parts(
+            Arc::clone(&self.upstream),
+            Some(Arc::clone(&self.spans)),
+            (start, self.size),
+            length,
+            (self.priority, Parts::Long),
+        );
+        let spans = Arc::clone(&self.spans);
+        let task = Task::spawn(async move {
+            while let Some(Ok(chunk)) = feed.recv().await {
+                if !spans.insert(chunk.offset, chunk.data) {
+                    return;
+                }
+            }
+        });
+        self.tail = Some(Tail { start, task });
+        self
+    }
+
+    fn await_tail(&mut self) {
+        let Some(tail) = self.tail.take_if(|tail| self.position >= tail.start) else {
+            return;
+        };
+        let stop = &self.stop;
+        self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                () = stop.stopped() => {}
+                _ = tail.task.join() => {}
+            }
+        });
     }
 
     pub fn background(mut self) -> Self {
@@ -126,6 +172,13 @@ impl<U: Upstream> Reader<U> {
         if let Some(data) = self.spans.get(self.position) {
             self.current = data;
             return Ok(());
+        }
+        if self.tail.is_some() {
+            self.await_tail();
+            if let Some(data) = self.spans.get(self.position) {
+                self.current = data;
+                return Ok(());
+            }
         }
         loop {
             let chunk = self.receive()?;

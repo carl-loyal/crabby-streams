@@ -626,6 +626,56 @@ async fn a_panicked_flight_runs_again() {
     assert_eq!(retried.wait().await, Some(Ok(5)));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prefetched_tail_keeps_the_head_feed() {
+    let data = pattern(FILE_BYTES);
+    let upstream = Memory::new(data.clone());
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    let stop = Stop::new();
+    let mut probe = reader(&upstream, &spans, &stop)
+        .recording()
+        .prefetching(300);
+    let expected = data.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut head = vec![0; 1_500];
+        probe.read_exact(&mut head).expect("the head");
+        assert_eq!(head, expected[..1_500]);
+        probe.seek(SeekFrom::End(-300)).expect("a seek");
+        let mut index = Vec::new();
+        probe.read_to_end(&mut index).expect("the index");
+        assert_eq!(index, expected[9_700..]);
+        probe.seek(SeekFrom::Start(1_500)).expect("a seek");
+        let mut more = vec![0; 1_000];
+        probe.read_exact(&mut more).expect("more of the head");
+        assert_eq!(more, expected[1_500..2_500]);
+    })
+    .await
+    .expect("the probe");
+    let starts: Vec<u64> = upstream
+        .requests()
+        .iter()
+        .map(|&(start, _)| start)
+        .collect();
+    assert!(starts.contains(&9_700));
+    assert!(starts.iter().all(|&start| start == 0 || start == 9_700));
+}
+
+#[test]
+fn a_small_file_has_no_tail_prefetch() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let upstream = Memory::new(pattern(FILE_BYTES));
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    let _reader = Reader::new(
+        Arc::clone(&upstream),
+        Arc::clone(&spans),
+        Stop::new(),
+        runtime.handle().clone(),
+    )
+    .prefetching(FILE_BYTES as u64 / 2 + 1);
+    runtime.block_on(tokio::task::yield_now());
+    assert!(upstream.requests().is_empty());
+}
+
 #[test]
 fn a_reader_works_on_a_plain_thread() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
