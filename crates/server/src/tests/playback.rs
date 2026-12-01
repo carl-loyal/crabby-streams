@@ -2098,7 +2098,8 @@ const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";
 const WEAK_RELEASE: &str = "Other.Film.DVDRip-NONE";
 const EXTERNAL_TEXT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nExternal line\r\n";
 const EXTERNAL_INDEX: usize = ATTACHMENT_INDEX + 1;
-const KEPT_RANGE_BYTES: u64 = 1_000;
+const TEST_RANGE_BYTES: u64 = 1_000;
+static BLANK: [u8; CLIP.len()] = [0; CLIP.len()];
 const BACKGROUND_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const TIMED_LINES: u64 = 60;
 const TIMED_LINE_MS: u64 = 800;
@@ -2792,29 +2793,14 @@ async fn an_external_subtitle_moves_to_the_times_of_the_embedded_subtitles() {
         .collect();
     let (client, _, downloads) =
         text_client(Failing::Nothing, SourceName::Gestdown, Some(lines)).await;
-    let demuxer = crabby_media::open(std::io::Cursor::new(CLIP), Arc::new(AtomicBool::new(false)))
-        .expect("a probe");
     let probed = Probed {
-        info: demuxer.info(),
-        keyframes: demuxer.keyframes(),
         cues: starts
             .iter()
             .map(|start| std::time::Duration::from_millis(start + BD_DELAY_MS))
             .collect(),
-        spans: None,
+        ..file_probe(CLIP)
     };
-    let key = Probes::key(
-        &found(WORKING, WORKING_HASH),
-        Wanted::Movie,
-        CLIP.len() as u64,
-    );
-    let spans = Arc::new(crabby_pipeline::Spans::new(CLIP.len() as u64));
-    client
-        .harness
-        .play
-        .probes
-        .remember(&key, &probed, &spans, false, web::now());
-    drop(spans);
+    remember_probe(&client, CLIP, &probed);
     let movie = ItemKey::Movie(ARRIVAL);
     let item = id(movie);
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
@@ -2854,8 +2840,8 @@ async fn a_read_range_is_kept_for_the_next_subtitle_read() {
     let kept = Mutex::new(crate::play::Kept::default());
     let cancel = AtomicBool::new(false);
     let wanted = vec![
-        0..KEPT_RANGE_BYTES,
-        KEPT_RANGE_BYTES * 2..KEPT_RANGE_BYTES * 3,
+        0..TEST_RANGE_BYTES,
+        TEST_RANGE_BYTES * 2..TEST_RANGE_BYTES * 3,
     ];
     let read = |wanted: Vec<std::ops::Range<u64>>| {
         crate::play::ranges(
@@ -2870,7 +2856,7 @@ async fn a_read_range_is_kept_for_the_next_subtitle_read() {
     let again = read(wanted.clone()).await.expect("the kept ranges");
     assert_eq!(again, first);
     assert_eq!(fetches.load(Ordering::SeqCst), fetched);
-    let end = usize::try_from(KEPT_RANGE_BYTES).expect("a length");
+    let end = usize::try_from(TEST_RANGE_BYTES).expect("a length");
     assert_eq!(again[0], CLIP[..end]);
     kept.lock().expect("the kept ranges").forget(&wanted[..1]);
     read(wanted).await.expect("the ranges");
@@ -2910,7 +2896,8 @@ async fn a_chosen_embedded_text_subtitle_is_read_before_it_is_asked() {
         .await
         .expect("a finished read")
         .expect("a result")
-        .expect("a script");
+        .expect("a script")
+        .expect("a script read by index");
     assert!(!script.cues.is_empty());
     let srt = text(
         client
@@ -2923,4 +2910,76 @@ async fn a_chosen_embedded_text_subtitle_is_read_before_it_is_asked() {
     )
     .await;
     assert!(srt.contains("First line"), "{srt}");
+}
+
+fn file_probe(bytes: &'static [u8]) -> Probed {
+    let demuxer = crabby_media::open(
+        std::io::Cursor::new(bytes),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("a probe");
+    Probed {
+        info: demuxer.info(),
+        keyframes: demuxer.keyframes(),
+        cues: demuxer.cue_starts(),
+        spans: None,
+    }
+}
+
+fn remember_probe(client: &Client, bytes: &[u8], probed: &Probed) {
+    let size = bytes.len() as u64;
+    let key = Probes::key(&found(WORKING, WORKING_HASH), Wanted::Movie, size);
+    let spans = Arc::new(crabby_pipeline::Spans::new(size));
+    client
+        .harness
+        .play
+        .probes
+        .remember(&key, probed, &spans, false, web::now());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_subtitle_of_the_file_is_replaced_by_an_external_subtitle() {
+    let (client, _, _) = external_client().await;
+    client.harness.releases.dubbed.store(true, Ordering::SeqCst);
+    let mut probed = file_probe(DUBBED);
+    for stream in &mut probed.info.streams {
+        if let crabby_media::Kind::Subtitle(subtitle) = &mut stream.kind {
+            subtitle.reads = Some(crate::play::MAX_TEXT_READS + 1);
+        }
+    }
+    remember_probe(&client, DUBBED, &probed);
+    let (_, source) = client
+        .session(ItemKey::Movie(ARRIVAL), &segment_profile("ts"))
+        .await;
+    assert!(external_stream(&source).is_some());
+    assert_eq!(source["DefaultSubtitleStreamIndex"], json!(EXTERNAL_INDEX));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_by_index_never_reads_the_whole_file() {
+    let blank = Arc::new(Clip {
+        bytes: &BLANK,
+        available: BLANK.len(),
+        failure: Failure::Passing,
+        fetches: Arc::new(AtomicUsize::new(0)),
+    });
+    let spans = Arc::new(crabby_pipeline::Spans::new(0));
+    let kept = Mutex::new(crate::play::Kept::default());
+    let runtime = tokio::runtime::Handle::current();
+    let read = tokio::task::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        let mut demuxer =
+            crabby_media::open(std::io::Cursor::new(CLIP), Arc::new(AtomicBool::new(false)))
+                .expect("a probe");
+        crate::play::read_indexed(
+            &mut demuxer,
+            SUBTITLE_INDEX,
+            (&blank, &spans, &kept),
+            &runtime,
+            &cancel,
+        )
+    })
+    .await
+    .expect("a finished read");
+    assert!(matches!(read, Ok(None)), "{read:?}");
 }

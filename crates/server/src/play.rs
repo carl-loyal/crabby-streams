@@ -59,7 +59,7 @@ const SPECIALS_SEASON: u16 = 0;
 const MAX_SCRIPTS: usize = 8;
 const EXTRACTION_LIMIT: Duration = Duration::from_secs(900);
 const KEPT_RANGE_BYTES: u64 = 32 * 1024 * 1024;
-pub(crate) const MAX_TEXT_READS: u32 = 60;
+pub(crate) const MAX_TEXT_READS: u32 = 300;
 const SCRIPT_LIMIT: Duration = Duration::from_secs(300);
 const PARALLEL_RANGES: usize = 8;
 const CANCEL_CHECK: Duration = Duration::from_millis(100);
@@ -385,7 +385,7 @@ pub struct Opened<M> {
     expired: AtomicBool,
     lease: Option<Lease>,
     used: AtomicI64,
-    pub(crate) scripts: Flights<usize, Arc<Script>, String>,
+    pub(crate) scripts: Flights<usize, Option<Arc<Script>>, String>,
     kept: Arc<Mutex<Kept>>,
     pictures: Flights<usize, Bytes, String>,
     attachments: Flights<(), Attachments, String>,
@@ -867,7 +867,9 @@ fn upstream_fault(error: &crabby_pipeline::Error) -> bool {
     )
 }
 
-fn extraction<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> Flight<Arc<Script>, String> {
+type ScriptFlight = Flight<Option<Arc<Script>>, String>;
+
+fn extraction<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> ScriptFlight {
     let shared = Arc::clone(opened);
     let upstream = Arc::clone(&opened.upstream);
     let spans = Arc::clone(&opened.spans);
@@ -878,8 +880,8 @@ fn extraction<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> Flight<Arc<
             shared,
             (crabby_media::open, EXTRACTION_LIMIT),
             move |demuxer, cancel| {
-                read_script(demuxer, index, (&upstream, &spans, &kept), &runtime, cancel)
-                    .map(Arc::new)
+                read_indexed(demuxer, index, (&upstream, &spans, &kept), &runtime, cancel)
+                    .map(|script| script.map(Arc::new))
                     .map_err(|error| error.to_string())
             },
         )
@@ -887,13 +889,40 @@ fn extraction<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> Flight<Arc<
     })
 }
 
-fn read_script<U: Upstream>(
+fn whole_read<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> ScriptFlight {
+    let shared = Arc::clone(opened);
+    opened.scripts.renew(index, Option::is_some, async move {
+        blocking(
+            shared,
+            (crabby_media::open, SCRIPT_LIMIT),
+            move |demuxer, cancel| {
+                crabby_media::read_text(demuxer, index, cancel)
+                    .map(|script| Some(Arc::new(script)))
+                    .map_err(|error| error.to_string())
+            },
+        )
+        .await
+    })
+}
+
+async fn waited(
+    deadline: tokio::time::Instant,
+    mut flight: ScriptFlight,
+) -> Result<Option<Arc<Script>>, String> {
+    match tokio::time::timeout_at(deadline, flight.wait()).await {
+        Ok(Some(read)) => read,
+        Ok(None) => Err("the subtitle read stopped".to_owned()),
+        Err(_) => Err("the subtitle is still read in the background".to_owned()),
+    }
+}
+
+pub(crate) fn read_indexed<U: Upstream>(
     demuxer: &mut Demuxer,
     index: usize,
     source: (&Arc<U>, &Arc<Spans>, &Mutex<Kept>),
     runtime: &Handle,
     cancel: &AtomicBool,
-) -> Result<Script, crabby_media::Error> {
+) -> Result<Option<Script>, crabby_media::Error> {
     let (upstream, spans, kept) = source;
     let size = upstream.size();
     let mut upstream_failed = false;
@@ -915,14 +944,16 @@ fn read_script<U: Upstream>(
             })
     };
     let read = crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel);
-    if !matches!(
-        read,
-        Err(crabby_media::Error::Cancelled | crabby_media::Error::Io(_))
-    ) {
+    let resumed = match &read {
+        Err(crabby_media::Error::Cancelled) => true,
+        Err(crabby_media::Error::Io(_)) => upstream_failed,
+        _ => false,
+    };
+    if !resumed {
         lock(kept).forget(&asked);
     }
     let reason = match read {
-        Ok(crabby_media::Indexed::Read(script)) => return Ok(script),
+        Ok(crabby_media::Indexed::Read(script)) => return Ok(Some(script)),
         Ok(crabby_media::Indexed::Unusable(reason)) => reason.to_owned(),
         Err(crabby_media::Error::Io(error)) if !upstream_failed => {
             format!("a range read failed: {error}")
@@ -930,10 +961,10 @@ fn read_script<U: Upstream>(
         Err(error) => return Err(error),
     };
     eprintln!(
-        "{}: the subtitle {index} cannot be read by index ({reason}), so the whole file is read",
+        "{}: the subtitle {index} cannot be read by index ({reason})",
         crate::NAME
     );
-    crabby_media::read_text(demuxer, index, cancel)
+    Ok(None)
 }
 
 struct Work<M> {
@@ -2224,12 +2255,13 @@ impl<R: Releases> Playback<R> {
         opened: &Arc<Opened<R::Media>>,
         index: usize,
     ) -> Result<Arc<Script>, String> {
-        let mut flight = extraction(opened, index);
-        match tokio::time::timeout(SCRIPT_LIMIT, flight.wait()).await {
-            Ok(Some(read)) => read,
-            Ok(None) => Err("the subtitle read stopped".to_owned()),
-            Err(_) => Err("the subtitle is still read in the background".to_owned()),
+        let deadline = tokio::time::Instant::now() + SCRIPT_LIMIT;
+        if let Some(script) = waited(deadline, extraction(opened, index)).await? {
+            return Ok(script);
         }
+        waited(deadline, whole_read(opened, index))
+            .await?
+            .ok_or_else(|| "the subtitle cannot be read".to_owned())
     }
 
     pub async fn image_subtitle(

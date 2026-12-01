@@ -3,9 +3,9 @@ use std::time::Duration;
 use crabby_config::{AnimeAudio, Encoder, Language};
 
 use crate::{
-    Audio, AudioCodec, AudioPlan, ConditionType, DeliveryMethod, DeviceProfile, Kind, MediaInfo,
-    Method, Preference, Property, Range, Reason, Request, Segments, StreamInfo, Subtitle,
-    VideoCodec, VideoPlan, decide, default_tracks, same_language,
+    Allow, Audio, AudioCodec, AudioPlan, ConditionType, DeliveryMethod, DeviceProfile, Kind,
+    MediaInfo, Method, Preference, Property, Range, Reason, Request, Segments, StreamInfo,
+    Subtitle, VideoCodec, VideoPlan, decide, default_tracks, same_language,
 };
 
 pub const BROWSER: &str = r#"{
@@ -591,6 +591,44 @@ fn a_text_subtitle_with_too_many_reads_is_burned_in() {
     assert_eq!(few.method, Method::DirectPlay);
     assert_eq!(
         few.subtitle.expect("a delivery").method,
+        DeliveryMethod::External
+    );
+}
+
+#[test]
+fn a_slow_text_subtitle_stays_external_when_the_client_cannot_transcode() {
+    let profile = browser();
+    let info = media(
+        MP4,
+        6_000_000,
+        vec![
+            video("h264", "High", 1080, Range::Sdr),
+            audio(1, "aac", "jpn", 2),
+            StreamInfo {
+                kind: Kind::Subtitle(Subtitle {
+                    text: true,
+                    reads: Some(MAX_TEXT_READS + 1),
+                }),
+                ..subtitle(2, "ass", "eng", true)
+            },
+        ],
+    );
+    let decision = decide(
+        &info,
+        &Request {
+            subtitle: Some(2),
+            max_text_reads: Some(MAX_TEXT_READS),
+            allow: Allow {
+                transcode: false,
+                ..Allow::default()
+            },
+            ..Request::new(&profile)
+        },
+    )
+    .expect("playable");
+    assert_eq!(decision.method, Method::DirectPlay);
+    assert_eq!(
+        decision.subtitle.expect("a delivery").method,
         DeliveryMethod::External
     );
 }

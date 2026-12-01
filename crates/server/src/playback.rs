@@ -659,7 +659,6 @@ pub async fn playback_info<B: Backend>(
     request.burn_in = asked.burn_in;
     request.allow = asked.allow;
     request.encoder = crabby_media::usable_encoder();
-    request.max_text_reads = Some(crate::play::MAX_TEXT_READS);
     let wanted = external::wanted(
         &opened.info,
         request.audio,
@@ -713,6 +712,7 @@ pub async fn playback_info<B: Backend>(
     if external_choice.is_some() {
         request.subtitle = None;
     }
+    request.max_text_reads = Some(crate::play::MAX_TEXT_READS);
     let decision = chosen(&opened.info, &request, asked.profiled).and_then(|decision| {
         if keyframes_fit(&opened, &decision) {
             return Ok(decision);

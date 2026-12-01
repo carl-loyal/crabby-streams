@@ -923,6 +923,20 @@ fn audio_channel_limit(request: &Request, transcoding: &TranscodingProfile) -> O
 }
 
 pub fn decide(info: &MediaInfo, request: &Request) -> Result<Decision, Unplayable> {
+    let decided = decide_once(info, request);
+    match (&decided, request.max_text_reads) {
+        (Err(_), Some(_)) => decide_once(
+            info,
+            &Request {
+                max_text_reads: None,
+                ..request.clone()
+            },
+        ),
+        _ => decided,
+    }
+}
+
+fn decide_once(info: &MediaInfo, request: &Request) -> Result<Decision, Unplayable> {
     let Some(mut source) = Source::new(info, request.audio) else {
         return Err(Unplayable {
             reasons: vec![Reason::UnknownVideoStreamInfo],
