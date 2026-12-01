@@ -314,9 +314,29 @@ let
     (settingsRefusal "torbox-subtitle-storage" {
       subtitles.tsukihime.storage-url = "https://api.torbox.app/storage";
     } "subtitles.tsukihime.storage-url: \"api.torbox.app\" is a TorBox host")
-    (settingsRefusal "credential-host-outside-domain" {
+    (settingsRefusal "public-torbox-domain" {
       torbox.domain = "replica.example.org";
-    } "torbox.credential-hosts: \"api.torbox.app\" must be replica.example.org or a subdomain of it")
+    } "torbox.domain: must be torbox.app or a subdomain of localhost")
+    (settingsRefusal "credential-host-outside-domain"
+      {
+        torbox.domain = "torbox.replica.localhost";
+      }
+      "torbox.credential-hosts: \"api.torbox.app\" must be torbox.replica.localhost or a subdomain of it"
+    )
+    (settingsRefusal "torbox-host-with-replica-domain" {
+      torbox = {
+        domain = "torbox.replica.localhost";
+        api-url = "https://api.torbox.replica.localhost/v1/api";
+        search-url = "https://search-api.torbox.replica.localhost";
+        credential-hosts = [
+          "api.torbox.replica.localhost"
+          "search-api.torbox.replica.localhost"
+          "nntp.torbox.replica.localhost"
+        ];
+      };
+      usenet.nntp-host = "nntp.torbox.replica.localhost";
+      subtitles.gestdown.url = "https://api.torbox.app/subtitles";
+    } "subtitles.gestdown.url: \"api.torbox.app\" is a TorBox host")
     (settingsRefusal "torbox-domain-address" {
       torbox.domain = "127.0.0.1";
     } "torbox.domain: \"127.0.0.1\" must be a lowercase host name, not an address")

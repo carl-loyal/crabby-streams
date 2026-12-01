@@ -63,6 +63,8 @@ const MAX_RENDER_AHEAD_SECONDS: u64 = 600;
 const RENDER_NODE_PREFIX: &str = "/dev/dri/renderD";
 const CHROME_PREFIX: &str = "Chrome";
 const MAX_DNS_LABEL: usize = 63;
+const TORBOX_DOMAIN: &str = "torbox.app";
+const LOOPBACK_DOMAIN: &str = "localhost";
 const MAX_DNS_NAME: usize = 253;
 const SECRET_PARAMETERS: [&str; 8] = [
     "key",
@@ -99,11 +101,15 @@ fn is_dns_name(host: &str) -> bool {
     host.len() <= MAX_DNS_NAME && host.split('.').count() >= 2 && host.split('.').all(label)
 }
 
-fn is_torbox_host(host: &str, domain: &str) -> bool {
+fn is_in_domain(host: &str, domain: &str) -> bool {
     host == domain
         || host
             .strip_suffix(domain)
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn is_torbox_host(host: &str, domain: &str) -> bool {
+    is_in_domain(host, TORBOX_DOMAIN) || is_in_domain(host, domain)
 }
 
 impl Problems {
@@ -568,6 +574,12 @@ fn check_torbox(problems: &mut Problems, settings: &Settings) {
     let domain = torbox.domain.as_str();
     problems.host_name("torbox.domain", domain);
     problems.require(
+        domain == TORBOX_DOMAIN
+            || (domain != LOOPBACK_DOMAIN && is_in_domain(domain, LOOPBACK_DOMAIN)),
+        "torbox.domain",
+        format!("must be {TORBOX_DOMAIN} or a subdomain of {LOOPBACK_DOMAIN}"),
+    );
+    problems.require(
         !torbox.credential_hosts.is_empty(),
         "torbox.credential-hosts",
         "must not be empty",
@@ -575,7 +587,7 @@ fn check_torbox(problems: &mut Problems, settings: &Settings) {
     for host in &torbox.credential_hosts {
         problems.host_name("torbox.credential-hosts", host);
         problems.require(
-            is_torbox_host(host, domain),
+            is_in_domain(host, domain),
             "torbox.credential-hosts",
             format!("{host:?} must be {domain} or a subdomain of it"),
         );
