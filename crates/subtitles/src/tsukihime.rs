@@ -38,6 +38,9 @@ const ENGLISH_CODES: [&str; 2] = ["en", "eng"];
 const GERMAN_CODES: [&str; 2] = ["de", "deu"];
 const GERMAN_BIBLIOGRAPHIC: &str = "ger";
 const ENGLISH_NAME: &str = "english";
+const UNDETERMINED: &str = "und";
+const ENGLISH_NAMES: [&str; 1] = [ENGLISH_NAME];
+const GERMAN_NAMES: [&str; 2] = ["deutsch", "german"];
 const VIDEO_EXTENSIONS: [&str; 8] = [
     ".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv",
 ];
@@ -385,6 +388,28 @@ fn attachment_id(attachment: &Value) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
+fn named_code(name: &str) -> Option<Code> {
+    let name = name.trim().to_lowercase();
+    let language = if ENGLISH_NAMES.contains(&name.as_str()) {
+        Language::En
+    } else if GERMAN_NAMES.contains(&name.as_str()) {
+        Language::De
+    } else {
+        return None;
+    };
+    Some(Code {
+        language,
+        plain: true,
+    })
+}
+
+fn track_code(code: Option<&str>, name: &str) -> Option<Code> {
+    match code.map(str::trim) {
+        Some(code) if !code.is_empty() && !code.eq_ignore_ascii_case(UNDETERMINED) => code_of(code),
+        _ => named_code(name),
+    }
+}
+
 fn track_of(attachment: &Value, language: Language) -> Option<Track> {
     if attachment.get("type").and_then(Value::as_u64) != Some(SUBTITLE_ATTACHMENT) {
         return None;
@@ -397,8 +422,8 @@ fn track_of(attachment: &Value, language: Language) -> Option<Track> {
     if is_uncached(info) {
         return None;
     }
-    let code = code_of(info.get("lang").and_then(Value::as_str)?)?;
     let name = info.get("name").and_then(Value::as_str).unwrap_or_default();
+    let code = track_code(info.get("lang").and_then(Value::as_str), name)?;
     if is_set(info.get("forced")) || found(&SIGNS, name) {
         return None;
     }
@@ -849,6 +874,51 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn an_undetermined_track_is_known_by_its_name() {
+        let video = episode();
+        let detail = json!({"files": [
+            {"filename": "[Group] Sintel Stories - 15 [1080p][Multiple Subtitle].mkv", "attachments": [
+                {"type": 1, "id": 910, "info": {"lang": "und", "codec": "ASS", "name": "Deutsch"}},
+                {"type": 1, "id": 911, "info": {"lang": "und", "codec": "ASS", "name": "English"}},
+                {"type": 1, "id": 912, "info": {"lang": "und", "codec": "ASS", "name": "Espa\u{f1}ol (Espa\u{f1}a)"}},
+                {"type": 1, "id": 913, "info": {"lang": " UND ", "codec": "ass", "name": " german "}},
+                {"type": 1, "id": 914, "info": {"codec": "ass", "name": "German"}},
+                {"type": 1, "id": 915, "info": {"lang": "", "codec": "ass", "name": "Deutsch"}},
+                {"type": 1, "id": 916, "info": {"lang": "jpn", "codec": "ass", "name": "Deutsch"}},
+                {"type": 1, "id": 917, "info": {"lang": "und", "codec": "ass", "name": "Deutsch (Deutschland)"}},
+                {"type": 1, "id": 918, "info": {"lang": "und", "codec": "ass", "name": "Deutsch [Forced]"}},
+                {"type": 1, "id": 919, "info": {"lang": "und", "codec": "ass"}},
+                {"type": 1, "id": 920, "info": {"lang": "und", "codec": "ass", "name": "Deutsch", "forced": 1}}]}
+        ]});
+        let entry = AnimeEntry {
+            matches: verified_matches(&video, &json!({})),
+            episodes: None,
+        };
+        let ids = |language| -> Vec<String> {
+            candidates_of(
+                &query(&video, language),
+                &torrent("[Group] Sintel Stories - 01~24"),
+                &detail,
+                entry,
+                &mut HashSet::new(),
+            )
+            .into_iter()
+            .map(|candidate| candidate.id)
+            .collect()
+        };
+        assert_eq!(
+            ids(Language::De),
+            [
+                "7:attach:910",
+                "7:attach:913",
+                "7:attach:914",
+                "7:attach:915"
+            ]
+        );
+        assert_eq!(ids(Language::En), ["7:attach:911"]);
     }
 
     #[test]
