@@ -57,6 +57,9 @@ const EXPIRING_HASH: &str = "5555555555555555555555555555555555555555";
 const BETTER: &str = "Better.Release.2016.2160p.WEB-DL-GRP";
 const BETTER_HASH: &str = "6666666666666666666666666666666666666666";
 const NEGATIVE_SCORE: i32 = -1;
+const STALLED: &str = "Stalled.Release.2016.1080p.WEB-DL-GRP";
+const STALLED_HASH: &str = "9999999999999999999999999999999999999999";
+const HEDGED_OPEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 const LIMITED: &str = "Limited.Release.2016.1080p.WEB-DL-GRP";
 const LIMITED_HASHES: [&str; 3] = [
     "6666666666666666666666666666666666666666",
@@ -156,6 +159,7 @@ pub struct Clips {
     always_expiring: AtomicBool,
     vanishing: AtomicBool,
     slow: AtomicBool,
+    stalled: AtomicBool,
     better: AtomicBool,
     negative: AtomicBool,
     bare: AtomicBool,
@@ -252,11 +256,17 @@ impl Releases for Clips {
         if self.expiring.load(Ordering::SeqCst) {
             ranked.insert(0, found(EXPIRING, EXPIRING_HASH));
         }
+        if self.stalled.load(Ordering::SeqCst) {
+            ranked.insert(0, found(STALLED, STALLED_HASH));
+        }
         ranked
     }
 
     async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Opening<Clip>, Refusal> {
         self.opens.fetch_add(1, Ordering::SeqCst);
+        if found.title == STALLED {
+            std::future::pending::<()>().await;
+        }
         let gone = found.title == EXPIRING
             && self.vanishing.load(Ordering::SeqCst)
             && self.expired.load(Ordering::SeqCst);
@@ -1213,6 +1223,23 @@ async fn a_probe_that_fails_for_a_passing_reason_does_not_mark_the_release() {
     assert!(eventually(|| client.marked(movie, BROKEN_HASH)).await);
     tokio::time::sleep(POLL_PAUSE).await;
     assert!(!client.marked(movie, BUSY_HASH));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_release_does_not_hold_back_the_next_cached_one() {
+    let client = Client::new().await;
+    client
+        .harness
+        .releases
+        .stalled
+        .store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) =
+        tokio::time::timeout(HEDGED_OPEN_LIMIT, client.session(movie, &direct_profile()))
+            .await
+            .expect("a hedged open");
+    assert_eq!(source["Name"], json!(WORKING));
+    assert!(!client.marked(movie, STALLED_HASH));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -86,6 +86,7 @@ const SLOW_PROBE_HOLD_SECONDS: i64 = 10 * 60;
 const KIBIBYTE: u64 = 1024;
 const CHECK_BYTES: u64 = 4 * 1024;
 const PROBE_TAIL_BYTES: u64 = 1024 * 1024;
+const HEDGE_DELAY: Duration = Duration::from_secs(2);
 const RESUME_SECONDS: u64 = 25;
 const MIN_RESUME_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RESUME_BYTES: u64 = 32 * 1024 * 1024;
@@ -1478,7 +1479,7 @@ async fn open_release<R: Releases>(
     pick: Pick,
     now: i64,
 ) -> Result<Arc<Opened<R::Media>>, String> {
-    let timeline = Timeline::new();
+    let timeline = Arc::new(Timeline::new());
     let Lineup {
         key,
         taste,
@@ -1514,24 +1515,63 @@ async fn open_release<R: Releases>(
     if preload && ranked.front().is_some_and(|release| !release.cached) {
         return Err("the best release is not cached".to_owned());
     }
+    let opener = Opener {
+        releases,
+        probes,
+        timeline: Arc::clone(&timeline),
+        wanted,
+        now,
+    };
     let mut skipped = Vec::new();
     let mut last = String::new();
     let mut attempts = 0;
     let mut renewed = Vec::new();
-    while attempts < MAX_ATTEMPTS {
-        let Some(release) = ranked.pop_front() else {
+    let mut flight = JoinSet::new();
+    let mut running: Vec<Running> = Vec::new();
+    loop {
+        if running.is_empty() {
+            if attempts >= MAX_ATTEMPTS {
+                break;
+            }
+            let Some(release) = next_release(&mut ranked, preload, &mut skipped) else {
+                break;
+            };
+            running.push(opener.launch(&mut flight, release));
+        }
+        let joined = if hedgeable(&running, &ranked, attempts) {
+            if let Ok(joined) = tokio::time::timeout(HEDGE_DELAY, flight.join_next_with_id()).await
+            {
+                joined
+            } else {
+                if running.first_mut().is_some_and(stalled)
+                    && let Some(next) = ranked.pop_front()
+                {
+                    eprintln!(
+                        "{}: a release is slow to open, so the next one opens too",
+                        crate::NAME
+                    );
+                    running.push(opener.launch(&mut flight, next));
+                }
+                continue;
+            }
+        } else {
+            flight.join_next_with_id().await
+        };
+        let Some(joined) = joined else {
             break;
         };
-        if preload && !release.cached {
-            skipped.push(release);
+        let (id, tried) = joined.unwrap_or_else(|error| {
+            (
+                error.id(),
+                Tried::Failed(ProbeFailure::passing("the open stopped")),
+            )
+        });
+        let Some(index) = running.iter().position(|entry| entry.id == id) else {
             continue;
-        }
-        let (upstream, link_expires, lease) = match releases.open(&release, wanted, now).await {
-            Ok(opening) => {
-                attempts += 1;
-                (Arc::new(opening.media), opening.expires, opening.lease)
-            }
-            Err(refusal) => {
+        };
+        let release = running.remove(index).release;
+        match tried {
+            Tried::Refused(refusal) => {
                 attempts += usize::from(refusal.tried);
                 eprintln!(
                     "{}: a release cannot be opened: {}",
@@ -1542,51 +1582,40 @@ async fn open_release<R: Releases>(
                     marks.mark(key, &release, &refusal.reason, DEAD_HOLD_SECONDS);
                 }
                 last = refusal.reason;
-                continue;
             }
-        };
-        timeline.mark("resolve");
-        let probe_key = Probes::key(&release, wanted, upstream.size());
-        let known = probes.get(&probe_key);
-        let saved = known.is_some();
-        let outcome = match known {
-            Some(Probed {
-                info,
-                keyframes,
-                points,
-                cues,
-                spans: Some(spans),
-            }) => Ok((
-                Probed {
-                    info,
-                    keyframes,
-                    points,
-                    cues,
-                    spans: None,
-                },
-                spans,
-            )),
-            Some(probed) => {
-                let spans = probe_spans();
-                checked(Arc::clone(&upstream), Arc::clone(&spans))
-                    .await
-                    .map(|()| {
-                        warm(Arc::clone(&upstream), Arc::clone(&spans));
-                        (probed, spans)
-                    })
+            Tried::Failed(failure) => {
+                attempts += 1;
+                eprintln!(
+                    "{}: a release cannot be probed: {}",
+                    crate::NAME,
+                    failure.reason
+                );
+                if let Some(hold) = failure.hold {
+                    marks.mark(key, &release, &failure.reason, hold);
+                }
+                if failure.expired && !renewed.contains(&release.identity) {
+                    opener.releases.forget(&release, wanted);
+                    renewed.push(release.identity.clone());
+                    ranked.push_front(release);
+                }
+                last = failure.reason;
             }
-            None => {
-                let spans = probe_spans();
-                probed(Arc::clone(&upstream), Arc::clone(&spans), Lane::Open)
-                    .await
-                    .map(|probed| (probed, spans))
-            }
-        };
-        match outcome {
-            Ok((probed, spans)) => {
+            Tried::Ready(ready) => {
+                flight.abort_all();
+                let Ready {
+                    upstream,
+                    expires: link_expires,
+                    lease,
+                    probed,
+                    spans,
+                    saved,
+                    key: probe_key,
+                } = *ready;
                 timeline.mark(if saved { "reuse" } else { "probe" });
                 eprintln!("{}: opened a release in {timeline}", crate::NAME);
-                probes.remember(&probe_key, &probed, &spans, !saved, now);
+                opener
+                    .probes
+                    .remember(&probe_key, &probed, &spans, !saved, now);
                 let Probed {
                     info,
                     keyframes,
@@ -1594,6 +1623,7 @@ async fn open_release<R: Releases>(
                     cues,
                     ..
                 } = probed;
+                skipped.extend(running.drain(..).map(|entry| entry.release));
                 skipped.extend(ranked);
                 return Ok(Arc::new(Opened {
                     key,
@@ -1620,25 +1650,147 @@ async fn open_release<R: Releases>(
                     attachments: Flights::new(ATTACHMENT_SETS),
                 }));
             }
-            Err(failure) => {
-                eprintln!(
-                    "{}: a release cannot be probed: {}",
-                    crate::NAME,
-                    failure.reason
-                );
-                if let Some(hold) = failure.hold {
-                    marks.mark(key, &release, &failure.reason, hold);
-                }
-                if failure.expired && !renewed.contains(&release.identity) {
-                    releases.forget(&release, wanted);
-                    renewed.push(release.identity.clone());
-                    ranked.push_front(release);
-                }
-                last = failure.reason;
-            }
         }
     }
     Err(last)
+}
+
+struct Opener<R> {
+    releases: Arc<R>,
+    probes: Arc<Probes>,
+    timeline: Arc<Timeline>,
+    wanted: Wanted,
+    now: i64,
+}
+
+impl<R: Releases> Opener<R> {
+    fn launch(&self, flight: &mut JoinSet<Tried<R::Media>>, release: Found) -> Running {
+        let spans = probe_spans();
+        let id = flight
+            .spawn(attempt(
+                Arc::clone(&self.releases),
+                Arc::clone(&self.probes),
+                Arc::clone(&self.timeline),
+                (release.clone(), self.wanted, self.now),
+                Arc::clone(&spans),
+            ))
+            .id();
+        Running {
+            id,
+            release,
+            spans,
+            seen: 0,
+        }
+    }
+}
+
+struct Running {
+    id: tokio::task::Id,
+    release: Found,
+    spans: Arc<Spans>,
+    seen: u64,
+}
+
+struct Ready<M> {
+    upstream: Arc<M>,
+    expires: Option<i64>,
+    lease: Option<Lease>,
+    probed: Probed,
+    spans: Arc<Spans>,
+    saved: bool,
+    key: String,
+}
+
+enum Tried<M> {
+    Ready(Box<Ready<M>>),
+    Refused(Refusal),
+    Failed(ProbeFailure),
+}
+
+fn next_release(
+    ranked: &mut VecDeque<Found>,
+    preload: bool,
+    skipped: &mut Vec<Found>,
+) -> Option<Found> {
+    while let Some(release) = ranked.pop_front() {
+        if preload && !release.cached {
+            skipped.push(release);
+            continue;
+        }
+        return Some(release);
+    }
+    None
+}
+
+fn hedgeable(running: &[Running], ranked: &VecDeque<Found>, attempts: usize) -> bool {
+    running.len() == 1
+        && running.iter().all(|entry| entry.release.cached)
+        && ranked.front().is_some_and(|next| next.cached)
+        && attempts + running.len() < MAX_ATTEMPTS
+}
+
+fn stalled(entry: &mut Running) -> bool {
+    let bytes = entry.spans.bytes();
+    let stalled = bytes == entry.seen && !entry.spans.is_full();
+    entry.seen = bytes;
+    stalled
+}
+
+async fn attempt<R: Releases>(
+    releases: Arc<R>,
+    probes: Arc<Probes>,
+    timeline: Arc<Timeline>,
+    (release, wanted, now): (Found, Wanted, i64),
+    fresh: Arc<Spans>,
+) -> Tried<R::Media> {
+    let opening = match releases.open(&release, wanted, now).await {
+        Ok(opening) => opening,
+        Err(refusal) => return Tried::Refused(refusal),
+    };
+    timeline.mark("resolve");
+    let upstream = Arc::new(opening.media);
+    let key = Probes::key(&release, wanted, upstream.size());
+    let known = probes.get(&key);
+    let saved = known.is_some();
+    let outcome = match known {
+        Some(Probed {
+            info,
+            keyframes,
+            points,
+            cues,
+            spans: Some(spans),
+        }) => Ok((
+            Probed {
+                info,
+                keyframes,
+                points,
+                cues,
+                spans: None,
+            },
+            spans,
+        )),
+        Some(probed) => checked(Arc::clone(&upstream), Arc::clone(&fresh))
+            .await
+            .map(|()| {
+                warm(Arc::clone(&upstream), Arc::clone(&fresh));
+                (probed, fresh)
+            }),
+        None => probed(Arc::clone(&upstream), Arc::clone(&fresh), Lane::Open)
+            .await
+            .map(|probed| (probed, fresh)),
+    };
+    match outcome {
+        Ok((probed, spans)) => Tried::Ready(Box::new(Ready {
+            upstream,
+            expires: opening.expires,
+            lease: opening.lease,
+            probed,
+            spans,
+            saved,
+            key,
+        })),
+        Err(failure) => Tried::Failed(failure),
+    }
 }
 
 impl<R: Releases> Playback<R> {
