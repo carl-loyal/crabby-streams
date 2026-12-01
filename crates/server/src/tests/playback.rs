@@ -2702,7 +2702,7 @@ async fn the_start_of_a_known_release_is_read_before_it_is_offered() {
     )
     .await
     .expect_err("a dead link");
-    assert!(dead.hold.is_some());
+    assert_eq!(dead.hold, Some(crate::play::DEAD_HOLD_SECONDS));
     assert!(!dead.expired);
     let expired = checked(
         clip(0, Failure::Expired),
