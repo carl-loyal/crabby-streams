@@ -205,6 +205,7 @@ pub fn read_text(
             Ok(()) if packet.stream() == index => reader.read(&packet, &mut cues)?,
             Ok(()) => {}
             Err(ffmpeg::Error::Eof) => break,
+            Err(_) if cancel.load(Ordering::Relaxed) => return Err(Error::Cancelled),
             Err(error) => return Err(Error::from(error)),
         }
     }
@@ -485,6 +486,7 @@ pub fn extract_sup(
             }
             Ok(()) => {}
             Err(ffmpeg::Error::Eof) => break,
+            Err(_) if cancel.load(Ordering::Relaxed) => return Err(Error::Cancelled),
             Err(error) => return Err(Error::from(error)),
         }
     }

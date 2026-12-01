@@ -962,6 +962,7 @@ impl Session {
                         lane.done = true;
                     }
                 }
+                Err(_) if self.cancel.load(Ordering::Relaxed) => return Err(Error::Cancelled),
                 Err(error) => return Err(Error::from(error)),
             }
         }

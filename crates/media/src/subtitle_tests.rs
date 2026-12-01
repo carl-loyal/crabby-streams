@@ -1,8 +1,8 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crabby_config::Encoder;
@@ -25,6 +25,7 @@ const BOX: [i32; 4] = [100, 80, 120, 80];
 const INNER: [usize; 4] = [120, 100, 80, 40];
 const SAMPLED_FRAME: usize = 20;
 const LONG_CLIP_FRAMES: i64 = 150;
+const STOPPED_CLIP_FRAMES: i64 = 1200;
 const INDEXED_READ_LIMIT: u64 = 16 * 1024;
 const EVENTS_IN_CLUSTERS: i64 = 6;
 const EVENT_SPACING_MS: i64 = 1000;
@@ -900,4 +901,63 @@ fn a_subtitle_file_reads_into_a_script() {
         );
     }
     assert!(read_subtitle_text(bytes::Bytes::from_static(b"<html></html>")).is_err());
+}
+
+struct Stopping {
+    inner: Cursor<Vec<u8>>,
+    armed: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Read for Stopping {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.armed.load(Ordering::Relaxed) {
+            self.cancel.store(true, Ordering::Relaxed);
+            return Err(std::io::Error::other("the reader stopped"));
+        }
+        self.inner.read(buffer)
+    }
+}
+
+impl Seek for Stopping {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
+
+#[test]
+fn a_read_that_fails_after_a_stop_reports_the_stop() {
+    let spec = Spec {
+        video: crate::synthetic::VideoTrack {
+            frames: STOPPED_CLIP_FRAMES,
+            ..Spec::h264().video
+        },
+        subtitles: vec![SubtitleTrack {
+            language: "eng",
+            title: "",
+            forced: false,
+            lines: vec![(0, 900, "Hello"), (40_000, 40_900, "World")],
+        }],
+        ..Spec::h264()
+    };
+    let armed = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let reader = Stopping {
+        inner: Cursor::new(build(&spec)),
+        armed: Arc::clone(&armed),
+        cancel: Arc::clone(&cancel),
+    };
+    let mut demuxer = open(reader, Arc::clone(&cancel)).expect("a demuxer");
+    let index = demuxer
+        .info()
+        .streams
+        .iter()
+        .find(|stream| matches!(stream.kind, Kind::Subtitle(_)))
+        .expect("a subtitle")
+        .index;
+    armed.store(true, Ordering::Relaxed);
+    assert_eq!(
+        read_text(&mut demuxer, index, &cancel),
+        Err(Error::Cancelled)
+    );
 }
