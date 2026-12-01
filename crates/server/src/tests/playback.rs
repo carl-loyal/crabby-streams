@@ -2072,6 +2072,7 @@ struct Subtitles {
     searches: Arc<AtomicUsize>,
     downloads: Arc<AtomicUsize>,
     failing: Failing,
+    source: SourceName,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2084,7 +2085,7 @@ enum Failing {
 
 impl Provider for Subtitles {
     fn name(&self) -> SourceName {
-        SourceName::Gestdown
+        self.source
     }
 
     fn paused_for(&self) -> std::time::Duration {
@@ -2098,7 +2099,7 @@ impl Provider for Subtitles {
         self.searches.fetch_add(1, Ordering::Relaxed);
         let weak = self.failing == Failing::Weak;
         let candidate = Candidate {
-            source: SourceName::Gestdown,
+            source: self.source,
             id: "external".to_owned(),
             language: query.language,
             hearing_impaired: false,
@@ -2141,6 +2142,13 @@ async fn external_client() -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
 }
 
 async fn subtitle_client(failing: Failing) -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    source_client(failing, SourceName::Gestdown).await
+}
+
+async fn source_client(
+    failing: Failing,
+    source: SourceName,
+) -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let mut client = Client::new().await;
     let searches = Arc::new(AtomicUsize::new(0));
     let downloads = Arc::new(AtomicUsize::new(0));
@@ -2149,6 +2157,7 @@ async fn subtitle_client(failing: Failing) -> (Client, Arc<AtomicUsize>, Arc<Ato
             searches: Arc::clone(&searches),
             downloads: Arc::clone(&downloads),
             failing,
+            source,
         })],
         Thresholds::from_settings(),
     )));
@@ -2237,8 +2246,7 @@ async fn an_external_subtitle_is_listed_and_served_as_a_whole_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_renders_ass_gets_the_external_subtitle_as_ass() {
-    let (client, _, _) = external_client().await;
+async fn a_client_that_renders_ass_gets_a_fansub_subtitle_as_ass() {
     let mut profile = segment_profile("ts");
     profile["DeviceProfile"]["SubtitleProfiles"] = json!([
         {"Format": "vtt", "Method": "External"},
@@ -2246,6 +2254,18 @@ async fn a_client_that_renders_ass_gets_the_external_subtitle_as_ass() {
         {"Format": "ssa", "Method": "External"},
         {"Format": "vtt", "Method": "Hls"}
     ]);
+    let (plain_client, _, _) = external_client().await;
+    let (_, plain) = plain_client
+        .session(ItemKey::Movie(ARRIVAL), &profile)
+        .await;
+    let stream = external_stream(&plain).expect("an external subtitle");
+    assert_eq!(stream["Codec"], json!("subrip"));
+    assert!(
+        stream["DeliveryUrl"]
+            .as_str()
+            .is_some_and(|url| url.contains("/Stream.vtt"))
+    );
+    let (client, _, _) = source_client(Failing::Nothing, SourceName::TsukiHime).await;
     let (_, source) = client.session(ItemKey::Movie(ARRIVAL), &profile).await;
     let stream = external_stream(&source).expect("an external subtitle");
     assert_eq!(stream["Codec"], json!("ass"));

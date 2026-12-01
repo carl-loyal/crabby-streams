@@ -29,6 +29,7 @@ const NO_SUBTITLE: &str = "no subtitle could be downloaded";
 const CODEC: &str = "subrip";
 const UNPROFILED_FORMAT: &str = "srt";
 const WANTED_HEARING_IMPAIRED: bool = false;
+const STYLED_SOURCES: [SourceName; 1] = [SourceName::TsukiHime];
 
 #[derive(Clone, Debug)]
 pub struct Searched {
@@ -328,9 +329,28 @@ fn query(video: &Video, language: Language) -> Query<'_> {
     }
 }
 
-pub fn format(profile: &DeviceProfile, profiled: bool) -> Option<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Formats {
+    plain: String,
+    styled: Option<String>,
+}
+
+impl Formats {
+    pub fn for_track(&self, track: &Track) -> String {
+        self.styled
+            .as_ref()
+            .filter(|_| STYLED_SOURCES.contains(&track.source))
+            .unwrap_or(&self.plain)
+            .clone()
+    }
+}
+
+pub fn formats(profile: &DeviceProfile, profiled: bool) -> Option<Formats> {
     if !profiled {
-        return Some(UNPROFILED_FORMAT.to_owned());
+        return Some(Formats {
+            plain: UNPROFILED_FORMAT.to_owned(),
+            styled: None,
+        });
     }
     let formats: Vec<String> = profile
         .subtitle_profiles
@@ -340,11 +360,9 @@ pub fn format(profile: &DeviceProfile, profiled: bool) -> Option<String> {
         .map(|format| format.trim().to_ascii_lowercase())
         .filter(|format| TextFormat::from_name(format).is_some_and(|text| text != TextFormat::Json))
         .collect();
-    formats
-        .iter()
-        .find(|format| is_ass(format))
-        .or_else(|| formats.first())
-        .cloned()
+    let plain = formats.first()?.clone();
+    let styled = formats.iter().find(|format| is_ass(format)).cloned();
+    Some(Formats { plain, styled })
 }
 
 fn is_ass(format: &str) -> bool {
@@ -624,24 +642,35 @@ mod tests {
     }
 
     #[test]
-    fn an_ass_format_is_preferred_for_the_external_subtitle() {
+    fn a_fansub_source_gets_an_ass_format_and_other_sources_the_first_format() {
         use crabby_media::DeliveryMethod::{Embed, External, Hls};
-        let web = profile(&[("vtt", External), ("ass", External), ("ssa", External)]);
-        assert_eq!(format(&web, true).as_deref(), Some("ass"));
-        let ssa = profile(&[("srt", External), (" SSA ", External)]);
-        assert_eq!(format(&ssa, true).as_deref(), Some("ssa"));
-        let embedded = profile(&[("ass", Embed), ("ass", Hls), ("srt", External)]);
-        assert_eq!(format(&embedded, true).as_deref(), Some("srt"));
-        let json = profile(&[("json", External), ("vtt", External)]);
-        assert_eq!(format(&json, true).as_deref(), Some("vtt"));
-        assert_eq!(format(&profile(&[("ass", Embed)]), true), None);
-        assert_eq!(format(&web, false).as_deref(), Some(UNPROFILED_FORMAT));
         let track = Track {
             index: 4,
             language: Language::En,
             source: SourceName::TsukiHime,
             hearing_impaired: false,
         };
+        let other = Track {
+            source: SourceName::Gestdown,
+            ..track.clone()
+        };
+        let chosen = |formats: &[(&str, crabby_media::DeliveryMethod)], profiled, track| {
+            super::formats(&profile(formats), profiled).map(|formats| formats.for_track(track))
+        };
+        let web = [("vtt", External), ("ass", External), ("ssa", External)];
+        assert_eq!(chosen(&web, true, &track).as_deref(), Some("ass"));
+        assert_eq!(chosen(&web, true, &other).as_deref(), Some("vtt"));
+        let ssa = [("srt", External), (" SSA ", External)];
+        assert_eq!(chosen(&ssa, true, &track).as_deref(), Some("ssa"));
+        let embedded = [("ass", Embed), ("ass", Hls), ("srt", External)];
+        assert_eq!(chosen(&embedded, true, &track).as_deref(), Some("srt"));
+        let json = [("json", External), ("vtt", External)];
+        assert_eq!(chosen(&json, true, &track).as_deref(), Some("vtt"));
+        assert_eq!(chosen(&[("ass", Embed)], true, &track), None);
+        assert_eq!(
+            chosen(&web, false, &track).as_deref(),
+            Some(UNPROFILED_FORMAT)
+        );
         assert_eq!(stream(&track, Some("ssa")).codec, "ssa");
         assert_eq!(stream(&track, Some("vtt")).codec, CODEC);
         assert_eq!(stream(&track, None).codec, CODEC);

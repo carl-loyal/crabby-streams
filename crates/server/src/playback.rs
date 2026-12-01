@@ -624,8 +624,8 @@ pub async fn playback_info<B: Backend>(
                 .transcoding_profiles
                 .iter()
                 .any(|profile| profile.kind == ProfileType::Video));
-    let external_format = external::format(&asked.profile, asked.profiled);
-    let search = external_format
+    let external_formats = external::formats(&asked.profile, asked.profiled);
+    let search = external_formats
         .as_ref()
         .and_then(|_| app.subtitles.begin(&app.meta, key, viewer.language, now));
     let opened = match app.play.open(&app.meta, key, viewer.taste(), now).await {
@@ -724,7 +724,8 @@ pub async fn playback_info<B: Backend>(
     } else {
         embedded(&opened.info)
     };
-    if let (Some(track), Some(format)) = (&track, external_format) {
+    if let (Some(track), Some(formats)) = (&track, external_formats) {
+        let format = formats.for_track(track);
         if external_choice == Some(track.index) {
             decision.subtitle = Some(SubtitleDelivery {
                 index: track.index,
