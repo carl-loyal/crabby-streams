@@ -190,17 +190,26 @@ fn verified_matches(video: &Video, anime: &Value) -> Matches {
     matches
 }
 
+fn lists_no_language(entry: &Value) -> bool {
+    entry
+        .get("sublangs")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+}
+
 fn torrents(language: Language, entries: Vec<Value>) -> Vec<Torrent> {
-    let mut entries: Vec<Value> = entries
+    let (mut listed, mut unlisted): (Vec<Value>, Vec<Value>) = entries
         .into_iter()
         .filter(|entry| {
             entry.get("state").and_then(Value::as_str) == Some(COMPLETED)
-                && has_language(entry, language)
+                && (has_language(entry, language) || lists_no_language(entry))
         })
-        .collect();
-    entries.sort_by_key(|entry| Reverse(source_date(entry)));
-    entries
+        .partition(|entry| has_language(entry, language));
+    listed.sort_by_key(|entry| Reverse(source_date(entry)));
+    unlisted.sort_by_key(|entry| Reverse(source_date(entry)));
+    listed
         .iter()
+        .chain(&unlisted)
         .take(MOST_TORRENTS)
         .filter_map(|entry| {
             let id = text(entry.get("id"));
@@ -802,6 +811,40 @@ mod tests {
         assert_eq!(
             torrents(Language::En, unnamed_first).len(),
             MOST_TORRENTS - 1
+        );
+    }
+
+    #[test]
+    fn entries_without_listed_languages_follow_the_listed_ones() {
+        let entries = vec![
+            json!({"id": 11, "state": "completed", "sublangs": [], "name": "[Erai] A - 15",
+                "source_date": 50}),
+            json!({"id": 12, "state": "completed", "sublangs": ["en", "de"],
+                "name": "[Erai] A - 01~24", "source_date": 40}),
+            json!({"id": 13, "state": "completed", "name": "[Other] A - 15", "source_date": 60}),
+            json!({"id": 14, "state": "completed", "sublangs": ["en"], "name": "[En] A - 15",
+                "source_date": 70}),
+            json!({"id": 15, "state": "pending", "sublangs": [], "name": "[Late] A - 15"}),
+            json!({"id": 16, "state": "completed", "sublangs": ["de"], "name": "[De] A - 15",
+                "source_date": 10}),
+        ];
+        let ids = |language| -> Vec<String> {
+            torrents(language, entries.clone())
+                .into_iter()
+                .map(|torrent| torrent.id)
+                .collect()
+        };
+        assert_eq!(ids(Language::De), ["12", "16", "13", "11"]);
+        assert_eq!(ids(Language::En), ["14", "12", "13", "11"]);
+        let listed: Vec<Value> = (100..130)
+            .map(|id| json!({"id": id, "state": "completed", "sublangs": ["de"]}))
+            .collect();
+        let crowded = torrents(Language::De, [entries.clone(), listed].concat());
+        assert_eq!(crowded.len(), MOST_TORRENTS);
+        assert!(
+            crowded
+                .iter()
+                .all(|torrent| torrent.id != "11" && torrent.id != "13")
         );
     }
 
