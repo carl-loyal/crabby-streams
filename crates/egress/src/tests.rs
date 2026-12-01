@@ -233,6 +233,8 @@ fn the_anonymous_client_accepts_only_public_https_names() {
         "https://127.0.0.1/",
         "https://[::1]/",
         "https://localhost/",
+        "https://a.localhost/",
+        "https://api.torbox.replica.localhost/",
         "https://example.org./",
     ] {
         assert!(
@@ -365,6 +367,27 @@ async fn the_anonymous_client_does_not_follow_a_redirect_to_an_address() {
     let (other, other_address) = listen(OTHER_ADDRESS).await;
     let redirect = format!(
         "HTTP/1.1 302 Found\r\nlocation: http://{other_address}/inside\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    );
+    let request = answer_once(allowed, redirect);
+    let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");
+    let response = client
+        .get(&format!("http://{allowed_address}/"))
+        .expect("valid")
+        .send()
+        .await
+        .expect("get the redirect");
+    assert_eq!(response.status(), 302);
+    request.await.expect("read the request");
+    assert_no_connection(&other).await;
+}
+
+#[tokio::test]
+async fn the_anonymous_client_does_not_follow_a_redirect_to_a_loopback_name() {
+    let (allowed, allowed_address) = listen(ALLOWED_ADDRESS).await;
+    let (other, other_address) = listen(ALLOWED_ADDRESS).await;
+    let redirect = format!(
+        "HTTP/1.1 302 Found\r\nlocation: https://{LOOPBACK_TEST_HOST}:{}/inside\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        other_address.port()
     );
     let request = answer_once(allowed, redirect);
     let client = Anonymous::for_plain_http_tests(Persona::Browser).expect("make the client");

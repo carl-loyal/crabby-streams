@@ -539,7 +539,9 @@ pub(crate) fn parse(url: &str) -> Result<Url, Error> {
 fn is_public_name<S: AsRef<str>>(host: Option<Host<S>>) -> bool {
     matches!(host, Some(Host::Domain(domain)) if {
         let domain = domain.as_ref();
-        domain.contains('.') && !domain.ends_with('.')
+        domain.contains('.')
+            && !domain.ends_with('.')
+            && (torbox::LOCAL_DOMAIN || !crate::names::is_loopback_name(domain))
     })
 }
 
