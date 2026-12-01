@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::io::Read;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -81,6 +82,7 @@ const DEAD_HOLD_SECONDS: i64 = 7 * 24 * 60 * 60;
 const PROBE_HOLD_SECONDS: i64 = 60 * 60;
 const SLOW_PROBE_HOLD_SECONDS: i64 = 10 * 60;
 const KIBIBYTE: u64 = 1024;
+const CHECK_BYTES: usize = 4 * 1024;
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -1138,10 +1140,11 @@ pub(crate) fn anilist(mapping: &Mapping, key: ItemKey) -> Option<AniList> {
     }
 }
 
-struct ProbeFailure {
+#[derive(Debug)]
+pub(crate) struct ProbeFailure {
     reason: String,
-    hold: Option<i64>,
-    expired: bool,
+    pub(crate) hold: Option<i64>,
+    pub(crate) expired: bool,
 }
 
 impl ProbeFailure {
@@ -1179,11 +1182,16 @@ fn probe<M: Upstream>(
     stop: Arc<Stop>,
     runtime: Handle,
     cause: Arc<Cause>,
+    lane: Lane,
 ) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
     let flag = stop.flag();
     let reader = Reader::new(upstream, spans, stop, runtime)
         .recording()
         .reporting(Arc::clone(&cause));
+    let reader = match lane {
+        Lane::Open => reader,
+        Lane::Warm => reader.background(),
+    };
     let demuxer = crabby_media::open(reader, flag).map_err(|error| match cause.take() {
         Some(upstream) => ProbeFailure::upstream(&upstream),
         None => ProbeFailure {
@@ -1195,17 +1203,63 @@ fn probe<M: Upstream>(
     Ok((demuxer.info(), demuxer.keyframes()))
 }
 
+fn check<M: Upstream>(
+    upstream: Arc<M>,
+    spans: Arc<Spans>,
+    stop: Arc<Stop>,
+    runtime: Handle,
+    cause: Arc<Cause>,
+) -> Result<(), ProbeFailure> {
+    let mut reader = Reader::new(upstream, spans, stop, runtime)
+        .recording()
+        .reporting(Arc::clone(&cause));
+    let mut start = [0; CHECK_BYTES];
+    reader
+        .read_exact(&mut start)
+        .map_err(|error| match cause.take() {
+            Some(upstream) => ProbeFailure::upstream(&upstream),
+            None => ProbeFailure {
+                reason: format!("the start of the file cannot be read: {error}"),
+                hold: Some(PROBE_HOLD_SECONDS),
+                expired: false,
+            },
+        })
+}
+
 async fn probed<M: Upstream>(
     upstream: Arc<M>,
     spans: Arc<Spans>,
+    lane: Lane,
 ) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
+    let read = Arc::clone(&spans);
+    limited(&read, move |stop, runtime, cause| {
+        probe(upstream, spans, stop, runtime, cause, lane)
+    })
+    .await
+}
+
+pub(crate) async fn checked<M: Upstream>(
+    upstream: Arc<M>,
+    spans: Arc<Spans>,
+) -> Result<(), ProbeFailure> {
+    let read = Arc::clone(&spans);
+    limited(&read, move |stop, runtime, cause| {
+        check(upstream, spans, stop, runtime, cause)
+    })
+    .await
+}
+
+async fn limited<T, W>(read: &Spans, work: W) -> Result<T, ProbeFailure>
+where
+    T: Send + 'static,
+    W: FnOnce(Arc<Stop>, Handle, Arc<Cause>) -> Result<T, ProbeFailure> + Send + 'static,
+{
     let stop = Stop::new();
     let _halt = Halt(Arc::clone(&stop));
     let runtime = Handle::current();
     let cause = Arc::new(Cause::default());
     let recorded = Arc::clone(&cause);
-    let read = Arc::clone(&spans);
-    let work = tokio::task::spawn_blocking(move || probe(upstream, spans, stop, runtime, recorded));
+    let work = tokio::task::spawn_blocking(move || work(stop, runtime, recorded));
     match tokio::time::timeout(PROBE_LIMIT, work).await {
         Ok(Ok(result)) => result,
         Ok(Err(error)) if error.is_cancelled() => Err(ProbeFailure::passing("the probe stopped")),
@@ -1247,12 +1301,18 @@ fn probe_spans() -> Arc<Spans> {
     Arc::new(Spans::new(media::PROBE_BYTES + INDEX_ALLOWANCE))
 }
 
+#[derive(Clone, Copy)]
+enum Lane {
+    Open,
+    Warm,
+}
+
 fn warm<M: Upstream>(upstream: Arc<M>, spans: Arc<Spans>) {
     let Ok(runtime) = Handle::try_current() else {
         return;
     };
     drop(runtime.spawn(async move {
-        if let Err(failure) = probed(upstream, spans).await {
+        if let Err(failure) = probed(upstream, spans, Lane::Warm).await {
             eprintln!(
                 "{}: the header of a known release cannot be read: {}",
                 crate::NAME,
@@ -1351,12 +1411,16 @@ async fn open_release<R: Releases>(
                 info, keyframes, ..
             }) => {
                 let spans = probe_spans();
-                warm(Arc::clone(&upstream), Arc::clone(&spans));
-                Ok((info, keyframes, spans))
+                checked(Arc::clone(&upstream), Arc::clone(&spans))
+                    .await
+                    .map(|()| {
+                        warm(Arc::clone(&upstream), Arc::clone(&spans));
+                        (info, keyframes, spans)
+                    })
             }
             None => {
                 let spans = probe_spans();
-                probed(Arc::clone(&upstream), Arc::clone(&spans))
+                probed(Arc::clone(&upstream), Arc::clone(&spans), Lane::Open)
                     .await
                     .map(|(info, keyframes)| (info, keyframes, spans))
             }

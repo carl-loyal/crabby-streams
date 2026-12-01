@@ -13,6 +13,7 @@ use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKI
 use super::{Harness, body_json, signed, text, web_header};
 use crate::external::External;
 use crate::items::{TICKS_PER_SECOND, id};
+use crate::play::checked;
 use crate::play::{Lease, Opening, Refusal, Releases, anilist};
 use crate::probes::{Probed, Probes};
 use crate::web;
@@ -2652,7 +2653,15 @@ async fn a_saved_probe_is_found_after_a_restart() {
     };
     probes.remember(&key, &probed, &spans, true, web::now());
     assert!(probes.get(&key).expect("a known probe").spans.is_some());
-    let restarted = Probes::new(Arc::clone(&store));
+    store.flush().await.expect("a flushed store");
+    let reopened = Arc::new(
+        crabby_store::Store::open(
+            &directory.join("state.sqlite"),
+            &crabby_config::credentials::Secret::from(super::STORAGE_SECRET.to_owned()),
+        )
+        .expect("open the store again"),
+    );
+    let restarted = Probes::new(reopened);
     let saved = restarted.get(&key).expect("a saved probe");
     assert_eq!(saved.info, info);
     assert_eq!(saved.keyframes, keyframes);
@@ -2674,4 +2683,39 @@ async fn a_saved_probe_is_found_after_a_restart() {
             .is_none()
     );
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_of_a_known_release_is_read_before_it_is_offered() {
+    let clip = |available, failure| {
+        Arc::new(Clip {
+            bytes: CLIP,
+            available,
+            failure,
+            fetches: Arc::new(AtomicUsize::new(0)),
+        })
+    };
+    let budget = CLIP.len() as u64;
+    let dead = checked(
+        clip(0, Failure::Dead),
+        Arc::new(crabby_pipeline::Spans::new(budget)),
+    )
+    .await
+    .expect_err("a dead link");
+    assert!(dead.hold.is_some());
+    assert!(!dead.expired);
+    let expired = checked(
+        clip(0, Failure::Expired),
+        Arc::new(crabby_pipeline::Spans::new(budget)),
+    )
+    .await
+    .expect_err("an expired link");
+    assert!(expired.expired);
+    let spans = Arc::new(crabby_pipeline::Spans::new(budget));
+    let working = clip(CLIP.len(), Failure::Dead);
+    checked(Arc::clone(&working), Arc::clone(&spans))
+        .await
+        .expect("a working link");
+    assert!(spans.bytes() > 0);
+    assert!(working.fetches.load(Ordering::SeqCst) > 0);
 }
