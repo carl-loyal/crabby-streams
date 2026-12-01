@@ -1114,6 +1114,41 @@ fn a_script_for_another_frame_rate_is_fitted_with_its_speed_and_delay() {
 }
 
 #[test]
+fn an_aligned_script_with_jitter_keeps_its_speed() {
+    const RUNS: u64 = 300;
+    const EVENTS: usize = 30;
+    const MIN_GAP_MILLIS: u64 = 500;
+    const GAP_SPREAD_MILLIS: u64 = 1_000;
+    const JITTER_MICROS: u64 = 30_000;
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |limit: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % limit
+    };
+    for _ in 0..RUNS {
+        let mut at = Duration::ZERO;
+        let starts: Vec<Duration> = (0..EVENTS)
+            .map(|_| {
+                at += Duration::from_millis(MIN_GAP_MILLIS + next(GAP_SPREAD_MILLIS));
+                at
+            })
+            .collect();
+        let reference: Vec<Duration> = starts
+            .iter()
+            .map(|&start| {
+                (start + Duration::from_micros(next(2 * JITTER_MICROS)))
+                    .saturating_sub(Duration::from_micros(JITTER_MICROS))
+            })
+            .collect();
+        let script = event_script(starts.into_iter());
+        let fit = alignment(&script, &reference);
+        assert!(!fit.is_some_and(|fit| fit.changes_speed()), "{fit:?}");
+    }
+}
+
+#[test]
 fn a_shifted_script_moves_each_line_and_drops_lines_before_the_start() {
     let script = event_script([Duration::from_millis(200), Duration::from_secs(5)].into_iter());
     let later = shifted(&script, Alignment::shift(BD_DELAY_MICROS));

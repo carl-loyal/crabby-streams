@@ -145,7 +145,7 @@ pub fn alignment(script: &Script, reference: &[Duration]) -> Option<Alignment> {
     if events < MIN_MATCHES || reference.len() < starts.len() / 2 {
         return None;
     }
-    let (_, best) = SPEEDS
+    let fits: Vec<((u64, Reverse<usize>), Alignment)> = SPEEDS
         .iter()
         .enumerate()
         .filter_map(|(index, &(numerator, denominator))| {
@@ -158,8 +158,27 @@ pub fn alignment(script: &Script, reference: &[Duration]) -> Option<Alignment> {
             let (excess, offset) = peak(&scaled, &reference, events)?;
             Some(((excess, Reverse(index)), Alignment { offset, ..speed }))
         })
+        .collect();
+    let plain = fits
+        .iter()
+        .find(|(_, fit)| !fit.changes_speed())
+        .map_or(0, |((excess, _), _)| *excess);
+    let span = starts
+        .last()
+        .zip(starts.first())
+        .map_or(0, |(last, first)| last - first);
+    let (_, best) = fits
+        .into_iter()
+        .filter(|((excess, _), fit)| {
+            !fit.changes_speed()
+                || (*excess > MIN_PEAK_RATIO * plain && drift(*fit, span) >= MIN_SHIFT_MICROS)
+        })
         .max_by_key(|(rank, _)| *rank)?;
     (best.changes_speed() || best.offset.abs() >= MIN_SHIFT_MICROS).then_some(best)
+}
+
+fn drift(fit: Alignment, span: i64) -> i64 {
+    (Alignment { offset: 0, ..fit }.apply(span) - span).abs()
 }
 
 fn moved(time: Duration, alignment: Alignment) -> Duration {
