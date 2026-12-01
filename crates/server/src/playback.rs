@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::Json;
 use axum::body::Body;
@@ -22,6 +22,7 @@ use crate::play::{Choice, Opened, Request as Remembered};
 use crate::web;
 
 const MAX_BODY: usize = 256 * 1024;
+const ASS_CODECS: [&str; 2] = ["ass", "ssa"];
 const NO_STREAM: i64 = -1;
 const SESSION_BYTES: usize = 16;
 const NO_COMPATIBLE_STREAM: &str = "NoCompatibleStream";
@@ -278,13 +279,19 @@ fn stream_dto(
     Some(dto)
 }
 
-fn attachments(info: &MediaInfo, links: &Links<'_>) -> Vec<Value> {
+fn attachments(info: &MediaInfo, links: &Links<'_>, fonts: Option<&HashSet<usize>>) -> Vec<Value> {
     info.streams
         .iter()
         .filter_map(|stream| {
             let Kind::Attachment(attachment) = &stream.kind else {
                 return None;
             };
+            if let Some(fonts) = fonts
+                && crabby_media::font_extension(attachment).is_some()
+                && !fonts.contains(&stream.index)
+            {
+                return None;
+            }
             Some(json!({
                 "Codec": stream.codec,
                 "Index": stream.index,
@@ -411,6 +418,17 @@ fn extracted(info: &MediaInfo, delivery: Option<&SubtitleDelivery>) -> Option<us
         .then_some(delivery.index)
 }
 
+fn client_script(info: &MediaInfo, delivery: Option<&SubtitleDelivery>) -> Option<usize> {
+    let delivery = delivery.filter(|delivery| {
+        delivery.method != DeliveryMethod::Encode
+            && ASS_CODECS.contains(&delivery.format.to_ascii_lowercase().as_str())
+    })?;
+    info.streams
+        .iter()
+        .any(|stream| stream.index == delivery.index && ASS_CODECS.contains(&stream.codec.as_str()))
+        .then_some(delivery.index)
+}
+
 fn keyframes_fit<M>(opened: &Opened<M>, decision: &Decision) -> bool {
     let (Some(output), Some(duration)) = (&decision.output, opened.info.duration) else {
         return true;
@@ -496,6 +514,7 @@ struct Answer<'a, M> {
     session: &'a str,
     transcodable: bool,
     external: Option<&'a Track>,
+    fonts: Option<&'a HashSet<usize>>,
 }
 
 fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
@@ -553,7 +572,7 @@ fn media_source<M: Upstream>(answer: &Answer<'_, M>) -> Value {
         "SupportsProbing": true,
         "VideoType": "VideoFile",
         "MediaStreams": streams,
-        "MediaAttachments": attachments(info, &links),
+        "MediaAttachments": attachments(info, &links, answer.fonts),
         "Formats": [],
         "Bitrate": int32(info.bit_rate),
         "RequiredHttpHeaders": {},
@@ -739,6 +758,10 @@ pub async fn playback_info<B: Backend>(
     if let Some(index) = extracted(&opened.info, decision.subtitle.as_ref()) {
         app.play.prepare_script(&opened, index);
     }
+    let fonts = match client_script(&opened.info, decision.subtitle.as_ref()) {
+        Some(index) => app.play.used_fonts(&opened, index).await,
+        None => None,
+    };
     let mut deliveries = if asked.profiled {
         deliveries(&opened.info, &request, &decision)
     } else {
@@ -771,6 +794,7 @@ pub async fn playback_info<B: Backend>(
         session: &session,
         transcodable,
         external: track.as_ref(),
+        fonts: fonts.as_ref(),
     });
     let (audio, max_bitrate) = (request.audio, request.max_bitrate);
     let subtitle = request.subtitle;

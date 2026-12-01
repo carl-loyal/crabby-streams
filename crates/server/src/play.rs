@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -87,6 +87,8 @@ const KIBIBYTE: u64 = 1024;
 const CHECK_BYTES: u64 = 4 * 1024;
 const PROBE_TAIL_BYTES: u64 = 1024 * 1024;
 const HEDGE_DELAY: Duration = Duration::from_secs(2);
+const FONT_PACK_BYTES: u64 = 48 * 1024 * 1024;
+const FONT_CHOICE_WAIT: Duration = Duration::from_secs(2);
 const RESUME_SECONDS: u64 = 25;
 const MAX_KEYFRAME_GAP: Duration = Duration::from_secs(30);
 const MIN_RESUME_BYTES: u64 = 8 * 1024 * 1024;
@@ -1867,6 +1869,7 @@ impl<R: Releases> Playback<R> {
             drop(permit);
             let failed = match opened {
                 Ok(Ok(opened)) => {
+                    warm_fonts(&opened);
                     if let Some(resume) = resume {
                         prefetch_resume(&opened, resume).await;
                     }
@@ -2550,29 +2553,75 @@ impl<R: Releases> Playback<R> {
         opened: &Arc<Opened<R::Media>>,
         index: usize,
     ) -> Result<Option<Bytes>, String> {
-        let shared = Arc::clone(opened);
-        let held = Arc::downgrade(opened);
-        let mut flight = opened.attachments.start((), async move {
-            let read = blocking(
-                shared,
-                (crabby_media::open_header, ATTACHMENT_LIMIT),
-                |demuxer, _| Ok(Arc::new(demuxer.attachments())),
-            )
-            .await;
-            if read.is_ok() {
-                tokio::spawn(async move {
-                    tokio::time::sleep(ATTACHMENT_HOLD).await;
-                    if let Some(opened) = held.upgrade() {
-                        opened.attachments.cancel(&());
-                    }
-                });
-            }
-            read
-        });
-        let attachments = flight
+        let attachments = attachment_set(opened)
             .wait()
             .await
             .unwrap_or_else(|| Err("the attachment read stopped".to_owned()))?;
         Ok(attachments.get(&index).cloned())
+    }
+
+    pub async fn used_fonts(
+        &self,
+        opened: &Arc<Opened<R::Media>>,
+        subtitle: usize,
+    ) -> Option<HashSet<usize>> {
+        if font_pack_bytes(&opened.info) <= FONT_PACK_BYTES {
+            return None;
+        }
+        let choice = async {
+            let script = self.script(opened, subtitle).await.ok()?;
+            let attachments = attachment_set(opened).wait().await?.ok()?;
+            crabby_media::used_fonts(&script, &opened.info, &attachments)
+        };
+        let used = tokio::time::timeout(FONT_CHOICE_WAIT, choice)
+            .await
+            .ok()
+            .flatten()?;
+        eprintln!(
+            "{}: the client gets {} of the attached fonts",
+            crate::NAME,
+            used.len()
+        );
+        Some(used)
+    }
+}
+
+fn font_pack_bytes(info: &MediaInfo) -> u64 {
+    info.streams
+        .iter()
+        .filter_map(|stream| match &stream.kind {
+            Kind::Attachment(attachment) if crabby_media::font_extension(attachment).is_some() => {
+                u64::try_from(attachment.size).ok()
+            }
+            _ => None,
+        })
+        .sum()
+}
+
+fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, String> {
+    let shared = Arc::clone(opened);
+    let held = Arc::downgrade(opened);
+    opened.attachments.start((), async move {
+        let read = blocking(
+            shared,
+            (crabby_media::open_header, ATTACHMENT_LIMIT),
+            |demuxer, _| Ok(Arc::new(demuxer.attachments())),
+        )
+        .await;
+        if read.is_ok() {
+            tokio::spawn(async move {
+                tokio::time::sleep(ATTACHMENT_HOLD).await;
+                if let Some(opened) = held.upgrade() {
+                    opened.attachments.cancel(&());
+                }
+            });
+        }
+        read
+    })
+}
+
+fn warm_fonts<M: Upstream>(opened: &Arc<Opened<M>>) {
+    if font_pack_bytes(&opened.info) > FONT_PACK_BYTES {
+        drop(attachment_set(opened));
     }
 }

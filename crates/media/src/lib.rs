@@ -2,6 +2,7 @@ mod align;
 mod decide;
 mod error;
 mod ffi;
+mod fonts;
 mod hls;
 mod indexed;
 mod info;
@@ -15,6 +16,8 @@ mod tracks;
 
 #[cfg(test)]
 mod choice_tests;
+#[cfg(test)]
+mod fonts_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
@@ -31,6 +34,7 @@ pub use decide::{
     primary_audio,
 };
 pub use error::Error;
+pub use fonts::{font_names, script_fonts, used_fonts};
 pub use hls::{Variant, boundaries, copy_boundaries, master_playlist, media_playlist, variant};
 pub use indexed::{Fetch, Indexed, read_text_indexed};
 pub use info::{
