@@ -342,14 +342,17 @@ pub async fn select<H: Http, C: Connect>(
     picks: Arc<[Torrent]>,
     now: i64,
 ) -> Selection {
-    let choosing = {
+    let choosing = (!picks.is_empty()).then(|| {
         let picks = Arc::clone(&picks);
         let (wanted, cour) = (title.wanted, title.anilist);
         tokio::task::spawn_blocking(move || Chosen::new(&picks, wanted, cour))
-    };
+    });
     let mut report = search(http, configured(), query, now).await;
     let mut found = std::mem::take(&mut report.found);
-    let chosen = choosing.await.unwrap_or_default();
+    let chosen = match choosing {
+        Some(task) => task.await.unwrap_or_default(),
+        None => Chosen::default(),
+    };
     let injected = seadex::absorb(seadex::candidates(&picks, &chosen), &found);
     if !injected.is_empty() {
         found = dedupe(injected.into_iter().chain(found).collect());
