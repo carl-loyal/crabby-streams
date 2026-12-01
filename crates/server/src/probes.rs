@@ -7,12 +7,15 @@ use crabby_pipeline::Spans;
 use crabby_sources::{Found, Identity, Wanted};
 use crabby_store::Store;
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const MAX_KNOWN: usize = 64;
+
+type Stored = (MediaInfo, Vec<u64>, Vec<(u64, u64)>, Vec<u64>);
 
 pub struct Probed {
     pub info: MediaInfo,
     pub keyframes: Vec<Duration>,
+    pub points: Vec<(Duration, u64)>,
     pub cues: Vec<Duration>,
     pub spans: Option<Arc<Spans>>,
 }
@@ -20,6 +23,7 @@ pub struct Probed {
 struct Known {
     info: MediaInfo,
     keyframes: Vec<Duration>,
+    points: Vec<(Duration, u64)>,
     cues: Vec<Duration>,
     spans: Weak<Spans>,
 }
@@ -65,6 +69,7 @@ impl Probes {
             return Some(Probed {
                 info: known.info.clone(),
                 keyframes: known.keyframes.clone(),
+                points: known.points.clone(),
                 cues: known.cues.clone(),
                 spans: known.spans.upgrade(),
             });
@@ -76,11 +81,14 @@ impl Probes {
                 return None;
             }
         };
-        let (info, keyframes, cues): (MediaInfo, Vec<u64>, Vec<u64>) =
-            serde_json::from_slice(&data).ok()?;
+        let (info, keyframes, points, cues): Stored = serde_json::from_slice(&data).ok()?;
         Some(Probed {
             info,
             keyframes: times(keyframes),
+            points: points
+                .into_iter()
+                .map(|(time, position)| (Duration::from_micros(time), position))
+                .collect(),
             cues: times(cues),
             spans: None,
         })
@@ -100,6 +108,7 @@ impl Probes {
                 Known {
                     info: probed.info.clone(),
                     keyframes: probed.keyframes.clone(),
+                    points: probed.points.clone(),
                     cues: probed.cues.clone(),
                     spans: Arc::downgrade(spans),
                 },
@@ -111,6 +120,11 @@ impl Probes {
         let saved = serde_json::to_vec(&(
             &probed.info,
             micros(&probed.keyframes),
+            probed
+                .points
+                .iter()
+                .map(|(time, position)| (micro(*time), *position))
+                .collect::<Vec<_>>(),
             micros(&probed.cues),
         ))
         .map_err(|error| error.to_string())
@@ -125,11 +139,12 @@ impl Probes {
     }
 }
 
+fn micro(time: Duration) -> u64 {
+    u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
+}
+
 fn micros(times: &[Duration]) -> Vec<u64> {
-    times
-        .iter()
-        .map(|time| u64::try_from(time.as_micros()).unwrap_or(u64::MAX))
-        .collect()
+    times.iter().copied().map(micro).collect()
 }
 
 fn times(micros: Vec<u64>) -> Vec<Duration> {

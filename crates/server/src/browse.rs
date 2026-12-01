@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::str::FromStr;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -16,6 +17,7 @@ use crate::app::{App, Backend, Viewer};
 use crate::items::{self, Dto, Marks, Names};
 use crate::web;
 
+const TICKS_PER_MICROSECOND: u64 = 10;
 const LATEST_LIMIT: usize = 20;
 const NEXT_UP_LIMIT: usize = 20;
 const SIMILAR_LIMIT: usize = 12;
@@ -760,6 +762,14 @@ pub async fn items<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: U
     shown_page(&params, context.listing(&params).await)
 }
 
+fn resume_position(item: &Value) -> Option<Duration> {
+    item.get("UserData")?
+        .get("PlaybackPositionTicks")?
+        .as_u64()
+        .filter(|ticks| *ticks > 0)
+        .map(|ticks| Duration::from_micros(ticks / TICKS_PER_MICROSECOND))
+}
+
 pub async fn item<B: Backend>(
     State(app): State<App<B>>,
     viewer: Viewer,
@@ -772,7 +782,8 @@ pub async fn item<B: Backend>(
     match context.resolve(key, true).await {
         Some(item) => {
             if matches!(key, ItemKey::Movie(_) | ItemKey::Episode { .. }) {
-                app.play.preload(&app.meta, key, viewer.taste());
+                app.play
+                    .preload(&app.meta, key, viewer.taste(), resume_position(&item));
             }
             Json(item).into_response()
         }

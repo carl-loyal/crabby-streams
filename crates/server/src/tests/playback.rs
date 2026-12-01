@@ -2664,6 +2664,8 @@ async fn a_saved_probe_is_found_after_a_restart() {
         .expect("a probe");
     let info = demuxer.info();
     let keyframes = demuxer.keyframes();
+    let points = demuxer.seek_points();
+    assert_eq!(points.len(), keyframes.len());
     let cues = vec![
         std::time::Duration::from_millis(1_250),
         std::time::Duration::from_secs(4),
@@ -2676,6 +2678,7 @@ async fn a_saved_probe_is_found_after_a_restart() {
     let probed = Probed {
         info: info.clone(),
         keyframes: keyframes.clone(),
+        points: points.clone(),
         cues: cues.clone(),
         spans: None,
     };
@@ -2693,6 +2696,7 @@ async fn a_saved_probe_is_found_after_a_restart() {
     let saved = restarted.get(&key).expect("a saved probe");
     assert_eq!(saved.info, info);
     assert_eq!(saved.keyframes, keyframes);
+    assert_eq!(saved.points, points);
     assert_eq!(saved.cues, cues);
     assert!(saved.spans.is_none());
     drop(spans);
@@ -2921,6 +2925,7 @@ fn file_probe(bytes: &'static [u8]) -> Probed {
     Probed {
         info: demuxer.info(),
         keyframes: demuxer.keyframes(),
+        points: demuxer.seek_points(),
         cues: demuxer.cue_starts(),
         spans: None,
     }
@@ -3010,4 +3015,49 @@ async fn a_subtitle_that_cannot_be_read_by_index_is_read_from_the_whole_file() {
         .await
         .expect("a script");
     assert!(!script.cues.is_empty());
+}
+
+#[test]
+fn a_resume_prefetch_starts_at_the_keyframe_before_the_position() {
+    use crate::play::resume_range;
+    use std::time::Duration;
+    const MEBIBYTE: u64 = 1024 * 1024;
+    let episode = 1_440_000_000;
+    let runtime = Some(Duration::from_secs(1440));
+    let points = [
+        (Duration::ZERO, 0),
+        (Duration::from_secs(600), 500_000_000),
+        (Duration::from_secs(610), 510_000_000),
+    ];
+    assert_eq!(
+        resume_range(episode, runtime, &points, Duration::from_secs(605)),
+        Some(500_000_000..525_000_000)
+    );
+    assert_eq!(
+        resume_range(episode, runtime, &points, Duration::from_secs(610)),
+        Some(510_000_000..535_000_000)
+    );
+    let remux = 60_000_000_000;
+    assert_eq!(
+        resume_range(remux, runtime, &points, Duration::from_secs(605)),
+        Some(500_000_000..500_000_000 + 32 * MEBIBYTE)
+    );
+    let small = 510_000_000 + MEBIBYTE;
+    assert_eq!(
+        resume_range(
+            small,
+            Some(Duration::from_secs(100_000)),
+            &points,
+            Duration::from_secs(700)
+        ),
+        Some(510_000_000..small)
+    );
+    assert_eq!(
+        resume_range(episode, None, &points, Duration::from_secs(605)),
+        None
+    );
+    assert_eq!(
+        resume_range(episode, runtime, &points[1..], Duration::from_secs(5)),
+        None
+    );
 }

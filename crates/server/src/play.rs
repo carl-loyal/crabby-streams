@@ -86,6 +86,10 @@ const SLOW_PROBE_HOLD_SECONDS: i64 = 10 * 60;
 const KIBIBYTE: u64 = 1024;
 const CHECK_BYTES: u64 = 4 * 1024;
 const PROBE_TAIL_BYTES: u64 = 1024 * 1024;
+const RESUME_SECONDS: u64 = 25;
+const MIN_RESUME_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_RESUME_BYTES: u64 = 32 * 1024 * 1024;
+const RESUME_FETCH_LIMIT: Duration = Duration::from_secs(60);
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -374,6 +378,7 @@ pub struct Opened<M> {
     pub spans: Arc<Spans>,
     pub info: MediaInfo,
     pub keyframes: Vec<Duration>,
+    points: Vec<(Duration, u64)>,
     pub cues: Arc<[Duration]>,
     pub original_language: Option<String>,
     pub anime: bool,
@@ -1306,6 +1311,7 @@ fn probe<M: Upstream>(
     Ok(Probed {
         info: demuxer.info(),
         keyframes: demuxer.keyframes(),
+        points: demuxer.seek_points(),
         cues: demuxer.cue_starts(),
         spans: None,
     })
@@ -1386,7 +1392,61 @@ fn open_wait() -> Duration {
 }
 
 fn probe_spans() -> Arc<Spans> {
-    Arc::new(Spans::new(media::PROBE_BYTES + INDEX_ALLOWANCE))
+    Arc::new(Spans::new(
+        media::PROBE_BYTES + INDEX_ALLOWANCE + MAX_RESUME_BYTES,
+    ))
+}
+
+pub(crate) fn resume_range(
+    size: u64,
+    duration: Option<Duration>,
+    points: &[(Duration, u64)],
+    resume: Duration,
+) -> Option<Range<u64>> {
+    let seconds = duration?.as_secs();
+    if seconds == 0 {
+        return None;
+    }
+    let before = points.partition_point(|(time, _)| *time <= resume);
+    let (_, start) = *points.get(before.checked_sub(1)?)?;
+    let length = u128::from(size) * u128::from(RESUME_SECONDS) / u128::from(seconds);
+    let length = u64::try_from(length).map_or(MAX_RESUME_BYTES, |length| {
+        length.clamp(MIN_RESUME_BYTES, MAX_RESUME_BYTES)
+    });
+    let end = start.saturating_add(length).min(size);
+    (start < end).then_some(start..end)
+}
+
+async fn prefetch_resume<M: Upstream>(opened: &Opened<M>, resume: Duration) {
+    let Some(range) = resume_range(
+        opened.upstream.size(),
+        opened.info.duration,
+        &opened.points,
+        resume,
+    ) else {
+        return;
+    };
+    let length = range.end - range.start;
+    let mut feed = Feed::start_with_priority(
+        Arc::clone(&opened.upstream),
+        Some(Arc::clone(&opened.spans)),
+        (range.start, range.end),
+        length,
+        Priority::Background,
+    );
+    let fill = async {
+        while let Some(Ok(chunk)) = feed.recv().await {
+            if !opened.spans.insert(chunk.offset, chunk.data) {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(RESUME_FETCH_LIMIT, fill)
+        .await
+        .is_err()
+    {
+        eprintln!("{}: the resume point was not fetched in time", crate::NAME);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1493,12 +1553,14 @@ async fn open_release<R: Releases>(
             Some(Probed {
                 info,
                 keyframes,
+                points,
                 cues,
                 spans: Some(spans),
             }) => Ok((
                 Probed {
                     info,
                     keyframes,
+                    points,
                     cues,
                     spans: None,
                 },
@@ -1528,6 +1590,7 @@ async fn open_release<R: Releases>(
                 let Probed {
                     info,
                     keyframes,
+                    points,
                     cues,
                     ..
                 } = probed;
@@ -1539,6 +1602,7 @@ async fn open_release<R: Releases>(
                     spans,
                     info,
                     keyframes,
+                    points,
                     cues: cues.into(),
                     original_language,
                     anime,
@@ -1601,6 +1665,7 @@ impl<R: Releases> Playback<R> {
         meta: &Arc<Meta<S>>,
         key: ItemKey,
         taste: Taste,
+        resume: Option<Duration>,
     ) -> bool {
         let now = crate::web::now();
         if lock(&self.preload_failures)
@@ -1620,7 +1685,12 @@ impl<R: Releases> Playback<R> {
                 tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
                     .await;
             let failed = match opened {
-                Ok(Ok(_)) => None,
+                Ok(Ok(opened)) => {
+                    if let Some(resume) = resume {
+                        prefetch_resume(&opened, resume).await;
+                    }
+                    None
+                }
                 Ok(Err(error)) => Some(error),
                 Err(_) => Some(SLOW_OPEN.to_owned()),
             };

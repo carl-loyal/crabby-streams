@@ -196,10 +196,13 @@ impl Demuxer {
             })
             .flat_map(|stream| {
                 let base = stream.time_base();
-                ffi::keyframes(&stream).0.into_iter().map(move |timestamp| {
-                    let micros = timestamp.rescale(base, MICROSECONDS).saturating_sub(offset);
-                    Duration::from_micros(u64::try_from(micros).unwrap_or(0))
-                })
+                ffi::keyframes(&stream)
+                    .0
+                    .into_iter()
+                    .map(move |(timestamp, _)| {
+                        let micros = timestamp.rescale(base, MICROSECONDS).saturating_sub(offset);
+                        Duration::from_micros(u64::try_from(micros).unwrap_or(0))
+                    })
             })
             .collect();
         starts.sort_unstable();
@@ -209,6 +212,28 @@ impl Demuxer {
     }
 
     pub fn keyframes(&self) -> Vec<Duration> {
+        let mut frames: Vec<Duration> = self
+            .keyframe_entries()
+            .into_iter()
+            .map(|(time, _)| time)
+            .collect();
+        frames.sort_unstable();
+        frames.dedup();
+        frames
+    }
+
+    pub fn seek_points(&self) -> Vec<(Duration, u64)> {
+        let mut points: Vec<(Duration, u64)> = self
+            .keyframe_entries()
+            .into_iter()
+            .filter_map(|(time, position)| Some((time, u64::try_from(position).ok()?)))
+            .collect();
+        points.sort_unstable();
+        points.dedup_by_key(|(time, _)| *time);
+        points
+    }
+
+    fn keyframe_entries(&self) -> Vec<(Duration, i64)> {
         let Some(stream) = self.input.streams().find(|stream| {
             stream.parameters().medium() == Type::Video
                 && !stream.disposition().contains(Disposition::ATTACHED_PIC)
@@ -224,19 +249,19 @@ impl Demuxer {
             .map(|earliest| presentation.saturating_sub(earliest))
             .filter(|shift| *shift >= 0 && shift.rescale(base, MICROSECONDS) <= MAX_REORDER_MICROS)
             .unwrap_or(0);
-        let mut frames: Vec<Duration> = entries
+        entries
             .into_iter()
-            .map(|timestamp| {
+            .map(|(timestamp, position)| {
                 let micros = timestamp
                     .saturating_add(reorder)
                     .rescale(base, MICROSECONDS)
                     .saturating_sub(offset);
-                Duration::from_micros(u64::try_from(micros).unwrap_or(0))
+                (
+                    Duration::from_micros(u64::try_from(micros).unwrap_or(0)),
+                    position,
+                )
             })
-            .collect();
-        frames.sort_unstable();
-        frames.dedup();
-        frames
+            .collect()
     }
 
     pub fn attachment(&self, index: usize) -> Option<Vec<u8>> {

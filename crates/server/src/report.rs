@@ -299,7 +299,7 @@ fn preload_next<B: Backend>(
     let taste = viewer.taste();
     tokio::spawn(async move {
         if let Some(next) = meta.following(show, season, episode, language, now).await
-            && !playback.preload(&meta, next.key(), taste)
+            && !playback.preload(&meta, next.key(), taste, None)
         {
             play.return_next_preload();
         }
