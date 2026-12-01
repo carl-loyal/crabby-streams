@@ -1302,7 +1302,7 @@ fn large_feeds_parse_in_linear_time() {
         "<rss><channel>{}</channel></rss>",
         item.repeat(FEED_BYTES / item.len())
     );
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     assert!(parse(&feed, Feed::Torznab, Route::Indexer(0), "x", NOW).is_ok());
     let text = "&".repeat(FEED_BYTES);
     assert_eq!(crate::xml::decode(&text).len(), FEED_BYTES);
@@ -1958,6 +1958,64 @@ async fn idle_removal_adopts_the_id_of_an_unfinished_queued_download() {
         .expect("read")
         .expect("the adopted download");
     assert_eq!(adopted.used_at, NOW);
+}
+
+#[tokio::test]
+async fn idle_removal_reads_the_download_list_again_for_a_queued_download() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let lists = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&lists);
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                data(json!([]))
+            } else {
+                data(json!([{"id": 88, "hash": HASH, "download_present": false, "files": []}]))
+            }
+        } else if url.ends_with("torrents/mylist") {
+            data(json!({"id": 88, "hash": HASH, "download_present": false, "files": []}))
+        } else if url.ends_with("checkcached") {
+            data(json!([]))
+        } else {
+            reply(404, "")
+        }
+    });
+    store
+        .add_download(DownloadKind::Torrent, -5, HASH, NOW)
+        .await
+        .expect("added");
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let mut releases = vec![found("Show", Identity::Torrent(hash()))];
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    let idle = NOW + i64::try_from(torbox::IDLE_REMOVAL.as_secs()).expect("seconds") + 1;
+    assert_eq!(resolver.remove_idle(idle).await, Ok(0));
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, 88)
+            .expect("read")
+            .is_some()
+    );
+    assert_eq!(lists.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_download_list_asked_before_a_removal_is_not_kept() {
+    let kind = DownloadKind::Torrent;
+    let empty: Arc<[Download]> = Arc::from(Vec::new());
+    let mut listings = crate::resolve::Listings::default();
+    let asked = tokio::time::Instant::now();
+    listings.forget(kind);
+    listings.keep(kind, asked, &empty);
+    assert!(!listings.known.contains_key(&kind));
+    let later = tokio::time::Instant::now() + Duration::from_millis(1);
+    listings.keep(kind, later, &empty);
+    listings.keep(kind, later - Duration::from_micros(1), &empty);
+    assert_eq!(
+        listings.known.get(&kind).map(|listing| listing.at),
+        Some(later)
+    );
 }
 
 #[tokio::test]

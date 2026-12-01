@@ -30,9 +30,42 @@ pub(crate) const UNFINISHED_HOLD_SECONDS: i64 = 24 * SECONDS_PER_HOUR;
 const MAX_TOUCHED: usize = 4096;
 const LISTING_REUSE: Duration = Duration::from_secs(30);
 
-struct Listing {
-    at: Instant,
+pub(crate) struct Listing {
+    pub(crate) at: Instant,
     downloads: Arc<[Download]>,
+}
+
+#[derive(Default)]
+pub(crate) struct Listings {
+    pub(crate) known: HashMap<DownloadKind, Listing>,
+    forgotten: HashMap<DownloadKind, Instant>,
+}
+
+impl Listings {
+    pub(crate) fn keep(&mut self, kind: DownloadKind, asked: Instant, downloads: &Arc<[Download]>) {
+        let forgotten_since = self
+            .forgotten
+            .get(&kind)
+            .is_some_and(|forgotten| *forgotten >= asked);
+        let newer_known = self
+            .known
+            .get(&kind)
+            .is_some_and(|listing| listing.at > asked);
+        if !forgotten_since && !newer_known {
+            self.known.insert(
+                kind,
+                Listing {
+                    at: asked,
+                    downloads: Arc::clone(downloads),
+                },
+            );
+        }
+    }
+
+    pub(crate) fn forget(&mut self, kind: DownloadKind) {
+        self.known.remove(&kind);
+        self.forgotten.insert(kind, Instant::now());
+    }
 }
 
 pub enum Resolved<C: Connect> {
@@ -70,7 +103,7 @@ pub struct Resolver<H, C: Connect = NewsServer> {
     links: Links,
     nzb_keys: NzbKeys,
     touched: Mutex<HashMap<Identity, i64>>,
-    listings: Mutex<HashMap<DownloadKind, Listing>>,
+    listings: Mutex<Listings>,
     poll: Duration,
     direct: Option<Arc<Pool<C>>>,
 }
@@ -84,7 +117,7 @@ impl<H: Http> Resolver<H> {
             links: Links::new(cache::LINK_ENTRIES),
             nzb_keys: NzbKeys::default(),
             touched: Mutex::new(HashMap::new()),
-            listings: Mutex::new(HashMap::new()),
+            listings: Mutex::new(Listings::default()),
             poll: POLL_INTERVAL,
             direct: None,
         }
@@ -117,23 +150,19 @@ impl<H: Http, C: Connect> Resolver<H, C> {
     fn fresh_listing(&self, kind: DownloadKind) -> Option<Arc<[Download]>> {
         let listings = self.listings.lock().unwrap_or_else(PoisonError::into_inner);
         listings
+            .known
             .get(&kind)
             .filter(|listing| listing.at.elapsed() < LISTING_REUSE)
             .map(|listing| Arc::clone(&listing.downloads))
     }
 
     async fn refreshed_listing(&self, kind: DownloadKind) -> Result<Arc<[Download]>, Error> {
+        let asked = Instant::now();
         let downloads: Arc<[Download]> = self.torbox.downloads(kind).await?.into();
         self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                kind,
-                Listing {
-                    at: Instant::now(),
-                    downloads: Arc::clone(&downloads),
-                },
-            );
+            .keep(kind, asked, &downloads);
         Ok(downloads)
     }
 
@@ -148,7 +177,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&kind);
+            .forget(kind);
     }
 
     pub async fn mark_cached(&self, found: &mut [Found]) -> Result<(), Error> {
@@ -286,7 +315,11 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         };
         let download = self.ready(kind, id, wait).await?;
         let file = pick(&download.files, wanted, found.filename.as_deref()).ok_or(Error::NoFile)?;
-        let url = self.torbox.link(kind, id, file.id).await?;
+        let url = self
+            .torbox
+            .link(kind, id, file.id)
+            .await
+            .inspect_err(|_| self.forget_listing(kind))?;
         self.store.use_download(kind, id, now).await?;
         let link = Link {
             url,
@@ -538,7 +571,10 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                 }
                 Some(download) if download.ready => return Ok(download),
                 Some(_) => {}
-                None => return Err(Error::Gone),
+                None => {
+                    self.forget_listing(kind);
+                    return Err(Error::Gone);
+                }
             }
             if Instant::now() + self.poll > until {
                 return Err(Error::Timeout);
