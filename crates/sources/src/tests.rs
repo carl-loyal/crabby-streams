@@ -2031,6 +2031,34 @@ fn a_download_list_asked_before_a_removal_is_not_kept() {
 }
 
 #[tokio::test]
+async fn a_failed_link_request_keeps_the_download_list() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            data(
+                json!([{"id": 5, "hash": HASH, "download_finished": true, "files": torrent_files()}]),
+            )
+        } else if url.ends_with("requestdl") {
+            reply(502, "")
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store());
+    let release = found("Show", Identity::Torrent(hash()));
+    for _ in 0..2 {
+        assert!(
+            resolver
+                .resolve(&release, Wanted::Movie, NOW)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(mock.count("torrents/mylist"), 1);
+}
+
+#[tokio::test]
 async fn a_refused_link_reads_the_download_list_again() {
     let directory = TestDirectory::new();
     let mock = Mock::new(|call| {
