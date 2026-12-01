@@ -127,7 +127,7 @@ fn media(format: &str, bit_rate: u64, streams: Vec<StreamInfo>) -> MediaInfo {
 }
 
 const MKV: &str = "matroska,webm";
-const MAX_TEXT_READS: u32 = 60;
+const TEST_TEXT_READS: u32 = 60;
 const MP4: &str = "mov,mp4,m4a,3gp,3g2,mj2";
 
 #[test]
@@ -573,8 +573,8 @@ fn a_text_subtitle_with_too_many_reads_is_burned_in() {
         )
         .expect("playable")
     };
-    let many = info(MAX_TEXT_READS + 1);
-    let burned = with(&many, Some(MAX_TEXT_READS));
+    let many = info(TEST_TEXT_READS + 1);
+    let burned = with(&many, Some(TEST_TEXT_READS));
     assert_eq!(burned.method, Method::Transcode);
     assert_eq!(burned.reasons, vec![Reason::SubtitleCodecNotSupported]);
     assert_eq!(
@@ -587,7 +587,7 @@ fn a_text_subtitle_with_too_many_reads_is_burned_in() {
         unlimited.subtitle.expect("a delivery").method,
         DeliveryMethod::External
     );
-    let few = with(&info(MAX_TEXT_READS), Some(MAX_TEXT_READS));
+    let few = with(&info(TEST_TEXT_READS), Some(TEST_TEXT_READS));
     assert_eq!(few.method, Method::DirectPlay);
     assert_eq!(
         few.subtitle.expect("a delivery").method,
@@ -607,7 +607,7 @@ fn a_slow_text_subtitle_stays_external_when_the_client_cannot_transcode() {
             StreamInfo {
                 kind: Kind::Subtitle(Subtitle {
                     text: true,
-                    reads: Some(MAX_TEXT_READS + 1),
+                    reads: Some(TEST_TEXT_READS + 1),
                 }),
                 ..subtitle(2, "ass", "eng", true)
             },
@@ -617,7 +617,7 @@ fn a_slow_text_subtitle_stays_external_when_the_client_cannot_transcode() {
         &info,
         &Request {
             subtitle: Some(2),
-            max_text_reads: Some(MAX_TEXT_READS),
+            max_text_reads: Some(TEST_TEXT_READS),
             allow: Allow {
                 transcode: false,
                 ..Allow::default()

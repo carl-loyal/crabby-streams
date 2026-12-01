@@ -2983,3 +2983,31 @@ async fn a_read_by_index_never_reads_the_whole_file() {
     .expect("a finished read");
     assert!(matches!(read, Ok(None)), "{read:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtitle_that_cannot_be_read_by_index_is_read_from_the_whole_file() {
+    let client = Client::new().await;
+    let (session, _) = client
+        .session(ItemKey::Movie(ARRIVAL), &direct_profile())
+        .await;
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("a session");
+    if let Some(mut running) = play.opened.scripts.get(&SUBTITLE_INDEX) {
+        running.wait().await;
+    }
+    let mut unusable = play
+        .opened
+        .scripts
+        .renew(SUBTITLE_INDEX, |_| false, async { Ok(None) });
+    assert!(matches!(unusable.wait().await, Some(Ok(None))));
+    let script = client
+        .harness
+        .play
+        .script(&play.opened, SUBTITLE_INDEX)
+        .await
+        .expect("a script");
+    assert!(!script.cues.is_empty());
+}
