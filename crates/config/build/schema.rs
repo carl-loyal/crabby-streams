@@ -273,6 +273,8 @@ pub struct Subtitles {
 pub struct SubtitleSource {
     pub enabled: bool,
     pub url: String,
+    #[serde(default)]
+    pub storage_url: Option<String>,
     pub concurrent_requests: u32,
     #[serde(default)]
     pub requests_per_second: Option<u32>,

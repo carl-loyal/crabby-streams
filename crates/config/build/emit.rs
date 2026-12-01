@@ -161,7 +161,8 @@ fn addons(addons: &[Addon]) -> String {
 
 fn subtitle_source(source: &SubtitleSource) -> String {
     format!(
-        "crate::SubtitleSource {{ enabled: {}, url: {:?}, limits: crate::SubtitleLimits {{ \
+        "crate::SubtitleSource {{ enabled: {}, url: {:?}, storage_url: {:?}, \
+         limits: crate::SubtitleLimits {{ \
          concurrent_requests: {}, requests_per_second: {:?}, requests_per_minute: {:?}, \
          requests_per_hour: {:?}, requests_per_day: {:?}, downloads_per_day: {:?} }} }}",
         source.enabled,
@@ -169,6 +170,13 @@ fn subtitle_source(source: &SubtitleSource) -> String {
             .expect("the check accepted the URL")
             .as_str()
             .trim_end_matches('/'),
+        source.storage_url.as_deref().map(|storage| {
+            Url::parse(storage)
+                .expect("the check accepted the URL")
+                .as_str()
+                .trim_end_matches('/')
+                .to_owned()
+        }),
         source.concurrent_requests,
         source.requests_per_second,
         source.requests_per_minute,

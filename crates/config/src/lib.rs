@@ -40,6 +40,7 @@ pub struct SubtitleLimits {
 pub struct SubtitleSource {
     pub enabled: bool,
     pub url: &'static str,
+    pub storage_url: Option<&'static str>,
     pub limits: SubtitleLimits,
 }
 

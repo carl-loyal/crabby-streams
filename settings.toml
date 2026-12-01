@@ -184,6 +184,7 @@ requests-per-minute = 60
 [subtitles.tsukihime]
 enabled = true
 url = "https://api.tsukihime.org/v1"
+storage-url = "https://storage.tsukihime.org"
 concurrent-requests = 2
 requests-per-second = 4
 requests-per-minute = 120

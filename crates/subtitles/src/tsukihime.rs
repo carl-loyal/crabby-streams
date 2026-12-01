@@ -19,7 +19,6 @@ use crate::service::{BoxFuture, Candidate, Provider, Query, SourceName, join_all
 use crate::values::{is_falsy, is_set, text};
 use crate::video::{Kind, Video};
 
-const STORAGE_BASE: &str = "https://storage.tsukihime.org";
 const NATIVE_STORAGE_PATH: &str = "attach";
 const ANIMETOSHO_STORAGE_PATH: &str = "tosho/attach";
 const MOST_TORRENTS: usize = 20;
@@ -63,6 +62,7 @@ static SIGNS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(SIGNS_MARKER
 pub struct TsukiHime {
     client: Anonymous,
     base: &'static str,
+    storage: &'static str,
     limits: Limits,
 }
 
@@ -507,7 +507,7 @@ fn candidates_of(
     found
 }
 
-fn storage_url(id: &str) -> Option<String> {
+fn storage_url(base: &str, id: &str) -> Option<String> {
     let mut parts = id.splitn(3, ID_SEPARATOR);
     let (torrent, storage, attachment) = (parts.next()?, parts.next()?, parts.next()?);
     let storage = [NATIVE_STORAGE_PATH, ANIMETOSHO_STORAGE_PATH]
@@ -517,9 +517,7 @@ fn storage_url(id: &str) -> Option<String> {
         return None;
     }
     let attachment: u64 = attachment.parse().ok()?;
-    Some(format!(
-        "{STORAGE_BASE}/{storage}/{attachment:08X}/{attachment}.xz"
-    ))
+    Some(format!("{base}/{storage}/{attachment:08X}/{attachment}.xz"))
 }
 
 fn refusal_pause(status: StatusCode, header: Option<Duration>) -> Option<Duration> {
@@ -531,6 +529,7 @@ impl TsukiHime {
         Ok(Self {
             client: Anonymous::new(Persona::SubtitleManager(SubtitleHeaders::ProductOnly))?,
             base: settings.url,
+            storage: settings.storage_url.unwrap_or_default(),
             limits: Limits::new(settings.limits),
         })
     }
@@ -663,7 +662,7 @@ impl TsukiHime {
     }
 
     async fn fetch(&self, candidate: &Candidate, video: &Video) -> Result<Subtitle, Error> {
-        let url = storage_url(&candidate.id).ok_or(Error::Response(INVALID_ID))?;
+        let url = storage_url(self.storage, &candidate.id).ok_or(Error::Response(INVALID_ID))?;
         let response = self.send(true, &url).await?;
         let bytes = self.noticed(
             response
@@ -1333,18 +1332,22 @@ mod tests {
 
     #[test]
     fn the_storage_url_follows_the_attachment_id() {
+        let base = crabby_config::subtitles::TSUKIHIME
+            .storage_url
+            .expect("a storage address");
+        assert_eq!(base, "https://storage.tsukihime.org");
         assert_eq!(
-            storage_url("7:attach:906").as_deref(),
+            storage_url(base, "7:attach:906").as_deref(),
             Some("https://storage.tsukihime.org/attach/0000038A/906.xz")
         );
         assert_eq!(
-            storage_url("7:tosho/attach:16").as_deref(),
+            storage_url(base, "7:tosho/attach:16").as_deref(),
             Some("https://storage.tsukihime.org/tosho/attach/00000010/16.xz")
         );
-        assert_eq!(storage_url("7:other:16"), None);
-        assert_eq!(storage_url("7:attach:+16"), None);
-        assert_eq!(storage_url("../7:attach:16"), None);
-        assert_eq!(storage_url("7:attach"), None);
+        assert_eq!(storage_url(base, "7:other:16"), None);
+        assert_eq!(storage_url(base, "7:attach:+16"), None);
+        assert_eq!(storage_url(base, "../7:attach:16"), None);
+        assert_eq!(storage_url(base, "7:attach"), None);
     }
 
     #[test]

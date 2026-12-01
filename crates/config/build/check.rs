@@ -948,16 +948,30 @@ fn check_subtitles(problems: &mut Problems, settings: &Settings) {
     ] {
         check_subtitle_source(problems, &format!("subtitles.{name}"), source);
     }
+    problems.require(
+        subtitles.tsukihime.storage_url.is_some(),
+        "subtitles.tsukihime.storage-url",
+        "is missing",
+    );
 }
 
 fn check_subtitle_source(problems: &mut Problems, key: &str, source: &SubtitleSource) {
-    if let Some(url) = problems.outbound_url(&format!("{key}.url"), &source.url) {
-        let host = url.host_str().unwrap_or_default();
-        problems.require(
-            !is_torbox_host(host),
-            &format!("{key}.url"),
-            format!("{host:?} is a TorBox host"),
-        );
+    let urls = [
+        ("url", Some(&source.url)),
+        ("storage-url", source.storage_url.as_ref()),
+    ];
+    for (name, value) in urls {
+        let Some(value) = value else {
+            continue;
+        };
+        if let Some(url) = problems.outbound_url(&format!("{key}.{name}"), value) {
+            let host = url.host_str().unwrap_or_default();
+            problems.require(
+                !is_torbox_host(host),
+                &format!("{key}.{name}"),
+                format!("{host:?} is a TorBox host"),
+            );
+        }
     }
     problems.bounded(
         &format!("{key}.concurrent-requests"),
