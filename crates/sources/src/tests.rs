@@ -3005,6 +3005,7 @@ const SECOND_COUR_TMDB_EPISODE: u16 = COUR_EPISODES + SECOND_COUR_EPISODE;
 const SEADEX_FILE_BYTES: u64 = GIGABYTE;
 const REMUX_BYTES: u64 = 4 * GIGABYTE;
 const PICKED_FILE: &str = "[Picked] Example Anime - 02 (BD 1080p HEVC FLAC) [ABCD1234].mkv";
+const PICKED_OTHER_FILE: &str = "[Picked] Example Anime - 03 (BD 1080p HEVC FLAC) [ABCD1234].mkv";
 
 fn seadex_files(group: &str, numbers: std::ops::RangeInclusive<u16>) -> Vec<seadex::File> {
     numbers
@@ -3057,10 +3058,13 @@ fn second_cour() -> Title {
 }
 
 fn injected(torrents: &[seadex::Torrent], title: &Title) -> Vec<String> {
-    crate::seadex::candidates(torrents, title.wanted, title.anilist)
-        .into_iter()
-        .map(|item| item.title)
-        .collect()
+    crate::seadex::candidates(
+        torrents,
+        &crate::seadex::Chosen::new(torrents, title.wanted, title.anilist),
+    )
+    .into_iter()
+    .map(|item| item.title)
+    .collect()
 }
 
 #[test]
@@ -3211,7 +3215,10 @@ fn a_fitting_seadex_pick_is_ranked_before_a_remux() {
         true,
         seadex_files("Picked", 1..=COUR_EPISODES),
     )];
-    let mut found = crate::seadex::candidates(&torrents, title.wanted, title.anilist);
+    let mut found = crate::seadex::candidates(
+        &torrents,
+        &crate::seadex::Chosen::new(&torrents, title.wanted, title.anilist),
+    );
     found.push(remux());
     let ranked = order(found.clone(), &title, &profile, false, &torrents);
     assert_eq!(
@@ -3232,10 +3239,13 @@ fn a_fitting_seadex_pick_is_ranked_before_a_remux() {
 
     let dub = dub_profile(&title);
     let ranked = order(
-        crate::seadex::candidates(&torrents, title.wanted, title.anilist)
-            .into_iter()
-            .chain(std::iter::once(remux()))
-            .collect(),
+        crate::seadex::candidates(
+            &torrents,
+            &crate::seadex::Chosen::new(&torrents, title.wanted, title.anilist),
+        )
+        .into_iter()
+        .chain(std::iter::once(remux()))
+        .collect(),
         &title,
         &dub,
         false,
@@ -3273,7 +3283,10 @@ fn an_indexer_copy_of_a_seadex_pick_keeps_the_episode_file() {
     )];
     let listed = sized(BATCH_TITLE, HASH, SEASON_BYTES, true);
     let injected = crate::seadex::absorb(
-        crate::seadex::candidates(&torrents, title.wanted, title.anilist),
+        crate::seadex::candidates(
+            &torrents,
+            &crate::seadex::Chosen::new(&torrents, title.wanted, title.anilist),
+        ),
         std::slice::from_ref(&listed),
     );
     let merged = crate::search::dedupe(injected.into_iter().chain([listed, remux()]).collect());
@@ -3290,7 +3303,10 @@ fn an_indexer_copy_of_a_seadex_pick_keeps_the_episode_file() {
     other_index.file_index = Some(3);
     for listed in [other_file, other_index] {
         let injected = crate::seadex::absorb(
-            crate::seadex::candidates(&torrents, title.wanted, title.anilist),
+            crate::seadex::candidates(
+                &torrents,
+                &crate::seadex::Chosen::new(&torrents, title.wanted, title.anilist),
+            ),
             &[listed],
         );
         assert!(injected.is_empty());
@@ -3314,12 +3330,12 @@ fn a_seadex_lookup_keeps_the_file_choice_for_each_item() {
             seadex_files("Picked", 1..=COUR_EPISODES),
         ),
     ];
-    let lookup = crate::seadex::Lookup::new(&torrents, title.wanted, title.anilist);
+    let chosen = crate::seadex::Chosen::new(&torrents, title.wanted, title.anilist);
+    let lookup = crate::seadex::Lookup::new(&torrents, &chosen);
     let mut chosen = sized(BATCH_TITLE, HASH, SEASON_BYTES, true);
     chosen.filename = Some(PICKED_FILE.to_owned());
     let mut other_file = chosen.clone();
-    other_file.filename =
-        Some("[Picked] Example Anime - 03 (BD 1080p HEVC FLAC) [ABCD1234].mkv".to_owned());
+    other_file.filename = Some(PICKED_OTHER_FILE.to_owned());
     let mut no_file = chosen.clone();
     no_file.filename = None;
     let unknown = sized(BATCH_TITLE, OTHER_HASH, SEASON_BYTES, true);
@@ -3351,6 +3367,30 @@ fn a_seadex_lookup_keeps_the_file_choice_for_each_item() {
     assert!(lookup.by_release(Some("Picked"), whole + 1).is_none());
     assert!(lookup.by_release(Some("Picked"), 0).is_none());
     assert!(lookup.by_release(None, whole).is_none());
+}
+
+#[test]
+fn no_file_choice_gives_no_seadex_candidate_and_no_known_file() {
+    let title = second_cour();
+    let torrents = [pick_torrent(
+        Some(HASH),
+        "Picked",
+        true,
+        seadex_files("Picked", 1..=COUR_EPISODES),
+    )];
+    let chosen = crate::seadex::Chosen::default();
+    assert!(crate::seadex::candidates(&torrents, &chosen).is_empty());
+    let lookup = crate::seadex::Lookup::new(&torrents, &chosen);
+    let mut item = sized(BATCH_TITLE, HASH, SEASON_BYTES, true);
+    item.filename = Some(PICKED_FILE.to_owned());
+    let found = lookup
+        .by_hash(&item)
+        .map(|(torrent, holds)| (torrent.group.as_str(), holds));
+    assert_eq!(found, Some(("Picked", false)));
+    let complete = crate::seadex::Chosen::new(&torrents, title.wanted, title.anilist);
+    let offered = crate::seadex::candidates(&torrents, &complete);
+    let names: Vec<&str> = offered.iter().map(|item| item.title.as_str()).collect();
+    assert_eq!(names, [PICKED_FILE]);
 }
 
 #[test]

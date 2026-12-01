@@ -1,4 +1,3 @@
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -297,7 +296,7 @@ fn names_tmdb_number(files: &[RemoteFile], wanted: Wanted, number: u16) -> bool 
     episode_files(files).any(|(_, numbers)| tmdb.iter().any(|tmdb| numbers.contains(tmdb)))
 }
 
-pub(crate) fn file_for(torrent: &Torrent, wanted: Wanted, cour: Option<AniList>) -> Option<&File> {
+fn file_position(torrent: &Torrent, wanted: Wanted, cour: Option<AniList>) -> Option<usize> {
     let files = remote_files(torrent);
     let chosen = match (wanted, cour) {
         (Wanted::Movie, _) => feature(&files)?,
@@ -315,7 +314,29 @@ pub(crate) fn file_for(torrent: &Torrent, wanted: Wanted, cour: Option<AniList>)
         },
         (Wanted::Episode { .. }, _) => pick(&files, wanted, None)?,
     };
-    torrent.files.get(usize::try_from(chosen.id).ok()?)
+    let position = usize::try_from(chosen.id).ok()?;
+    (position < torrent.files.len()).then_some(position)
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Chosen {
+    positions: Vec<Option<usize>>,
+}
+
+impl Chosen {
+    pub(crate) fn new(torrents: &[Torrent], wanted: Wanted, cour: Option<AniList>) -> Self {
+        Self {
+            positions: torrents
+                .iter()
+                .map(|torrent| file_position(torrent, wanted, cour))
+                .collect(),
+        }
+    }
+
+    fn file<'a>(&self, torrents: &'a [Torrent], position: usize) -> Option<&'a File> {
+        let file = (*self.positions.get(position)?)?;
+        torrents.get(position)?.files.get(file)
+    }
 }
 
 fn feature(files: &[RemoteFile]) -> Option<&RemoteFile> {
@@ -333,16 +354,13 @@ fn feature(files: &[RemoteFile]) -> Option<&RemoteFile> {
     }
 }
 
-pub(crate) fn candidates(
-    torrents: &[Torrent],
-    wanted: Wanted,
-    cour: Option<AniList>,
-) -> Vec<Found> {
+pub(crate) fn candidates(torrents: &[Torrent], chosen: &Chosen) -> Vec<Found> {
     torrents
         .iter()
-        .filter_map(|torrent| {
+        .enumerate()
+        .filter_map(|(position, torrent)| {
             let hash = torrent.hash?;
-            let file = file_for(torrent, wanted, cour)?;
+            let file = chosen.file(torrents, position)?;
             let name = base_name(&file.name).to_owned();
             Some(Found {
                 title: name.clone(),
@@ -387,20 +405,16 @@ pub(crate) fn absorb(injected: Vec<Found>, found: &[Found]) -> Vec<Found> {
 
 pub(crate) struct Lookup<'a> {
     torrents: &'a [Torrent],
-    wanted: Wanted,
-    cour: Option<AniList>,
+    chosen: &'a Chosen,
     sizes: Vec<u64>,
-    files: Vec<OnceCell<Option<&'a File>>>,
 }
 
 impl<'a> Lookup<'a> {
-    pub(crate) fn new(torrents: &'a [Torrent], wanted: Wanted, cour: Option<AniList>) -> Self {
+    pub(crate) fn new(torrents: &'a [Torrent], chosen: &'a Chosen) -> Self {
         Self {
             torrents,
-            wanted,
-            cour,
+            chosen,
             sizes: torrents.iter().map(Torrent::size).collect(),
-            files: torrents.iter().map(|_| OnceCell::new()).collect(),
         }
     }
 
@@ -413,18 +427,14 @@ impl<'a> Lookup<'a> {
             .map(|(position, _)| position)
     }
 
-    fn file(&self, position: usize) -> Option<&'a File> {
-        let torrent = &self.torrents[position];
-        *self.files[position].get_or_init(|| file_for(torrent, self.wanted, self.cour))
-    }
-
     pub(crate) fn by_hash(&self, item: &Found) -> Option<(&'a Torrent, bool)> {
         let Identity::Torrent(hash) = item.identity else {
             return None;
         };
         let position = self.preferred(|_, torrent| torrent.hash == Some(hash))?;
         let holds = item.filename.as_deref().is_some_and(|filename| {
-            self.file(position)
+            self.chosen
+                .file(self.torrents, position)
                 .is_some_and(|file| base_name(&file.name).eq_ignore_ascii_case(base_name(filename)))
         });
         Some((&self.torrents[position], holds))

@@ -10,7 +10,7 @@ use crabby_usenet::Connect;
 use crate::http::Http;
 use crate::model::{AniList, Found, Identity, Query, Wanted};
 use crate::resolve::Resolver;
-use crate::seadex::{self, Torrent};
+use crate::seadex::{self, Chosen, Torrent};
 use crate::search::{Report, configured, dedupe, search};
 
 const MAX_CANDIDATES: usize = 400;
@@ -232,9 +232,21 @@ pub fn order(
     direct: bool,
     picks: &[Torrent],
 ) -> Vec<Found> {
+    let chosen = Chosen::new(picks, title.wanted, title.anilist);
+    order_chosen(found, title, profile, direct, picks, &chosen)
+}
+
+fn order_chosen(
+    found: Vec<Found>,
+    title: &Title,
+    profile: &Profile,
+    direct: bool,
+    picks: &[Torrent],
+    chosen: &Chosen,
+) -> Vec<Found> {
     let flavor = title.flavor();
     let original = title.original_language.unwrap_or(Language::Unknown);
-    let lookup = seadex::Lookup::new(picks, title.wanted, title.anilist);
+    let lookup = seadex::Lookup::new(picks, chosen);
     let parsed: Vec<(usize, Parsed, Vec<Language>, Option<Pick>)> = found
         .iter()
         .enumerate()
@@ -330,12 +342,15 @@ pub async fn select<H: Http, C: Connect>(
     picks: Arc<[Torrent]>,
     now: i64,
 ) -> Selection {
+    let choosing = {
+        let picks = Arc::clone(&picks);
+        let (wanted, cour) = (title.wanted, title.anilist);
+        tokio::task::spawn_blocking(move || Chosen::new(&picks, wanted, cour))
+    };
     let mut report = search(http, configured(), query, now).await;
     let mut found = std::mem::take(&mut report.found);
-    let injected = seadex::absorb(
-        seadex::candidates(&picks, title.wanted, title.anilist),
-        &found,
-    );
+    let chosen = choosing.await.unwrap_or_default();
+    let injected = seadex::absorb(seadex::candidates(&picks, &chosen), &found);
     if !injected.is_empty() {
         found = dedupe(injected.into_iter().chain(found).collect());
     }
@@ -352,9 +367,10 @@ pub async fn select<H: Http, C: Connect>(
     found.truncate(MAX_CANDIDATES);
     let title = title.clone();
     let profile = profile.clone();
-    let ranked =
-        tokio::task::spawn_blocking(move || order(found, &title, &profile, direct, &picks))
-            .await
-            .unwrap_or_default();
+    let ranked = tokio::task::spawn_blocking(move || {
+        order_chosen(found, &title, &profile, direct, &picks, &chosen)
+    })
+    .await
+    .unwrap_or_default();
     Selection { ranked, report }
 }
