@@ -52,7 +52,7 @@ const FONT_TYPES: [&str; 14] = [
     "font/collection",
 ];
 const NO_SNIFF: &str = "nosniff";
-const TICKS_PER_MICROSECOND: u64 = 10;
+pub(crate) const TICKS_PER_MICROSECOND: u64 = 10;
 const CONTAINER_TYPES: [(&str, &str); 7] = [
     ("mkv", "video/x-matroska"),
     ("matroska", "video/x-matroska"),

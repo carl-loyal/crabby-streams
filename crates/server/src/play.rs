@@ -88,6 +88,7 @@ const CHECK_BYTES: u64 = 4 * 1024;
 const PROBE_TAIL_BYTES: u64 = 1024 * 1024;
 const HEDGE_DELAY: Duration = Duration::from_secs(2);
 const RESUME_SECONDS: u64 = 25;
+const MAX_KEYFRAME_GAP: Duration = Duration::from_secs(30);
 const MIN_RESUME_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RESUME_BYTES: u64 = 32 * 1024 * 1024;
 const RESUME_FETCH_LIMIT: Duration = Duration::from_secs(60);
@@ -395,6 +396,7 @@ pub struct Opened<M> {
     kept: Arc<Mutex<Kept>>,
     pictures: Flights<usize, Bytes, String>,
     attachments: Flights<(), Attachments, String>,
+    claimed: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -442,6 +444,15 @@ impl<M> Opened<M> {
             && self
                 .link_expires
                 .is_none_or(|expires| now < expires.saturating_sub(LINK_MARGIN_SECONDS))
+    }
+
+    fn claim(&self) {
+        self.claimed.send_replace(true);
+    }
+
+    async fn until_claimed(&self) {
+        let mut claimed = self.claimed.subscribe();
+        let _ = claimed.wait_for(|claimed| *claimed).await;
     }
 
     pub fn touch(&self, now: i64) {
@@ -1409,7 +1420,10 @@ pub(crate) fn resume_range(
         return None;
     }
     let before = points.partition_point(|(time, _)| *time <= resume);
-    let (_, start) = *points.get(before.checked_sub(1)?)?;
+    let (time, start) = *points.get(before.checked_sub(1)?)?;
+    if resume.saturating_sub(time) > MAX_KEYFRAME_GAP {
+        return None;
+    }
     let length = u128::from(size) * u128::from(RESUME_SECONDS) / u128::from(seconds);
     let length = u64::try_from(length).map_or(MAX_RESUME_BYTES, |length| {
         length.clamp(MIN_RESUME_BYTES, MAX_RESUME_BYTES)
@@ -1427,19 +1441,28 @@ async fn prefetch_resume<M: Upstream>(opened: &Opened<M>, resume: Duration) {
     ) else {
         return;
     };
-    let length = range.end - range.start;
+    let room = opened.spans.free();
+    if room < MIN_RESUME_BYTES {
+        return;
+    }
+    let length = (range.end - range.start).min(room);
     let mut feed = Feed::start_with_priority(
         Arc::clone(&opened.upstream),
         Some(Arc::clone(&opened.spans)),
-        (range.start, range.end),
+        (range.start, range.start + length),
         length,
         Priority::Background,
     );
     let fill = async {
-        while let Some(Ok(chunk)) = feed.recv().await {
-            if !opened.spans.insert(chunk.offset, chunk.data) {
-                return;
-            }
+        tokio::select! {
+            () = opened.until_claimed() => {}
+            () = async {
+                while let Some(Ok(chunk)) = feed.recv().await {
+                    if !opened.spans.insert(chunk.offset, chunk.data) {
+                        return;
+                    }
+                }
+            } => {}
         }
     };
     if tokio::time::timeout(RESUME_FETCH_LIMIT, fill)
@@ -1648,6 +1671,7 @@ async fn open_release<R: Releases>(
                     kept: Arc::default(),
                     pictures: Flights::new(MAX_PICTURES),
                     attachments: Flights::new(ATTACHMENT_SETS),
+                    claimed: watch::Sender::new(false),
                 }));
             }
         }
@@ -1832,10 +1856,10 @@ impl<R: Releases> Playback<R> {
         let playback = Arc::clone(self);
         let meta = Arc::clone(meta);
         tokio::spawn(async move {
-            let _permit = permit;
             let opened =
                 tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
                     .await;
+            drop(permit);
             let failed = match opened {
                 Ok(Ok(opened)) => {
                     if let Some(resume) = resume {
@@ -1913,7 +1937,9 @@ impl<R: Releases> Playback<R> {
         taste: Taste,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
-        self.open_as(meta, key, taste, now, false).await
+        let opened = self.open_as(meta, key, taste, now, false).await?;
+        opened.claim();
+        Ok(opened)
     }
 
     async fn open_as<S: Source>(

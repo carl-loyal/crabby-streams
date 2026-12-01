@@ -32,6 +32,10 @@ impl Spans {
         self.lock().total
     }
 
+    pub fn free(&self) -> u64 {
+        self.budget.saturating_sub(self.lock().total)
+    }
+
     pub fn is_full(&self) -> bool {
         self.lock().total >= self.budget
     }

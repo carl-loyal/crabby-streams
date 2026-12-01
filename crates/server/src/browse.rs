@@ -17,7 +17,6 @@ use crate::app::{App, Backend, Viewer};
 use crate::items::{self, Dto, Marks, Names};
 use crate::web;
 
-const TICKS_PER_MICROSECOND: u64 = 10;
 const LATEST_LIMIT: usize = 20;
 const NEXT_UP_LIMIT: usize = 20;
 const SIMILAR_LIMIT: usize = 12;
@@ -762,12 +761,12 @@ pub async fn items<B: Backend>(State(app): State<App<B>>, viewer: Viewer, uri: U
     shown_page(&params, context.listing(&params).await)
 }
 
-fn resume_position(item: &Value) -> Option<Duration> {
+pub(crate) fn resume_position(item: &Value) -> Option<Duration> {
     item.get("UserData")?
         .get("PlaybackPositionTicks")?
         .as_u64()
         .filter(|ticks| *ticks > 0)
-        .map(|ticks| Duration::from_micros(ticks / TICKS_PER_MICROSECOND))
+        .map(|ticks| Duration::from_micros(ticks / crate::stream::TICKS_PER_MICROSECOND))
 }
 
 pub async fn item<B: Backend>(

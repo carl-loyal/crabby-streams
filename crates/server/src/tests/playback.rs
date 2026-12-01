@@ -3075,9 +3075,17 @@ fn a_resume_prefetch_starts_at_the_keyframe_before_the_position() {
             small,
             Some(Duration::from_secs(100_000)),
             &points,
-            Duration::from_secs(700)
+            Duration::from_secs(620)
         ),
         Some(510_000_000..small)
+    );
+    assert_eq!(
+        resume_range(episode, runtime, &points, Duration::from_secs(700)),
+        None
+    );
+    assert_eq!(
+        resume_range(episode, runtime, &points[..1], Duration::from_secs(605)),
+        None
     );
     assert_eq!(
         resume_range(episode, None, &points, Duration::from_secs(605)),
@@ -3087,4 +3095,18 @@ fn a_resume_prefetch_starts_at_the_keyframe_before_the_position() {
         resume_range(episode, runtime, &points[1..], Duration::from_secs(5)),
         None
     );
+}
+
+#[test]
+fn the_resume_position_comes_from_the_user_data_of_the_item() {
+    use crate::browse::resume_position;
+    const TEN_MINUTES_TICKS: u64 = 6_000_000_000;
+    let item = json!({ "UserData": { "PlaybackPositionTicks": TEN_MINUTES_TICKS } });
+    assert_eq!(
+        resume_position(&item),
+        Some(std::time::Duration::from_secs(600))
+    );
+    let unwatched = json!({ "UserData": { "PlaybackPositionTicks": 0 } });
+    assert_eq!(resume_position(&unwatched), None);
+    assert_eq!(resume_position(&json!({})), None);
 }
