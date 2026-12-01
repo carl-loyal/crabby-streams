@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -150,13 +150,30 @@ fn only_the_attached_fonts_a_script_names_are_used() {
             .index;
         let script =
             read_text(&mut source, script_index, &AtomicBool::new(false)).expect("a script");
-        (
-            used_fonts(&script, &info, &source.attachments()),
-            attachment_index,
-        )
+        let fonts = attached_fonts(&info, &source.attachments());
+        (used_fonts([&script], &fonts), attachment_index)
     };
     let (used, index) = pick("DejaVu Sans");
     assert_eq!(used, Some(HashSet::from([index])));
     let (unused, _) = pick("Other Font");
     assert_eq!(unused, None);
+}
+
+#[test]
+fn the_fonts_of_every_script_and_each_unreadable_font_are_kept() {
+    let script = |font: &str| Script {
+        header: format!("[V4+ Styles]\nStyle: Default,{font},20\n"),
+        cues: Vec::new(),
+    };
+    let fonts = HashMap::from([
+        (1, names(&["alpha"])),
+        (2, names(&["beta"])),
+        (3, HashSet::new()),
+        (4, names(&["gamma"])),
+    ]);
+    assert_eq!(
+        used_fonts([&script("Alpha"), &script("Beta")], &fonts),
+        Some(HashSet::from([1, 2, 3]))
+    );
+    assert_eq!(used_fonts([&script("Delta")], &fonts), None);
 }

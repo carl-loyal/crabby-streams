@@ -7,7 +7,7 @@ use crate::subtitle::{Script, font_extension};
 
 const COLLECTION_TAG: &[u8] = b"ttcf";
 const NAME_TAG: &[u8] = b"name";
-const NAME_IDS: [u16; 3] = [1, 4, 16];
+const NAME_IDS: [u16; 4] = [1, 4, 6, 16];
 const UNICODE_PLATFORM: u16 = 0;
 const MAC_PLATFORM: u16 = 1;
 const WINDOWS_PLATFORM: u16 = 3;
@@ -18,6 +18,15 @@ const NAME_RECORD_BYTES: usize = 12;
 const COLLECTION_HEADER_BYTES: usize = 12;
 const COLLECTION_OFFSET_BYTES: usize = 4;
 const MAX_FACES: usize = 64;
+const TABLE_COUNT_AT: usize = 4;
+const TABLE_OFFSET_AT: usize = 8;
+const NAME_COUNT_AT: usize = 2;
+const NAME_STRINGS_AT: usize = 4;
+const RECORD_NAME_ID_AT: usize = 6;
+const RECORD_LENGTH_AT: usize = 8;
+const RECORD_OFFSET_AT: usize = 10;
+const COLLECTION_COUNT_AT: usize = 8;
+const DEFAULT_FONT_COLUMN: usize = 1;
 const STYLES_SECTION: &str = "styles]";
 const FORMAT_PREFIX: &str = "Format:";
 const STYLE_PREFIX: &str = "Style:";
@@ -61,21 +70,21 @@ fn decoded(platform: u16, raw: &[u8]) -> Option<String> {
 }
 
 fn face_names(data: &[u8], face: usize, names: &mut HashSet<String>) -> Option<()> {
-    let tables = usize::from(u16_at(data, face.checked_add(4)?)?);
+    let tables = usize::from(u16_at(data, face.checked_add(TABLE_COUNT_AT)?)?);
     let table = (0..tables)
         .map(|table| face + OFFSET_TABLE_BYTES + table * TABLE_RECORD_BYTES)
         .find(|record| data.get(*record..record + NAME_TAG.len()) == Some(NAME_TAG))?;
-    let start = u32_at(data, table + 8)?;
-    let count = usize::from(u16_at(data, start.checked_add(2)?)?);
-    let strings = start.checked_add(usize::from(u16_at(data, start + 4)?))?;
+    let start = u32_at(data, table + TABLE_OFFSET_AT)?;
+    let count = usize::from(u16_at(data, start.checked_add(NAME_COUNT_AT)?)?);
+    let strings = start.checked_add(usize::from(u16_at(data, start + NAME_STRINGS_AT)?))?;
     for index in 0..count {
         let record = start + NAME_HEADER_BYTES + index * NAME_RECORD_BYTES;
         let platform = u16_at(data, record)?;
-        if !NAME_IDS.contains(&u16_at(data, record + 6)?) {
+        if !NAME_IDS.contains(&u16_at(data, record + RECORD_NAME_ID_AT)?) {
             continue;
         }
-        let length = usize::from(u16_at(data, record + 8)?);
-        let offset = strings.checked_add(usize::from(u16_at(data, record + 10)?))?;
+        let length = usize::from(u16_at(data, record + RECORD_LENGTH_AT)?);
+        let offset = strings.checked_add(usize::from(u16_at(data, record + RECORD_OFFSET_AT)?))?;
         if let Some(name) = data
             .get(offset..offset.checked_add(length)?)
             .and_then(|raw| decoded(platform, raw))
@@ -88,7 +97,9 @@ fn face_names(data: &[u8], face: usize, names: &mut HashSet<String>) -> Option<(
 
 pub fn font_names(data: &[u8]) -> HashSet<String> {
     let faces: Vec<usize> = if data.get(..COLLECTION_TAG.len()) == Some(COLLECTION_TAG) {
-        let count = u32_at(data, 8).unwrap_or(0).min(MAX_FACES);
+        let count = u32_at(data, COLLECTION_COUNT_AT)
+            .unwrap_or(0)
+            .min(MAX_FACES);
         (0..count)
             .filter_map(|face| {
                 u32_at(
@@ -124,8 +135,8 @@ pub fn script_fonts(script: &Script) -> HashSet<String> {
             column = format
                 .split(',')
                 .position(|field| field.trim().eq_ignore_ascii_case(FONT_FIELD));
-        } else if let (Some(style), Some(column)) = (line.strip_prefix(STYLE_PREFIX), column)
-            && let Some(font) = style.split(',').nth(column)
+        } else if let Some(style) = line.strip_prefix(STYLE_PREFIX)
+            && let Some(font) = style.split(',').nth(column.unwrap_or(DEFAULT_FONT_COLUMN))
         {
             fonts.insert(normalized(font));
         }
@@ -141,29 +152,39 @@ pub fn script_fonts(script: &Script) -> HashSet<String> {
     fonts
 }
 
-pub fn used_fonts(
-    script: &Script,
+pub fn attached_fonts(
     info: &MediaInfo,
     attachments: &HashMap<usize, Bytes>,
-) -> Option<HashSet<usize>> {
-    let wanted = script_fonts(script);
-    if wanted.is_empty() {
-        return None;
-    }
-    let used: HashSet<usize> = info
-        .streams
+) -> HashMap<usize, HashSet<String>> {
+    info.streams
         .iter()
         .filter(|stream| {
             matches!(&stream.kind, Kind::Attachment(attachment) if font_extension(attachment).is_some())
         })
-        .filter(|stream| {
-            attachments.get(&stream.index).is_some_and(|data| {
-                font_names(data)
-                    .iter()
-                    .any(|name| wanted.contains(name))
-            })
+        .map(|stream| {
+            let names = attachments
+                .get(&stream.index)
+                .map(|data| font_names(data))
+                .unwrap_or_default();
+            (stream.index, names)
         })
-        .map(|stream| stream.index)
-        .collect();
-    (!used.is_empty()).then_some(used)
+        .collect()
+}
+
+pub fn used_fonts<'a>(
+    scripts: impl IntoIterator<Item = &'a Script>,
+    fonts: &HashMap<usize, HashSet<String>>,
+) -> Option<HashSet<usize>> {
+    let wanted: HashSet<String> = scripts.into_iter().flat_map(script_fonts).collect();
+    let named = |names: &HashSet<String>| names.iter().any(|name| wanted.contains(name));
+    if !fonts.values().any(named) {
+        return None;
+    }
+    Some(
+        fonts
+            .iter()
+            .filter(|(_, names)| names.is_empty() || named(names))
+            .map(|(&index, _)| index)
+            .collect(),
+    )
 }

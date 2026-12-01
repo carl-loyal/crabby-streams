@@ -18,11 +18,10 @@ use serde_json::{Map, Value, json};
 use crate::app::{App, Backend, Viewer};
 use crate::external::{self, Track};
 use crate::items::{self, TICKS_PER_SECOND};
-use crate::play::{Choice, Opened, Request as Remembered};
+use crate::play::{ASS_CODECS, Choice, Opened, Request as Remembered};
 use crate::web;
 
 const MAX_BODY: usize = 256 * 1024;
-const ASS_CODECS: [&str; 2] = ["ass", "ssa"];
 const NO_STREAM: i64 = -1;
 const SESSION_BYTES: usize = 16;
 const NO_COMPATIBLE_STREAM: &str = "NoCompatibleStream";
@@ -420,7 +419,7 @@ fn extracted(info: &MediaInfo, delivery: Option<&SubtitleDelivery>) -> Option<us
 
 fn client_script(info: &MediaInfo, delivery: Option<&SubtitleDelivery>) -> Option<usize> {
     let delivery = delivery.filter(|delivery| {
-        delivery.method != DeliveryMethod::Encode
+        delivery.method == DeliveryMethod::External
             && ASS_CODECS.contains(&delivery.format.to_ascii_lowercase().as_str())
     })?;
     info.streams

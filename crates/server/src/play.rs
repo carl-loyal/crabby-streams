@@ -88,6 +88,7 @@ const CHECK_BYTES: u64 = 4 * 1024;
 const PROBE_TAIL_BYTES: u64 = 1024 * 1024;
 const HEDGE_DELAY: Duration = Duration::from_secs(2);
 const FONT_PACK_BYTES: u64 = 48 * 1024 * 1024;
+pub(crate) const ASS_CODECS: [&str; 2] = ["ass", "ssa"];
 const FONT_CHOICE_WAIT: Duration = Duration::from_secs(2);
 const RESUME_SECONDS: u64 = 25;
 const MAX_KEYFRAME_GAP: Duration = Duration::from_secs(30);
@@ -102,6 +103,7 @@ const FRAME_RATE_TOLERANCE: f64 = 0.01;
 const DURATION_TOLERANCE_SECONDS: f64 = 5.0;
 
 type Attachments = Arc<HashMap<usize, Bytes>>;
+type FontNames = Arc<HashMap<usize, HashSet<String>>>;
 
 pub trait Releases: Send + Sync + 'static {
     type Media: Upstream;
@@ -398,6 +400,7 @@ pub struct Opened<M> {
     kept: Arc<Mutex<Kept>>,
     pictures: Flights<usize, Bytes, String>,
     attachments: Flights<(), Attachments, String>,
+    fonts: tokio::sync::OnceCell<FontNames>,
     claimed: watch::Sender<bool>,
 }
 
@@ -1680,6 +1683,7 @@ async fn open_release<R: Releases>(
                     kept: Arc::default(),
                     pictures: Flights::new(MAX_PICTURES),
                     attachments: Flights::new(ATTACHMENT_SETS),
+                    fonts: tokio::sync::OnceCell::new(),
                     claimed: watch::Sender::new(false),
                 }));
             }
@@ -2567,13 +2571,20 @@ impl<R: Releases> Playback<R> {
         opened: &Arc<Opened<R::Media>>,
         subtitle: usize,
     ) -> Option<HashSet<usize>> {
-        if font_pack_bytes(&opened.info) <= FONT_PACK_BYTES {
+        if !font_pack(&opened.info) {
             return None;
         }
+        let mut others = Vec::new();
+        for index in ass_tracks(&opened.info).filter(|index| *index != subtitle) {
+            others.push(opened.scripts.get(&index)?);
+        }
         let choice = async {
-            let script = self.script(opened, subtitle).await.ok()?;
-            let attachments = attachment_set(opened).wait().await?.ok()?;
-            crabby_media::used_fonts(&script, &opened.info, &attachments)
+            let mut scripts = vec![self.script(opened, subtitle).await.ok()?];
+            for mut other in others {
+                scripts.push(other.wait().await?.ok().flatten()?);
+            }
+            let fonts = font_names(opened).await?;
+            crabby_media::used_fonts(scripts.iter().map(AsRef::as_ref), &fonts)
         };
         let used = tokio::time::timeout(FONT_CHOICE_WAIT, choice)
             .await
@@ -2588,8 +2599,9 @@ impl<R: Releases> Playback<R> {
     }
 }
 
-fn font_pack_bytes(info: &MediaInfo) -> u64 {
-    info.streams
+fn font_pack(info: &MediaInfo) -> bool {
+    let bytes: u64 = info
+        .streams
         .iter()
         .filter_map(|stream| match &stream.kind {
             Kind::Attachment(attachment) if crabby_media::font_extension(attachment).is_some() => {
@@ -2597,7 +2609,35 @@ fn font_pack_bytes(info: &MediaInfo) -> u64 {
             }
             _ => None,
         })
-        .sum()
+        .sum();
+    bytes > FONT_PACK_BYTES
+}
+
+fn ass_tracks(info: &MediaInfo) -> impl Iterator<Item = usize> + '_ {
+    info.streams
+        .iter()
+        .filter(|stream| {
+            matches!(stream.kind, Kind::Subtitle(_)) && ASS_CODECS.contains(&stream.codec.as_str())
+        })
+        .map(|stream| stream.index)
+}
+
+async fn font_names<M: Upstream>(opened: &Arc<Opened<M>>) -> Option<FontNames> {
+    opened
+        .fonts
+        .get_or_try_init(|| async {
+            let attachments = attachment_set(opened)
+                .wait()
+                .await
+                .unwrap_or_else(|| Err("the attachment read stopped".to_owned()))?;
+            Ok::<_, String>(Arc::new(crabby_media::attached_fonts(
+                &opened.info,
+                &attachments,
+            )))
+        })
+        .await
+        .ok()
+        .cloned()
 }
 
 fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, String> {
@@ -2623,7 +2663,8 @@ fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, S
 }
 
 fn warm_fonts<M: Upstream>(opened: &Arc<Opened<M>>) {
-    if font_pack_bytes(&opened.info) > FONT_PACK_BYTES {
-        drop(attachment_set(opened));
+    if font_pack(&opened.info) && ass_tracks(&opened.info).next().is_some() {
+        let opened = Arc::clone(opened);
+        tokio::spawn(async move { font_names(&opened).await });
     }
 }
