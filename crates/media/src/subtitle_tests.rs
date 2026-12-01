@@ -111,6 +111,32 @@ fn text_subtitles_convert_to_each_format() {
 }
 
 #[test]
+fn repeated_karaoke_lines_merge_into_one_cue() {
+    let cue = |start: u64, end: u64, event: &str| Cue {
+        start: Duration::from_millis(start),
+        end: Duration::from_millis(end),
+        event: event.to_owned(),
+    };
+    let script = Script {
+        header: String::new(),
+        cues: vec![
+            cue(0, 300, "0,Default,,0,0,0,,{\\k30}Ka{\\k20}ra"),
+            cue(0, 300, "1,Default,,0,0,0,,{\\1c&H00FFFF&}Kara"),
+            cue(300, 500, "0,Default,,0,0,0,,{\\k30}Ka{\\k20}ra"),
+            cue(520, 900, "0,Default,,0,0,0,,Kara"),
+            cue(600, 800, "0,Default,,0,0,0,,Other"),
+            cue(2000, 2500, "0,Default,,0,0,0,,Kara"),
+        ],
+    };
+    assert_eq!(
+        text(&render(&script, TextFormat::Vtt, Duration::ZERO)),
+        "WEBVTT\n\n00:00:00.000 --> 00:00:00.900\nKara\n\n\
+         00:00:00.600 --> 00:00:00.800\nOther\n\n\
+         00:00:02.000 --> 00:00:02.500\nKara\n\n"
+    );
+}
+
+#[test]
 fn a_bad_subtitle_packet_is_skipped() {
     let spec = Spec {
         images: vec![ImageTrack {
@@ -198,19 +224,17 @@ fn a_layered_sign_is_shown_once_as_plain_text() {
     };
     assert_eq!(
         text(&render(&script, TextFormat::Srt, Duration::ZERO)),
-        "1\n00:00:00,000 --> 00:00:02,000\nPharmacy\nJapan\n\n\
-         2\n00:00:00,000 --> 00:00:02,000\nThe target heads south.\n\n\
-         3\n00:00:01,000 --> 00:00:03,000\nPharmacy\nJapan\n\n"
+        "1\n00:00:00,000 --> 00:00:03,000\nPharmacy\nJapan\n\n\
+         2\n00:00:00,000 --> 00:00:02,000\nThe target heads south.\n\n"
     );
     assert_eq!(
         text(&render(&script, TextFormat::Vtt, Duration::from_secs(1))),
-        "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nPharmacy\nJapan\n\n\
-         00:00:00.000 --> 00:00:01.000\nThe target heads south.\n\n\
-         00:00:00.000 --> 00:00:02.000\nPharmacy\nJapan\n\n"
+        "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nPharmacy\nJapan\n\n\
+         00:00:00.000 --> 00:00:01.000\nThe target heads south.\n\n"
     );
     let json: serde_json::Value =
         serde_json::from_slice(&render(&script, TextFormat::Json, Duration::ZERO)).expect("JSON");
-    assert_eq!(json["TrackEvents"].as_array().map(Vec::len), Some(3));
+    assert_eq!(json["TrackEvents"].as_array().map(Vec::len), Some(2));
     let ass = render(&script, TextFormat::Ass, Duration::ZERO);
     assert_eq!(text(&ass).matches("Pharmacy\\NJapan").count(), 3);
 }

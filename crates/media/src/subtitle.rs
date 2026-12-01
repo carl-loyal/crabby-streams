@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::Cursor;
@@ -26,6 +26,7 @@ const MILLISECONDS_PER_CENTISECOND: u128 = 10;
 const SECONDS_PER_MINUTE: u64 = 60;
 const MINUTES_PER_HOUR: u64 = 60;
 const DEFAULT_CUE: Duration = Duration::from_secs(5);
+const TOUCHING_GAP: Duration = Duration::from_millis(50);
 const OPEN_END: u32 = u32::MAX;
 const IO_BUFFER_BYTES: usize = 64 * 1024;
 const EVENT_FIELDS_BEFORE_TEXT: usize = 7;
@@ -379,12 +380,26 @@ fn ticks(time: Duration) -> u64 {
 fn plain_cues<'a>(
     cues: impl Iterator<Item = (Duration, Duration, &'a Cue)>,
     format: TextFormat,
-) -> impl Iterator<Item = (Duration, Duration, String)> {
-    let mut shown = HashSet::new();
-    cues.filter_map(move |(start, end, cue)| {
+) -> Vec<(Duration, Duration, String)> {
+    let mut merged: Vec<(Duration, Duration, String)> = Vec::new();
+    let mut latest: HashMap<String, usize> = HashMap::new();
+    for (start, end, cue) in cues {
         let text = plain(&cue.event, format);
-        (!text.is_empty() && shown.insert((start, end, text.clone()))).then_some((start, end, text))
-    })
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(shown) = latest.get(&text).and_then(|&index| merged.get_mut(index))
+            && start <= shown.1.saturating_add(TOUCHING_GAP)
+            && end.saturating_add(TOUCHING_GAP) >= shown.0
+        {
+            shown.0 = shown.0.min(start);
+            shown.1 = shown.1.max(end);
+            continue;
+        }
+        latest.insert(text.clone(), merged.len());
+        merged.push((start, end, text));
+    }
+    merged
 }
 
 pub fn render(script: &Script, format: TextFormat, shift: Duration) -> Bytes {
@@ -397,6 +412,7 @@ pub fn render(script: &Script, format: TextFormat, shift: Duration) -> Bytes {
     match format {
         TextFormat::Json => {
             let events: Vec<serde_json::Value> = plain_cues(cues, format)
+                .into_iter()
                 .enumerate()
                 .map(|(number, (start, end, text))| {
                     serde_json::json!({
