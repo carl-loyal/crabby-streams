@@ -35,6 +35,11 @@ const NOISE_EVENTS: usize = 1_500;
 const NOISE_SEED: u64 = 0x2545_f491_4f6c_dd1d;
 const SMALL_DELAY_MICROS: i64 = 20_000;
 const CUE_LINES: [(i64, i64); 3] = [(1_000, 1_900), (2_500, 3_200), (4_000, 4_600)];
+const PERIOD_MS: u64 = 1_010;
+const PERIODIC_EVENTS: u64 = 400;
+const SIGN_EVENTS: usize = 4_000;
+const SHARED_DIALOGUE: usize = 300;
+const BACKGROUND_REFERENCE: usize = 2_000;
 const INDEXED_READ_LIMIT: u64 = 16 * 1024;
 const EVENTS_IN_CLUSTERS: i64 = 6;
 const EVENT_SPACING_MS: i64 = 1000;
@@ -1101,4 +1106,36 @@ fn the_probe_gives_the_start_of_each_text_subtitle_block() {
         .map(|&(start, _)| Duration::from_millis(start.unsigned_abs()))
         .collect();
     assert_eq!(demuxer.cue_starts(), expected);
+}
+
+#[test]
+fn a_periodic_script_gives_no_shift() {
+    let times: Vec<Duration> = (1..=PERIODIC_EVENTS)
+        .map(|number| Duration::from_millis(number * PERIOD_MS))
+        .collect();
+    let script = event_script(times.iter().copied());
+    let half: Vec<Duration> = times.iter().step_by(2).copied().collect();
+    assert_eq!(alignment(&script, &half), None);
+}
+
+#[test]
+fn a_few_shared_lines_among_many_signs_give_no_shift() {
+    let dialogue = script_times();
+    let limit = *dialogue.last().expect("a time");
+    let mut events = noise(SIGN_EVENTS, limit);
+    events.extend(dialogue.iter().take(SHARED_DIALOGUE));
+    let script = event_script(events.into_iter());
+    let mut reference: Vec<Duration> = dialogue
+        .iter()
+        .take(SHARED_DIALOGUE)
+        .map(|time| moved(*time, BD_DELAY_MICROS))
+        .collect();
+    reference.extend(
+        noise(BACKGROUND_REFERENCE, limit)
+            .into_iter()
+            .map(|time| time / 2 + limit / 4),
+    );
+    assert_eq!(alignment(&script, &reference), None);
+    let dialogue_only = event_script(dialogue.iter().take(SHARED_DIALOGUE).copied());
+    assert_eq!(alignment(&dialogue_only, &reference), Some(BD_DELAY_MICROS));
 }
