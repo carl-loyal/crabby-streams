@@ -38,6 +38,7 @@ const MAX_ADDON_PATH_SEGMENT: usize = 24;
 const MAX_INDEXER_CONCURRENT_REQUESTS: u64 = 64;
 const MAX_INDEXER_REQUESTS_PER_DAY: u64 = 100_000;
 const MAX_AVAILABILITY_SCORE: u64 = 100_000;
+const MAX_PICK_SCORE: u64 = 1_000_000;
 const MAX_CACHE_ENTRIES: u64 = 1_000_000;
 const MAX_IMAGE_DISK_MEGABYTES: u64 = 1024 * 1024;
 const MAX_LIBRARY_ITEMS: u64 = 100_000;
@@ -509,6 +510,17 @@ fn check_metadata(problems: &mut Problems, settings: &Settings) {
         "seadex.refresh-hours",
         seadex.refresh_hours,
         MAX_REFRESH_HOURS,
+    );
+    problems.bounded("seadex.best-score", seadex.best_score, MAX_PICK_SCORE);
+    problems.bounded(
+        "seadex.alternative-score",
+        seadex.alternative_score,
+        MAX_PICK_SCORE,
+    );
+    problems.require(
+        seadex.alternative_score <= seadex.best_score,
+        "seadex.alternative-score",
+        "must not be more than seadex.best-score",
     );
 
     let library = &settings.library;

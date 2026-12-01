@@ -265,6 +265,8 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
     code.module("seadex", |code| {
         code.url("API_URL", &seadex.api_url);
         code.seconds("REFRESH", seadex.refresh_hours.saturating_mul(3600));
+        code.number("BEST_SCORE", "i32", seadex.best_score);
+        code.number("ALTERNATIVE_SCORE", "i32", seadex.alternative_score);
     });
 
     let library = &settings.library;

@@ -4,13 +4,14 @@ use crabby_config::{AnimeAudio as Audio, Language as Spoken, Quality, trash};
 use crabby_parse::{
     Date, Flavor, Language, ParsedEpisode, ParsedMovie, parse_episode_title, parse_movie_title,
 };
-use crabby_trash::{AnimeAudio, Candidate, Profile, Protocol, Release, aggregate_languages};
+use crabby_trash::{AnimeAudio, Candidate, Pick, Profile, Protocol, Release, aggregate_languages};
 use crabby_usenet::Connect;
 
 use crate::http::Http;
 use crate::model::{AniList, Found, Identity, Query, Wanted};
 use crate::resolve::Resolver;
-use crate::search::{Report, configured, search};
+use crate::seadex::{self, Torrent};
+use crate::search::{Report, configured, dedupe, search};
 
 const MAX_CANDIDATES: usize = 400;
 const YEAR_TOLERANCE: u32 = 1;
@@ -181,7 +182,7 @@ fn accepts(parsed: &Parsed, title: &Title) -> bool {
     }
 }
 
-fn parse(found: &Found, title: &Title) -> Option<Parsed> {
+fn parse(found: &Found, title: &Title, known_file: bool) -> Option<Parsed> {
     let names = std::iter::once(found.title.as_str()).chain(found.filename.as_deref());
     for name in names {
         let parsed = match title.wanted {
@@ -192,11 +193,25 @@ fn parse(found: &Found, title: &Title) -> Option<Parsed> {
                 parse_episode_title(name).map(|parsed| Parsed::Episode(Box::new(parsed)))
             }
         };
-        if let Some(parsed) = parsed.filter(|parsed| accepts(parsed, title)) {
+        if let Some(parsed) = parsed.filter(|parsed| known_file || accepts(parsed, title)) {
             return Some(parsed);
         }
     }
     None
+}
+
+fn group(parsed: &Parsed) -> Option<&str> {
+    match parsed {
+        Parsed::Movie(movie) => movie.release_group.as_deref(),
+        Parsed::Episode(episode) => episode.release_group.as_deref(),
+    }
+}
+
+fn picked<'a>(picks: &'a [Torrent], item: &Found, title: &Title) -> (Option<&'a Torrent>, bool) {
+    let hashed = seadex::by_hash(picks, item);
+    let known_file =
+        hashed.is_some_and(|torrent| seadex::holds(torrent, item, title.wanted, title.anilist));
+    (hashed, known_file)
 }
 
 fn first(numbers: &[i32]) -> i32 {
@@ -217,23 +232,33 @@ fn availability_score(item: &Found, direct: bool) -> i32 {
     cached.max(streamed)
 }
 
-pub fn order(found: Vec<Found>, title: &Title, profile: &Profile, direct: bool) -> Vec<Found> {
+pub fn order(
+    found: Vec<Found>,
+    title: &Title,
+    profile: &Profile,
+    direct: bool,
+    picks: &[Torrent],
+) -> Vec<Found> {
     let flavor = title.flavor();
     let original = title.original_language.unwrap_or(Language::Unknown);
-    let parsed: Vec<(usize, Parsed, Vec<Language>)> = found
+    let parsed: Vec<(usize, Parsed, Vec<Language>, Option<Pick>)> = found
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            let parsed = parse(item, title)?;
+            let (hashed, known_file) = picked(picks, item, title);
+            let parsed = parse(item, title, known_file)?;
+            let pick = hashed
+                .or_else(|| seadex::by_release(picks, group(&parsed), item.size))
+                .map(seadex::pick_of);
             let languages = match &parsed {
                 Parsed::Movie(movie) => &movie.languages,
                 Parsed::Episode(episode) => &episode.languages,
             };
             let languages = aggregate_languages(flavor, languages, original);
-            Some((index, parsed, languages))
+            Some((index, parsed, languages, pick))
         })
         .collect();
-    let candidates = parsed.iter().map(|(index, parsed, languages)| {
+    let candidates = parsed.iter().map(|(index, parsed, languages, pick)| {
         let item = &found[*index];
         let mut candidate = Candidate {
             release: match parsed {
@@ -254,6 +279,7 @@ pub fn order(found: Vec<Found>, title: &Title, profile: &Profile, direct: bool) 
             anime: title.anime,
             episode_count: 0,
             first_episode: 0,
+            pick: *pick,
         };
         candidate.release.filename = item.filename.as_deref();
         if let Parsed::Episode(episode) = parsed {
@@ -305,20 +331,34 @@ pub async fn select<H: Http, C: Connect>(
     query: &Query,
     title: &Title,
     profile: &Profile,
+    picks: Arc<[Torrent]>,
     now: i64,
 ) -> Selection {
     let mut report = search(http, configured(), query, now).await;
     let mut found = std::mem::take(&mut report.found);
+    let injected = seadex::absorb(
+        seadex::candidates(&picks, title.wanted, title.anilist),
+        &found,
+    );
+    if !injected.is_empty() {
+        found = dedupe(injected.into_iter().chain(found).collect());
+    }
     if let Err(error) = resolver.mark_cached(&mut found).await {
         report.failed.push(("cache", error));
     }
     let direct = resolver.streams_usenet();
-    found.sort_by_key(|item| std::cmp::Reverse(availability_score(item, direct)));
+    found.sort_by_key(|item| {
+        std::cmp::Reverse((
+            item.origins.contains(&seadex::ORIGIN),
+            availability_score(item, direct),
+        ))
+    });
     found.truncate(MAX_CANDIDATES);
     let title = title.clone();
     let profile = profile.clone();
-    let ranked = tokio::task::spawn_blocking(move || order(found, &title, &profile, direct))
-        .await
-        .unwrap_or_default();
+    let ranked =
+        tokio::task::spawn_blocking(move || order(found, &title, &profile, direct, &picks))
+            .await
+            .unwrap_or_default();
     Selection { ranked, report }
 }

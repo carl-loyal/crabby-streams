@@ -18,6 +18,8 @@ const DUAL_AUDIO: &str = "Anime Dual Audio";
 const DUBS_ONLY: &str = "Dubs Only";
 const GERMAN_SUBBED: &str = "German Subbed";
 const GERMAN_AUDIO_ONLY: &str = "German";
+const GERMAN_DUAL_LANGUAGE: &str = "German DL";
+const VETO_SCORE: i32 = -10_000;
 const DUAL_AUDIO_TIER_ABOVE_SCORE: i32 = 101;
 const NO_PENALTY_SCORE: i32 = 0;
 const GERMAN_SUBBED_PREFERRED_SCORE: i32 = 12_000;
@@ -377,6 +379,7 @@ pub struct Profile {
     formats: Vec<(&'static CustomFormat, i32)>,
     ranks: Vec<Rank>,
     sizes: Option<&'static Sizes>,
+    audio: Option<AnimeAudio>,
 }
 
 fn format_ids(flavor: Flavor, profile: &'static data::Profile) -> Vec<&'static str> {
@@ -476,6 +479,7 @@ impl Profile {
             formats,
             ranks,
             sizes: size_table(flavor, profile),
+            audio: None,
         }
     }
 
@@ -503,6 +507,7 @@ impl Profile {
             ],
         };
         let mut adjusted = self.clone();
+        adjusted.audio = self.anime().then_some(audio);
         for (format, score) in &mut adjusted.formats {
             if let Some((_, replacement)) =
                 overrides.iter().find(|(name, _)| *name == format.name())
@@ -511,6 +516,20 @@ impl Profile {
             }
         }
         adjusted
+    }
+
+    pub fn fits_pick(&self, matched: &[(&'static CustomFormat, i32)], dual_audio: bool) -> bool {
+        let has = |name: &str| matched.iter().any(|(format, _)| format.name() == name);
+        if matched.iter().any(|(_, score)| *score <= VETO_SCORE) {
+            return false;
+        }
+        match (self.german(), self.audio) {
+            (_, None) => false,
+            (false, Some(AnimeAudio::Sub)) => true,
+            (false, Some(AnimeAudio::Dub)) => dual_audio,
+            (true, Some(AnimeAudio::Sub)) => has(GERMAN_SUBBED),
+            (true, Some(AnimeAudio::Dub)) => has(GERMAN_AUDIO_ONLY) || has(GERMAN_DUAL_LANGUAGE),
+        }
     }
 
     pub fn slug(&self) -> &'static str {

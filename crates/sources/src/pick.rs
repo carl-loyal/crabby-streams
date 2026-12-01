@@ -19,7 +19,7 @@ const EXTRA_DIRECTORIES: [&str; 9] = [
     "shorts",
 ];
 
-fn base_name(path: &str) -> &str {
+pub(crate) fn base_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
@@ -33,7 +33,7 @@ pub fn is_video(file: &RemoteFile) -> bool {
         })
 }
 
-fn is_extra(file: &RemoteFile) -> bool {
+pub(crate) fn is_extra(file: &RemoteFile) -> bool {
     let mut parts = file.name.rsplit(['/', '\\']);
     let name = parts.next().unwrap_or_default();
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);

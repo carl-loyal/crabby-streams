@@ -758,6 +758,7 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
             crabby_egress::Persona::Browser,
             crabby_config::media::CDN_CONNECTIONS,
         )?),
+        picks,
     );
     let from_systemd = !passed.is_empty();
     let listeners = Listeners::open(passed, crabby_config::LISTEN).await?;

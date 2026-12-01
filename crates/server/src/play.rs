@@ -21,7 +21,7 @@ use crabby_pipeline::{
     Timeline, Transcode, Transcoders, Upstream,
 };
 use crabby_sources::{
-    AniList, Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted,
+    AniList, Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted, seadex::SeaDex,
 };
 use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
@@ -226,14 +226,21 @@ pub struct Live<H: Http, C: Connect> {
     http: Arc<H>,
     resolver: Arc<Resolver<H, C>>,
     lanes: Arc<Lanes>,
+    picks: Arc<SeaDex>,
 }
 
 impl<H: Http, C: Connect> Live<H, C> {
-    pub fn new(http: Arc<H>, resolver: Arc<Resolver<H, C>>, lanes: Arc<Lanes>) -> Self {
+    pub fn new(
+        http: Arc<H>,
+        resolver: Arc<Resolver<H, C>>,
+        lanes: Arc<Lanes>,
+        picks: Arc<SeaDex>,
+    ) -> Self {
         Self {
             http,
             resolver,
             lanes,
+            picks,
         }
     }
 }
@@ -266,8 +273,20 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
             eprintln!("{}: no TRaSH profile fits the user", crate::NAME);
             return Vec::new();
         };
-        let selection =
-            crabby_sources::select(&self.http, &self.resolver, &query, &title, &profile, now).await;
+        let picks = title
+            .anilist
+            .and_then(|cour| self.picks.torrents(cour.id))
+            .unwrap_or_else(|| Arc::from([]));
+        let selection = crabby_sources::select(
+            &self.http,
+            &self.resolver,
+            &query,
+            &title,
+            &profile,
+            picks,
+            now,
+        )
+        .await;
         for (source, error) in &selection.report.failed {
             eprintln!("{}: the source {source} failed: {error}", crate::NAME);
         }

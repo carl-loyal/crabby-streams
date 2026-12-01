@@ -23,6 +23,19 @@ pub enum Protocol {
     Usenet,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Standing {
+    Alternative,
+    Best,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub standing: Standing,
+    pub score: i32,
+    pub dual_audio: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate<'a> {
     pub release: Release<'a>,
@@ -38,6 +51,7 @@ pub struct Candidate<'a> {
     pub anime: bool,
     pub episode_count: usize,
     pub first_episode: i32,
+    pub pick: Option<Pick>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +68,7 @@ pub struct Decision<'a> {
     pub candidate: Candidate<'a>,
     pub rank: Option<usize>,
     pub score: i32,
+    pub standing: Option<Standing>,
     pub formats: Vec<(&'static CustomFormat, i32)>,
     pub rejections: Vec<Rejection>,
 }
@@ -151,7 +166,11 @@ fn size_rejection(profile: &Profile, candidate: &Candidate) -> Option<Rejection>
 pub fn evaluate<'a>(profile: &Profile, candidate: Candidate<'a>) -> Decision<'a> {
     let rank = profile.rank(&candidate.release.quality.definition);
     let formats = profile.matched(&candidate.release);
-    let score = formats.iter().map(|(_, score)| score).sum();
+    let format_score: i32 = formats.iter().map(|(_, score)| score).sum();
+    let pick = candidate
+        .pick
+        .filter(|pick| profile.fits_pick(&formats, pick.dual_audio));
+    let score = format_score.saturating_add(pick.map_or(0, |pick| pick.score));
     let mut rejections = Vec::new();
     if rank.is_none() {
         rejections.push(Rejection::QualityNotWanted);
@@ -170,6 +189,7 @@ pub fn evaluate<'a>(profile: &Profile, candidate: Candidate<'a>) -> Decision<'a>
         candidate,
         rank,
         score,
+        standing: pick.map(|pick| pick.standing),
         formats,
         rejections,
     }
@@ -232,8 +252,9 @@ pub fn compare(
     let (x, y) = (&left.candidate, &right.candidate);
     let both = |protocol| x.protocol == protocol && y.protocol == protocol;
     let series = profile.flavor() == Flavor::Series;
-    left.rank
-        .cmp(&right.rank)
+    left.standing
+        .cmp(&right.standing)
+        .then(left.rank.cmp(&right.rank))
         .then_with(|| compare_revision(&x.release.quality.revision, &y.release.quality.revision))
         .then(ranking_score(left).cmp(&ranking_score(right)))
         .then((x.protocol == preferred).cmp(&(y.protocol == preferred)))

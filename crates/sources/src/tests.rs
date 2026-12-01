@@ -2241,6 +2241,7 @@ fn releases_are_ranked_with_the_profile_of_the_user() {
         &title,
         &profile,
         false,
+        &[],
     );
     assert_eq!(
         titles(&ranked),
@@ -2278,10 +2279,10 @@ fn availability_adds_to_the_score_within_one_quality() {
     };
     const { assert!(crabby_config::trash::CACHED_SCORE > 0) };
     const { assert!(crabby_config::trash::DIRECT_SCORE > 0) };
-    let without_direct = order(releases(), &title, &profile, false);
+    let without_direct = order(releases(), &title, &profile, false, &[]);
     assert_eq!(titles(&without_direct)[0], cached);
     assert_eq!(titles(&without_direct)[1], plain);
-    let with_direct = order(releases(), &title, &profile, true);
+    let with_direct = order(releases(), &title, &profile, true, &[]);
     assert_eq!(titles(&with_direct), [cached, usenet, plain]);
     let immediate: Vec<bool> = with_direct.iter().map(|item| item.immediate).collect();
     assert_eq!(immediate, [true, true, false]);
@@ -2338,6 +2339,7 @@ fn episode_releases_must_cover_the_wanted_episode() {
         &title,
         &profile,
         false,
+        &[],
     );
     let mut names = titles(&ranked);
     names.sort_unstable();
@@ -2473,6 +2475,7 @@ fn other_titles_are_dropped_and_the_order_maps_back() {
         &wanted,
         &profile,
         false,
+        &[],
     );
     assert_eq!(
         titles(&ranked),
@@ -2527,6 +2530,7 @@ fn movies_must_match_the_title_and_the_year() {
         &title,
         &profile,
         false,
+        &[],
     );
     assert_eq!(titles(&ranked), ["The.Alien.1979.1080p.BluRay.x264-GRP"]);
 }
@@ -2773,4 +2777,327 @@ async fn a_failed_seadex_refresh_keeps_the_known_data() {
         assert_eq!(picks.refresh(mock.as_ref()).await.map(|_| ()), Err(error));
         assert!(picks.torrents(SEADEX_ANILIST).is_some());
     }
+}
+
+const COUR_EPISODES: u16 = 12;
+const SECOND_COUR_EPISODE: u16 = 2;
+const SECOND_COUR_TMDB_EPISODE: u16 = COUR_EPISODES + SECOND_COUR_EPISODE;
+const SEADEX_FILE_BYTES: u64 = GIGABYTE;
+const REMUX_BYTES: u64 = 4 * GIGABYTE;
+const PICKED_FILE: &str = "[Picked] Example Anime - 02 (BD 1080p HEVC FLAC) [ABCD1234].mkv";
+
+fn seadex_files(group: &str, numbers: std::ops::RangeInclusive<u16>) -> Vec<seadex::File> {
+    numbers
+        .map(|number| seadex::File {
+            name: format!(
+                "Example Anime/[{group}] Example Anime - {number:02} (BD 1080p HEVC FLAC) [ABCD1234].mkv"
+            ),
+            size: SEADEX_FILE_BYTES,
+        })
+        .chain(std::iter::once(seadex::File {
+            name: format!("Example Anime/Extras/[{group}] Example Anime - NCOP.mkv"),
+            size: SEADEX_FILE_BYTES,
+        }))
+        .collect()
+}
+
+fn pick_torrent(
+    hash: Option<&str>,
+    group: &str,
+    best: bool,
+    files: Vec<seadex::File>,
+) -> seadex::Torrent {
+    seadex::Torrent {
+        hash: hash.and_then(InfoHash::parse),
+        group: group.to_owned(),
+        best,
+        dual_audio: false,
+        files,
+    }
+}
+
+fn second_cour() -> Title {
+    Title {
+        wanted: Wanted::Episode {
+            season: 1,
+            episode: SECOND_COUR_TMDB_EPISODE,
+            absolute: Some(SECOND_COUR_TMDB_EPISODE),
+        },
+        names: Vec::new(),
+        year: None,
+        air_date: None,
+        original_language: crabby_parse::Language::from_iso("ja"),
+        runtime_minutes: ANIME_MINUTES,
+        anime: true,
+        anilist: Some(AniList {
+            id: SEADEX_ANILIST,
+            episode: Some(SECOND_COUR_EPISODE),
+        }),
+    }
+}
+
+fn injected(torrents: &[seadex::Torrent], title: &Title) -> Vec<String> {
+    crate::seadex::candidates(torrents, title.wanted, title.anilist)
+        .into_iter()
+        .map(|item| item.title)
+        .collect()
+}
+
+#[test]
+fn a_seadex_pick_gives_the_file_of_the_cour_episode() {
+    let title = second_cour();
+    let cour = pick_torrent(
+        Some(HASH),
+        "Picked",
+        true,
+        seadex_files("Picked", 1..=COUR_EPISODES),
+    );
+    assert_eq!(injected(std::slice::from_ref(&cour), &title), [PICKED_FILE]);
+    let both = pick_torrent(
+        Some(OTHER_HASH),
+        "Batch",
+        true,
+        seadex_files("Batch", 1..=2 * COUR_EPISODES),
+    );
+    assert!(injected(&[both], &title).is_empty());
+    let first_of_second_cour = Title {
+        wanted: Wanted::Episode {
+            season: 2,
+            episode: 1,
+            absolute: Some(COUR_EPISODES + 1),
+        },
+        anilist: Some(AniList {
+            id: SEADEX_ANILIST,
+            episode: Some(1),
+        }),
+        ..second_cour()
+    };
+    let longer = pick_torrent(
+        Some(HASH),
+        "Longer",
+        true,
+        seadex_files("Longer", 1..=COUR_EPISODES + 1),
+    );
+    assert!(injected(&[longer], &first_of_second_cour).is_empty());
+    let split = Title {
+        wanted: Wanted::Episode {
+            season: 2,
+            episode: SECOND_COUR_EPISODE,
+            absolute: Some(SECOND_COUR_TMDB_EPISODE),
+        },
+        ..second_cour()
+    };
+    let whole_show = pick_torrent(
+        Some(OTHER_HASH),
+        "Whole",
+        true,
+        (1..=2 * COUR_EPISODES)
+            .map(|number| seadex::File {
+                name: format!("[Whole] Example Anime S01E{number:02} (BD 1080p).mkv"),
+                size: SEADEX_FILE_BYTES,
+            })
+            .collect(),
+    );
+    assert!(injected(&[whole_show], &split).is_empty());
+    let per_cour = pick_torrent(
+        Some(HASH),
+        "Picked",
+        true,
+        seadex_files("Picked", 1..=COUR_EPISODES),
+    );
+    assert_eq!(injected(&[per_cour], &split), [PICKED_FILE]);
+    let seasons = pick_torrent(
+        Some(OTHER_HASH),
+        "Seasons",
+        true,
+        vec![
+            seadex::File {
+                name: "[Seasons] Example Anime S01E02 (BD 1080p).mkv".to_owned(),
+                size: SEADEX_FILE_BYTES,
+            },
+            seadex::File {
+                name: "[Seasons] Example Anime S02E02 (BD 1080p).mkv".to_owned(),
+                size: SEADEX_FILE_BYTES,
+            },
+        ],
+    );
+    assert!(injected(&[seasons], &title).is_empty());
+    let hidden = pick_torrent(
+        None,
+        "Hidden",
+        true,
+        seadex_files("Hidden", 1..=COUR_EPISODES),
+    );
+    assert!(injected(&[hidden], &title).is_empty());
+    let without_cour = Title {
+        anilist: None,
+        ..second_cour()
+    };
+    assert!(injected(std::slice::from_ref(&cour), &without_cour).is_empty());
+    let movie = Title {
+        wanted: Wanted::Movie,
+        ..second_cour()
+    };
+    let feature = pick_torrent(
+        Some(HASH),
+        "Picked",
+        true,
+        vec![
+            seadex::File {
+                name: "[Picked] Example Anime Movie (BD 1080p).mkv".to_owned(),
+                size: REMUX_BYTES,
+            },
+            seadex::File {
+                name: "[Picked] Example Anime Movie - NCED (BD 1080p).mkv".to_owned(),
+                size: SEADEX_FILE_BYTES,
+            },
+        ],
+    );
+    assert_eq!(
+        injected(&[feature], &movie),
+        ["[Picked] Example Anime Movie (BD 1080p).mkv"]
+    );
+    let films = pick_torrent(
+        Some(HASH),
+        "Films",
+        true,
+        ["First", "Second"]
+            .into_iter()
+            .map(|name| seadex::File {
+                name: format!("[Films] Example Anime Movie {name} (BD 1080p).mkv"),
+                size: REMUX_BYTES,
+            })
+            .collect(),
+    );
+    assert!(injected(&[films], &movie).is_empty());
+}
+
+fn remux() -> Found {
+    sized(
+        "Example.Anime.S01E14.1080p.BluRay.REMUX.AVC.FLAC-BMF",
+        THIRD_HASH,
+        REMUX_BYTES,
+        true,
+    )
+}
+
+#[test]
+fn a_fitting_seadex_pick_is_ranked_before_a_remux() {
+    let title = second_cour();
+    let profile = profile(&title, english()).expect("a profile");
+    let torrents = [pick_torrent(
+        Some(HASH),
+        "Picked",
+        true,
+        seadex_files("Picked", 1..=COUR_EPISODES),
+    )];
+    let mut found = crate::seadex::candidates(&torrents, title.wanted, title.anilist);
+    found.push(remux());
+    let ranked = order(found.clone(), &title, &profile, false, &torrents);
+    assert_eq!(
+        titles(&ranked),
+        [
+            PICKED_FILE,
+            "Example.Anime.S01E14.1080p.BluRay.REMUX.AVC.FLAC-BMF"
+        ]
+    );
+    assert!(ranked[0].format_score >= crabby_config::seadex::BEST_SCORE);
+    assert_eq!(ranked[0].origins, [crate::seadex::ORIGIN]);
+    assert_eq!(ranked[0].filename.as_deref(), Some(PICKED_FILE));
+    let unpicked = order(found, &title, &profile, false, &[]);
+    assert_eq!(
+        titles(&unpicked),
+        ["Example.Anime.S01E14.1080p.BluRay.REMUX.AVC.FLAC-BMF"]
+    );
+
+    let dub = dub_profile(&title);
+    let ranked = order(
+        crate::seadex::candidates(&torrents, title.wanted, title.anilist)
+            .into_iter()
+            .chain(std::iter::once(remux()))
+            .collect(),
+        &title,
+        &dub,
+        false,
+        &torrents,
+    );
+    assert_eq!(
+        titles(&ranked)[0],
+        "Example.Anime.S01E14.1080p.BluRay.REMUX.AVC.FLAC-BMF"
+    );
+}
+
+fn dub_profile(title: &Title) -> crabby_trash::Profile {
+    profile(
+        title,
+        Taste {
+            anime_audio: crabby_config::AnimeAudio::Dub,
+            ..english()
+        },
+    )
+    .expect("a profile")
+}
+
+const SEASON_BYTES: u64 = 12 * GIGABYTE;
+const BATCH_TITLE: &str = "[Picked] Example Anime S2 (BD 1080p HEVC FLAC)";
+
+#[test]
+fn an_indexer_copy_of_a_seadex_pick_keeps_the_episode_file() {
+    let title = second_cour();
+    let profile = profile(&title, english()).expect("a profile");
+    let torrents = [pick_torrent(
+        Some(HASH),
+        "Picked",
+        true,
+        seadex_files("Picked", 1..=COUR_EPISODES),
+    )];
+    let listed = sized(BATCH_TITLE, HASH, SEASON_BYTES, true);
+    let injected = crate::seadex::absorb(
+        crate::seadex::candidates(&torrents, title.wanted, title.anilist),
+        std::slice::from_ref(&listed),
+    );
+    let merged = crate::search::dedupe(injected.into_iter().chain([listed, remux()]).collect());
+    let ranked = order(merged, &title, &profile, false, &torrents);
+    assert_eq!(ranked[0].title, BATCH_TITLE);
+    assert_eq!(ranked[0].size, SEADEX_FILE_BYTES);
+    assert_eq!(ranked[0].filename.as_deref(), Some(PICKED_FILE));
+    assert!(ranked[0].cached);
+    assert!(ranked[0].format_score >= crabby_config::seadex::BEST_SCORE);
+
+    let mut other_file = sized(BATCH_TITLE, HASH, SEASON_BYTES, true);
+    other_file.filename = Some("[Picked] Example Anime - 03 (BD 1080p).mkv".to_owned());
+    let mut other_index = sized(BATCH_TITLE, HASH, SEASON_BYTES, true);
+    other_index.file_index = Some(3);
+    for listed in [other_file, other_index] {
+        let injected = crate::seadex::absorb(
+            crate::seadex::candidates(&torrents, title.wanted, title.anilist),
+            &[listed],
+        );
+        assert!(injected.is_empty());
+    }
+}
+
+#[test]
+fn a_hidden_seadex_pick_matches_by_group_and_size() {
+    let title = second_cour();
+    let profile = profile(&title, english()).expect("a profile");
+    let single = vec![seadex::File {
+        name: "[Hidden] Example Anime - 02 (BD 1080p).mkv".to_owned(),
+        size: SEADEX_FILE_BYTES,
+    }];
+    let torrents = [pick_torrent(None, "Hidden", false, single)];
+    let release = "[Hidden] Example Anime - 14 (BD 1080p HEVC FLAC)";
+    let same = sized(release, FOURTH_HASH, SEADEX_FILE_BYTES, true);
+    let other_size = sized(release, FIFTH_HASH, SEADEX_FILE_BYTES + 1, true);
+    let ranked = order(
+        vec![remux(), other_size, same],
+        &title,
+        &profile,
+        false,
+        &torrents,
+    );
+    let hashes: Vec<String> = ranked.iter().map(|item| item.identity.text()).collect();
+    assert_eq!(hashes, [FOURTH_HASH, THIRD_HASH]);
+    assert!(ranked[0].format_score >= crabby_config::seadex::ALTERNATIVE_SCORE);
+    assert!(ranked[1].format_score < crabby_config::seadex::ALTERNATIVE_SCORE);
 }

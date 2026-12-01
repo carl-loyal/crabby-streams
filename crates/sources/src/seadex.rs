@@ -1,16 +1,21 @@
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crabby_config::seadex::API_URL;
+use crabby_config::seadex::{ALTERNATIVE_SCORE, API_URL, BEST_SCORE};
+use crabby_parse::parse_episode_title;
+use crabby_trash::{Pick, Standing};
 use serde::Deserialize;
 
 use crate::Error;
 use crate::http::{Call, Http, Route};
-use crate::model::InfoHash;
+use crate::model::{AniList, Found, Identity, InfoHash, Wanted};
+use crate::pick::{base_name, is_extra, is_video, pick};
+use crate::torbox::RemoteFile;
 
 const RECORDS_PATH: &str = "/collections/entries/records";
 const PAGE_ENTRIES: usize = 500;
 const MAX_PAGES: usize = 64;
+const SORT_ORDER: &str = "id";
 const MAX_PAGE_BYTES: u64 = 32 * 1024 * 1024;
 const FIELDS: &str = "alID,expand.trs.infoHash,expand.trs.isBest,expand.trs.dualAudio,\
                       expand.trs.releaseGroup,expand.trs.tags,expand.trs.files";
@@ -22,6 +27,8 @@ const LIST_SEPARATOR: u8 = b',';
 const LIST_END: u8 = b']';
 
 pub const MAX_SAVED_BYTES: u64 = 256 * 1024 * 1024;
+pub const ORIGIN: &str = "seadex";
+const FEATURE_SHARE: u64 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
@@ -191,6 +198,7 @@ async fn page<H: Http>(http: &H, number: usize) -> Result<(Page, Vec<u8>), Error
     .query("page", number.to_string())
     .query("perPage", PAGE_ENTRIES.to_string())
     .query("skipTotal", "true")
+    .query("sort", SORT_ORDER)
     .query("expand", "trs")
     .query("fields", FIELDS);
     let reply = http.send(call).await?;
@@ -214,6 +222,9 @@ pub async fn fetch<H: Http>(http: &H) -> Result<(Index, Fetched), Error> {
             bytes.push(LIST_SEPARATOR);
         }
         bytes.extend_from_slice(&body);
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) >= MAX_SAVED_BYTES {
+            return Err(Error::Malformed("SeaDex is too large"));
+        }
         index.add(page);
         if count < PAGE_ENTRIES {
             bytes.push(LIST_END);
@@ -229,6 +240,204 @@ pub async fn fetch<H: Http>(http: &H) -> Result<(Index, Fetched), Error> {
         }
     }
     Err(Error::Malformed("SeaDex has too many pages"))
+}
+
+fn remote_files(torrent: &Torrent) -> Vec<RemoteFile> {
+    torrent
+        .files
+        .iter()
+        .enumerate()
+        .map(|(position, file)| RemoteFile {
+            id: i64::try_from(position).unwrap_or(i64::MAX),
+            name: file.name.clone(),
+            size: file.size,
+        })
+        .collect()
+}
+
+fn episode_files(files: &[RemoteFile]) -> impl Iterator<Item = (&RemoteFile, Vec<i32>)> {
+    files
+        .iter()
+        .filter(|file| is_video(file) && !is_extra(file))
+        .filter_map(|file| {
+            let parsed = parse_episode_title(base_name(&file.name))?;
+            (!parsed.special).then(|| {
+                let numbers = parsed
+                    .episodes
+                    .into_iter()
+                    .chain(parsed.absolute_episodes)
+                    .collect();
+                (file, numbers)
+            })
+        })
+}
+
+fn cour_file(files: &[RemoteFile], number: u16) -> Option<&RemoteFile> {
+    let number = i32::from(number);
+    let mut matching = episode_files(files)
+        .filter(|(_, numbers)| numbers.contains(&number))
+        .map(|(file, _)| file);
+    let only = matching.next()?;
+    matching.next().is_none().then_some(only)
+}
+
+fn names_tmdb_number(files: &[RemoteFile], wanted: Wanted, number: u16) -> bool {
+    let Wanted::Episode {
+        episode, absolute, ..
+    } = wanted
+    else {
+        return false;
+    };
+    let tmdb: Vec<i32> = std::iter::once(episode)
+        .chain(absolute)
+        .filter(|tmdb| *tmdb != number)
+        .map(i32::from)
+        .collect();
+    episode_files(files).any(|(_, numbers)| tmdb.iter().any(|tmdb| numbers.contains(tmdb)))
+}
+
+pub(crate) fn file_for(torrent: &Torrent, wanted: Wanted, cour: Option<AniList>) -> Option<&File> {
+    let files = remote_files(torrent);
+    let chosen = match (wanted, cour) {
+        (Wanted::Movie, _) => feature(&files)?,
+        (
+            Wanted::Episode { .. },
+            Some(AniList {
+                episode: Some(number),
+                ..
+            }),
+        ) => match (pick(&files, wanted, None), cour_file(&files, number)) {
+            (Some(tmdb), Some(relative)) if tmdb.id != relative.id => return None,
+            (None, Some(_)) if names_tmdb_number(&files, wanted, number) => return None,
+            (Some(only), _) | (None, Some(only)) => only,
+            (None, None) => return None,
+        },
+        (Wanted::Episode { .. }, _) => pick(&files, wanted, None)?,
+    };
+    torrent.files.get(usize::try_from(chosen.id).ok()?)
+}
+
+fn feature(files: &[RemoteFile]) -> Option<&RemoteFile> {
+    let mut videos: Vec<&RemoteFile> = files
+        .iter()
+        .filter(|file| is_video(file) && !is_extra(file))
+        .collect();
+    videos.sort_by_key(|file| std::cmp::Reverse(file.size));
+    match videos.as_slice() {
+        [only] => Some(only),
+        [largest, next, ..] if next.size.saturating_mul(FEATURE_SHARE) < largest.size => {
+            Some(largest)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn candidates(
+    torrents: &[Torrent],
+    wanted: Wanted,
+    cour: Option<AniList>,
+) -> Vec<Found> {
+    torrents
+        .iter()
+        .filter_map(|torrent| {
+            let hash = torrent.hash?;
+            let file = file_for(torrent, wanted, cour)?;
+            let name = base_name(&file.name).to_owned();
+            Some(Found {
+                title: name.clone(),
+                identity: Identity::Torrent(hash),
+                size: file.size,
+                seeders: None,
+                peers: None,
+                age_hours: None,
+                file_index: None,
+                filename: Some(name),
+                nzb: None,
+                origins: vec![ORIGIN],
+                cached: false,
+                immediate: false,
+                format_score: 0,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn absorb(injected: Vec<Found>, found: &[Found]) -> Vec<Found> {
+    injected
+        .into_iter()
+        .filter_map(|mut item| {
+            let Some(listed) = found.iter().find(|other| other.identity == item.identity) else {
+                return Some(item);
+            };
+            let same_file = match (listed.filename.as_deref(), item.filename.as_deref()) {
+                (None, _) => listed.file_index.is_none(),
+                (Some(listed), Some(chosen)) => {
+                    base_name(listed).eq_ignore_ascii_case(base_name(chosen))
+                }
+                (Some(_), None) => false,
+            };
+            same_file.then(|| {
+                item.title.clone_from(&listed.title);
+                item
+            })
+        })
+        .collect()
+}
+
+fn preferred<'a>(torrents: impl Iterator<Item = &'a Torrent>) -> Option<&'a Torrent> {
+    torrents.max_by_key(|torrent| torrent.best)
+}
+
+pub(crate) fn by_hash<'a>(torrents: &'a [Torrent], item: &Found) -> Option<&'a Torrent> {
+    let Identity::Torrent(hash) = item.identity else {
+        return None;
+    };
+    preferred(torrents.iter().filter(|torrent| torrent.hash == Some(hash)))
+}
+
+pub(crate) fn by_release<'a>(
+    torrents: &'a [Torrent],
+    group: Option<&str>,
+    size: u64,
+) -> Option<&'a Torrent> {
+    let group = group?;
+    if size == 0 {
+        return None;
+    }
+    preferred(
+        torrents
+            .iter()
+            .filter(|torrent| torrent.group.eq_ignore_ascii_case(group) && torrent.size() == size),
+    )
+}
+
+pub(crate) fn holds(
+    torrent: &Torrent,
+    item: &Found,
+    wanted: Wanted,
+    cour: Option<AniList>,
+) -> bool {
+    let Some(filename) = item.filename.as_deref() else {
+        return false;
+    };
+    file_for(torrent, wanted, cour)
+        .is_some_and(|file| base_name(&file.name).eq_ignore_ascii_case(base_name(filename)))
+}
+
+pub(crate) fn pick_of(torrent: &Torrent) -> Pick {
+    if torrent.best {
+        Pick {
+            standing: Standing::Best,
+            score: BEST_SCORE,
+            dual_audio: torrent.dual_audio,
+        }
+    } else {
+        Pick {
+            standing: Standing::Alternative,
+            score: ALTERNATIVE_SCORE,
+            dual_audio: torrent.dual_audio,
+        }
+    }
 }
 
 #[derive(Debug, Default)]

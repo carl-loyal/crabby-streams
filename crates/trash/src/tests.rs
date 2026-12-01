@@ -3,8 +3,8 @@ use crabby_parse::{Flavor, Language, parse_episode_title, parse_movie_title, qua
 use crate::data::{Condition, Format, Test};
 use crate::format::source_id;
 use crate::{
-    Candidate, CustomFormat, Protocol, Rejection, Release, ReleaseType, aggregate_languages,
-    catalog, evaluate, profile, profiles, rank,
+    Candidate, CustomFormat, Pick, Protocol, Rejection, Release, ReleaseType, Standing,
+    aggregate_languages, catalog, evaluate, profile, profiles, rank,
 };
 
 const MOVIE_X265_HD: &str = "dc98083864ea246d05a42df0d05f81cc";
@@ -318,6 +318,7 @@ fn candidate(
         anime: false,
         episode_count: 0,
         first_episode: 0,
+        pick: None,
     }
 }
 
@@ -538,6 +539,7 @@ fn episode(title: &str, episode_count: usize, anime: bool) -> Candidate<'static>
         anime,
         episode_count,
         first_episode: parsed.episodes.first().copied().unwrap_or(0),
+        pick: None,
     }
 }
 
@@ -626,4 +628,127 @@ fn anime_audio_changes_only_the_listed_scores() {
             .count();
         assert_eq!(differences, 2);
     }
+}
+
+const PICK_SCORE: i32 = 50_000;
+const REMUX: &str = "Show.S01E01.1080p.BluRay.REMUX.AVC.FLAC-BMF";
+const ENCODE: &str = "[Encoder] Show - 01 (BD 1080p HEVC FLAC)";
+
+fn picked(title: &str, standing: Standing, dual_audio: bool) -> Candidate<'static> {
+    Candidate {
+        pick: Some(Pick {
+            standing,
+            score: PICK_SCORE,
+            dual_audio,
+        }),
+        ..episode(title, 1, true)
+    }
+}
+
+const GERMAN_DUAL_LANGUAGE: &str = "Show.S01E01.German.DL.1080p.BluRay.x264-GRP";
+
+fn german_dual_language(standing: Standing) -> Candidate<'static> {
+    let parsed = Box::leak(Box::new(
+        parse_episode_title(GERMAN_DUAL_LANGUAGE).expect("an episode title"),
+    ));
+    let languages = Box::leak(
+        crate::aggregate_languages(Flavor::Series, &parsed.languages, Language::Japanese)
+            .into_boxed_slice(),
+    );
+    Candidate {
+        release: Release::episode(parsed, languages, Some(Language::Japanese)),
+        ..picked(GERMAN_DUAL_LANGUAGE, standing, false)
+    }
+}
+
+fn anime_profile(slug: &str, audio: crate::AnimeAudio) -> crate::Profile {
+    profile(Flavor::Series, slug)
+        .expect("an anime profile")
+        .for_anime_audio(audio)
+}
+
+fn first_title(profile: &crate::Profile, candidates: Vec<Candidate<'static>>) -> Option<String> {
+    rank(profile, Protocol::Torrent, candidates)
+        .first()
+        .map(|decision| {
+            decision
+                .candidate
+                .release
+                .title
+                .unwrap_or_default()
+                .to_owned()
+        })
+}
+
+#[test]
+fn a_fitting_pick_beats_a_remux_and_the_minimum_score() {
+    use crate::AnimeAudio::{Dub, Sub};
+    let sub = anime_profile("anime-remux-1080p", Sub);
+    let remux = episode(REMUX, 1, true);
+    let encode = episode(ENCODE, 1, true);
+    let plain = evaluate(&sub, encode);
+    assert!(plain.standing.is_none());
+    assert!(evaluate(&sub, remux).accepted());
+    assert_eq!(
+        first_title(&sub, vec![remux, encode]).as_deref(),
+        Some(REMUX)
+    );
+    let best = picked(ENCODE, Standing::Best, false);
+    let decision = evaluate(&sub, best);
+    assert_eq!(decision.standing, Some(Standing::Best));
+    assert!(decision.accepted(), "{:?}", decision.rejections);
+    assert_eq!(decision.score, plain.score + PICK_SCORE);
+    assert_eq!(
+        first_title(&sub, vec![remux, best]).as_deref(),
+        Some(ENCODE)
+    );
+    let alternative = picked(REMUX, Standing::Alternative, false);
+    assert_eq!(
+        first_title(&sub, vec![alternative, best]).as_deref(),
+        Some(ENCODE)
+    );
+
+    let dub = anime_profile("anime-remux-1080p", Dub);
+    assert_eq!(evaluate(&dub, best).standing, None);
+    let dual = picked(ENCODE, Standing::Best, true);
+    assert_eq!(evaluate(&dub, dual).standing, Some(Standing::Best));
+    assert_eq!(
+        first_title(&dub, vec![remux, dual]).as_deref(),
+        Some(ENCODE)
+    );
+}
+
+#[test]
+fn a_pick_without_the_wanted_language_has_no_effect() {
+    use crate::AnimeAudio::{Dub, Sub};
+    let sub = anime_profile("anime-remux-1080p", Sub);
+    let dubbed = picked("[Golumpa] Show - 01 (BD 1080p)", Standing::Best, true);
+    assert_eq!(evaluate(&sub, dubbed).standing, None);
+
+    let german_sub = anime_profile("german-anime-hd-bluray-web", Sub);
+    let german_dub = anime_profile("german-anime-hd-bluray-web", Dub);
+    for profile in [&german_sub, &german_dub] {
+        assert_eq!(
+            evaluate(profile, picked(ENCODE, Standing::Best, true)).standing,
+            None
+        );
+    }
+    let subbed = picked(
+        "[Encoder] Show - 01 [GerSub] (BD 1080p)",
+        Standing::Best,
+        false,
+    );
+    assert_eq!(evaluate(&german_sub, subbed).standing, Some(Standing::Best));
+    assert_eq!(evaluate(&german_dub, subbed).standing, None);
+    let dual = german_dual_language(Standing::Alternative);
+    assert_eq!(
+        evaluate(&german_dub, dual).standing,
+        Some(Standing::Alternative)
+    );
+
+    let regular = profile(Flavor::Series, "web-1080p-alternative").expect("a profile");
+    assert_eq!(
+        evaluate(regular, picked(ENCODE, Standing::Best, false)).standing,
+        None
+    );
 }

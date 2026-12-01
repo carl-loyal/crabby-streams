@@ -95,6 +95,8 @@ pub struct Anime {
 pub struct Seadex {
     pub api_url: String,
     pub refresh_hours: u64,
+    pub best_score: u32,
+    pub alternative_score: u32,
 }
 
 #[derive(Deserialize)]
