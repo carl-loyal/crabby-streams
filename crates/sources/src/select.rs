@@ -207,13 +207,6 @@ fn group(parsed: &Parsed) -> Option<&str> {
     }
 }
 
-fn picked<'a>(picks: &'a [Torrent], item: &Found, title: &Title) -> (Option<&'a Torrent>, bool) {
-    let hashed = seadex::by_hash(picks, item);
-    let known_file =
-        hashed.is_some_and(|torrent| seadex::holds(torrent, item, title.wanted, title.anilist));
-    (hashed, known_file)
-}
-
 fn first(numbers: &[i32]) -> i32 {
     numbers.first().copied().unwrap_or_default()
 }
@@ -241,14 +234,17 @@ pub fn order(
 ) -> Vec<Found> {
     let flavor = title.flavor();
     let original = title.original_language.unwrap_or(Language::Unknown);
+    let lookup = seadex::Lookup::new(picks, title.wanted, title.anilist);
     let parsed: Vec<(usize, Parsed, Vec<Language>, Option<Pick>)> = found
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            let (hashed, known_file) = picked(picks, item, title);
+            let (hashed, known_file) = lookup
+                .by_hash(item)
+                .map_or((None, false), |(torrent, holds)| (Some(torrent), holds));
             let parsed = parse(item, title, known_file)?;
             let pick = hashed
-                .or_else(|| seadex::by_release(picks, group(&parsed), item.size))
+                .or_else(|| lookup.by_release(group(&parsed), item.size))
                 .map(seadex::pick_of);
             let languages = match &parsed {
                 Parsed::Movie(movie) => &movie.languages,

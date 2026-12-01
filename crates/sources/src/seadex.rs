@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -384,44 +385,61 @@ pub(crate) fn absorb(injected: Vec<Found>, found: &[Found]) -> Vec<Found> {
         .collect()
 }
 
-fn preferred<'a>(torrents: impl Iterator<Item = &'a Torrent>) -> Option<&'a Torrent> {
-    torrents.max_by_key(|torrent| torrent.best)
-}
-
-pub(crate) fn by_hash<'a>(torrents: &'a [Torrent], item: &Found) -> Option<&'a Torrent> {
-    let Identity::Torrent(hash) = item.identity else {
-        return None;
-    };
-    preferred(torrents.iter().filter(|torrent| torrent.hash == Some(hash)))
-}
-
-pub(crate) fn by_release<'a>(
+pub(crate) struct Lookup<'a> {
     torrents: &'a [Torrent],
-    group: Option<&str>,
-    size: u64,
-) -> Option<&'a Torrent> {
-    let group = group?;
-    if size == 0 {
-        return None;
-    }
-    preferred(
-        torrents
-            .iter()
-            .filter(|torrent| torrent.group.eq_ignore_ascii_case(group) && torrent.size() == size),
-    )
-}
-
-pub(crate) fn holds(
-    torrent: &Torrent,
-    item: &Found,
     wanted: Wanted,
     cour: Option<AniList>,
-) -> bool {
-    let Some(filename) = item.filename.as_deref() else {
-        return false;
-    };
-    file_for(torrent, wanted, cour)
-        .is_some_and(|file| base_name(&file.name).eq_ignore_ascii_case(base_name(filename)))
+    sizes: Vec<u64>,
+    files: Vec<OnceCell<Option<&'a File>>>,
+}
+
+impl<'a> Lookup<'a> {
+    pub(crate) fn new(torrents: &'a [Torrent], wanted: Wanted, cour: Option<AniList>) -> Self {
+        Self {
+            torrents,
+            wanted,
+            cour,
+            sizes: torrents.iter().map(Torrent::size).collect(),
+            files: torrents.iter().map(|_| OnceCell::new()).collect(),
+        }
+    }
+
+    fn preferred(&self, chosen: impl Fn(usize, &Torrent) -> bool) -> Option<usize> {
+        self.torrents
+            .iter()
+            .enumerate()
+            .filter(|(position, torrent)| chosen(*position, torrent))
+            .max_by_key(|(_, torrent)| torrent.best)
+            .map(|(position, _)| position)
+    }
+
+    fn file(&self, position: usize) -> Option<&'a File> {
+        let torrent = &self.torrents[position];
+        *self.files[position].get_or_init(|| file_for(torrent, self.wanted, self.cour))
+    }
+
+    pub(crate) fn by_hash(&self, item: &Found) -> Option<(&'a Torrent, bool)> {
+        let Identity::Torrent(hash) = item.identity else {
+            return None;
+        };
+        let position = self.preferred(|_, torrent| torrent.hash == Some(hash))?;
+        let holds = item.filename.as_deref().is_some_and(|filename| {
+            self.file(position)
+                .is_some_and(|file| base_name(&file.name).eq_ignore_ascii_case(base_name(filename)))
+        });
+        Some((&self.torrents[position], holds))
+    }
+
+    pub(crate) fn by_release(&self, group: Option<&str>, size: u64) -> Option<&'a Torrent> {
+        let group = group?;
+        if size == 0 {
+            return None;
+        }
+        let position = self.preferred(|position, torrent| {
+            torrent.group.eq_ignore_ascii_case(group) && self.sizes[position] == size
+        })?;
+        Some(&self.torrents[position])
+    }
 }
 
 pub(crate) fn pick_of(torrent: &Torrent) -> Pick {

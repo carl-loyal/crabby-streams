@@ -3298,6 +3298,62 @@ fn an_indexer_copy_of_a_seadex_pick_keeps_the_episode_file() {
 }
 
 #[test]
+fn a_seadex_lookup_keeps_the_file_choice_for_each_item() {
+    let title = second_cour();
+    let torrents = [
+        pick_torrent(
+            Some(HASH),
+            "Other",
+            false,
+            seadex_files("Other", 1..=COUR_EPISODES),
+        ),
+        pick_torrent(
+            Some(HASH),
+            "Picked",
+            true,
+            seadex_files("Picked", 1..=COUR_EPISODES),
+        ),
+    ];
+    let lookup = crate::seadex::Lookup::new(&torrents, title.wanted, title.anilist);
+    let mut chosen = sized(BATCH_TITLE, HASH, SEASON_BYTES, true);
+    chosen.filename = Some(PICKED_FILE.to_owned());
+    let mut other_file = chosen.clone();
+    other_file.filename =
+        Some("[Picked] Example Anime - 03 (BD 1080p HEVC FLAC) [ABCD1234].mkv".to_owned());
+    let mut no_file = chosen.clone();
+    no_file.filename = None;
+    let unknown = sized(BATCH_TITLE, OTHER_HASH, SEASON_BYTES, true);
+    let results: Vec<Option<(String, bool)>> = [&chosen, &other_file, &no_file, &chosen, &unknown]
+        .into_iter()
+        .map(|item| {
+            lookup
+                .by_hash(item)
+                .map(|(torrent, holds)| (torrent.group.clone(), holds))
+        })
+        .collect();
+    let picked = |holds| Some(("Picked".to_owned(), holds));
+    assert_eq!(
+        results,
+        [
+            picked(true),
+            picked(false),
+            picked(false),
+            picked(true),
+            None
+        ]
+    );
+    let whole = torrents[1].size();
+    let by_size = lookup.by_release(Some("picked"), whole);
+    assert_eq!(
+        by_size.map(|torrent| torrent.group.as_str()),
+        Some("Picked")
+    );
+    assert!(lookup.by_release(Some("Picked"), whole + 1).is_none());
+    assert!(lookup.by_release(Some("Picked"), 0).is_none());
+    assert!(lookup.by_release(None, whole).is_none());
+}
+
+#[test]
 fn a_hidden_seadex_pick_matches_by_group_and_size() {
     let title = second_cour();
     let profile = profile(&title, english()).expect("a profile");
