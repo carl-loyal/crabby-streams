@@ -371,6 +371,7 @@ pub struct Opened<M> {
     pub spans: Arc<Spans>,
     pub info: MediaInfo,
     pub keyframes: Vec<Duration>,
+    pub cues: Arc<[Duration]>,
     pub original_language: Option<String>,
     pub anime: bool,
     taste: Taste,
@@ -978,7 +979,7 @@ enum Launch {
 pub struct Playback<R: Releases> {
     releases: Arc<R>,
     marks: Marks,
-    probes: Arc<Probes>,
+    pub(crate) probes: Arc<Probes>,
     preload_failures: Mutex<HashMap<(ItemKey, Taste), i64>>,
     ended: Mutex<VecDeque<String>>,
     reports: Mutex<()>,
@@ -1183,7 +1184,7 @@ fn probe<M: Upstream>(
     runtime: Handle,
     cause: Arc<Cause>,
     lane: Lane,
-) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
+) -> Result<Probed, ProbeFailure> {
     let flag = stop.flag();
     let tail = if upstream.size() > media::PROBE_BYTES.saturating_add(PROBE_TAIL_BYTES) {
         PROBE_TAIL_BYTES
@@ -1206,14 +1207,19 @@ fn probe<M: Upstream>(
             expired: false,
         },
     })?;
-    Ok((demuxer.info(), demuxer.keyframes()))
+    Ok(Probed {
+        info: demuxer.info(),
+        keyframes: demuxer.keyframes(),
+        cues: demuxer.cue_starts(),
+        spans: None,
+    })
 }
 
 async fn probed<M: Upstream>(
     upstream: Arc<M>,
     spans: Arc<Spans>,
     lane: Lane,
-) -> Result<(MediaInfo, Vec<Duration>), ProbeFailure> {
+) -> Result<Probed, ProbeFailure> {
     let stop = Stop::new();
     let _halt = Halt(Arc::clone(&stop));
     let runtime = Handle::current();
@@ -1391,38 +1397,43 @@ async fn open_release<R: Releases>(
             Some(Probed {
                 info,
                 keyframes,
+                cues,
                 spans: Some(spans),
-            }) => Ok((info, keyframes, spans)),
-            Some(Probed {
-                info, keyframes, ..
-            }) => {
+            }) => Ok((
+                Probed {
+                    info,
+                    keyframes,
+                    cues,
+                    spans: None,
+                },
+                spans,
+            )),
+            Some(probed) => {
                 let spans = probe_spans();
                 checked(Arc::clone(&upstream), Arc::clone(&spans))
                     .await
                     .map(|()| {
                         warm(Arc::clone(&upstream), Arc::clone(&spans));
-                        (info, keyframes, spans)
+                        (probed, spans)
                     })
             }
             None => {
                 let spans = probe_spans();
                 probed(Arc::clone(&upstream), Arc::clone(&spans), Lane::Open)
                     .await
-                    .map(|(info, keyframes)| (info, keyframes, spans))
+                    .map(|probed| (probed, spans))
             }
         };
         match outcome {
-            Ok((info, keyframes, spans)) => {
+            Ok((probed, spans)) => {
                 timeline.mark(if saved { "reuse" } else { "probe" });
                 eprintln!("{}: opened a release in {timeline}", crate::NAME);
-                let probed = Probed {
-                    info,
-                    keyframes,
-                    spans: None,
-                };
                 probes.remember(&probe_key, &probed, &spans, !saved, now);
                 let Probed {
-                    info, keyframes, ..
+                    info,
+                    keyframes,
+                    cues,
+                    ..
                 } = probed;
                 skipped.extend(ranked);
                 return Ok(Arc::new(Opened {
@@ -1432,6 +1443,7 @@ async fn open_release<R: Releases>(
                     spans,
                     info,
                     keyframes,
+                    cues: cues.into(),
                     original_language,
                     anime,
                     taste,

@@ -1,0 +1,127 @@
+use std::time::Duration;
+
+use crate::subtitle::{Cue, Script};
+
+const BIN_MICROS: i64 = 10_000;
+const RANGE_MICROS: i64 = 10_000_000;
+const WINDOW_BINS: usize = 2;
+const SEPARATE_BINS: usize = 10;
+const MIN_MATCHES: u64 = 20;
+const MIN_MATCH_SHARE_DIVISOR: u64 = 10;
+const MIN_SIGMAS_SQUARED: u64 = 64;
+const MIN_PEAK_RATIO: u64 = 2;
+const MIN_SHIFT_MICROS: i64 = 50_000;
+
+fn micros(duration: Duration) -> i64 {
+    i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
+}
+
+fn sorted(times: impl Iterator<Item = Duration>) -> Vec<i64> {
+    let mut times: Vec<i64> = times.map(micros).collect();
+    times.sort_unstable();
+    times.dedup();
+    times
+}
+
+fn differences(starts: &[i64], reference: &[i64], mut each: impl FnMut(i64)) {
+    let mut low = 0;
+    for &start in starts {
+        while reference
+            .get(low)
+            .is_some_and(|&time| time < start.saturating_sub(RANGE_MICROS))
+        {
+            low += 1;
+        }
+        for &time in reference[low..]
+            .iter()
+            .take_while(|&&time| time <= start.saturating_add(RANGE_MICROS))
+        {
+            each(time - start);
+        }
+    }
+}
+
+fn bin(difference: i64) -> usize {
+    usize::try_from((difference + RANGE_MICROS + BIN_MICROS / 2) / BIN_MICROS).unwrap_or(0)
+}
+
+fn windows(counts: &[u64]) -> Vec<u64> {
+    (0..counts.len())
+        .map(|center| {
+            let low = center.saturating_sub(WINDOW_BINS);
+            let high = (center + WINDOW_BINS + 1).min(counts.len());
+            counts[low..high].iter().sum()
+        })
+        .collect()
+}
+
+fn median(mut values: Vec<i64>) -> Option<i64> {
+    if values.is_empty() {
+        return None;
+    }
+    let middle = values.len() / 2;
+    Some(*values.select_nth_unstable(middle).1)
+}
+
+pub fn alignment(script: &Script, reference: &[Duration]) -> Option<i64> {
+    let starts = sorted(script.cues.iter().map(|cue| cue.start));
+    let reference = sorted(reference.iter().copied());
+    let events = u64::try_from(starts.len()).unwrap_or(u64::MAX);
+    if events < MIN_MATCHES || reference.len() < starts.len() / 2 {
+        return None;
+    }
+    let mut counts = vec![0u64; bin(RANGE_MICROS) + 1];
+    differences(&starts, &reference, |difference| {
+        counts[bin(difference)] += 1;
+    });
+    let windows = windows(&counts);
+    let (best, &peak) = windows
+        .iter()
+        .enumerate()
+        .max_by_key(|&(index, window)| (window, std::cmp::Reverse(index)))?;
+    let bins = u64::try_from(counts.len()).unwrap_or(u64::MAX);
+    let width = u64::try_from(2 * WINDOW_BINS + 1).unwrap_or(1);
+    let background = counts.iter().sum::<u64>() * width / bins;
+    let excess = peak.saturating_sub(background);
+    let second = windows
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index.abs_diff(best) > SEPARATE_BINS)
+        .map(|(_, window)| window.saturating_sub(background))
+        .max()
+        .unwrap_or(0);
+    let strong = excess >= MIN_MATCHES
+        && excess >= events / MIN_MATCH_SHARE_DIVISOR
+        && excess * excess >= MIN_SIGMAS_SQUARED * background.max(1)
+        && excess >= MIN_PEAK_RATIO * second;
+    if !strong {
+        return None;
+    }
+    let mut near = Vec::new();
+    differences(&starts, &reference, |difference| {
+        if bin(difference).abs_diff(best) <= WINDOW_BINS {
+            near.push(difference);
+        }
+    });
+    median(near).filter(|offset| offset.abs() >= MIN_SHIFT_MICROS)
+}
+
+fn moved(time: Duration, offset: i64) -> Duration {
+    Duration::from_micros(u64::try_from(micros(time).saturating_add(offset)).unwrap_or(0))
+}
+
+pub fn shifted(script: &Script, offset: i64) -> Script {
+    Script {
+        header: script.header.clone(),
+        cues: script
+            .cues
+            .iter()
+            .map(|cue| Cue {
+                start: moved(cue.start, offset),
+                end: moved(cue.end, offset),
+                event: cue.event.clone(),
+            })
+            .filter(|cue| cue.end > Duration::ZERO)
+            .collect(),
+    }
+}

@@ -26,6 +26,15 @@ const INNER: [usize; 4] = [120, 100, 80, 40];
 const SAMPLED_FRAME: usize = 20;
 const LONG_CLIP_FRAMES: i64 = 150;
 const STOPPED_CLIP_FRAMES: i64 = 1200;
+const SCRIPT_EVENTS: u64 = 400;
+const MIN_EVENT_GAP_MS: u64 = 1_000;
+const MAX_EVENT_GAP_MS: u64 = 6_000;
+const BD_DELAY_MICROS: i64 = 1_010_000;
+const SHARED_EVENT_STEP: usize = 3;
+const NOISE_EVENTS: usize = 1_500;
+const NOISE_SEED: u64 = 0x2545_f491_4f6c_dd1d;
+const SMALL_DELAY_MICROS: i64 = 20_000;
+const CUE_LINES: [(i64, i64); 3] = [(1_000, 1_900), (2_500, 3_200), (4_000, 4_600)];
 const INDEXED_READ_LIMIT: u64 = 16 * 1024;
 const EVENTS_IN_CLUSTERS: i64 = 6;
 const EVENT_SPACING_MS: i64 = 1000;
@@ -960,4 +969,136 @@ fn a_read_that_fails_after_a_stop_reports_the_stop() {
         read_text(&mut demuxer, index, &cancel),
         Err(Error::Cancelled)
     );
+}
+
+fn event_script(times: impl Iterator<Item = Duration>) -> Script {
+    Script {
+        header: String::new(),
+        cues: times
+            .map(|start| Cue {
+                start,
+                end: start + Duration::from_millis(EVENT_LENGTH_MS.unsigned_abs()),
+                event: "0,,Default,,0,0,0,,line".to_owned(),
+            })
+            .collect(),
+    }
+}
+
+fn script_times() -> Vec<Duration> {
+    let mut state = NOISE_SEED.rotate_left(1);
+    let mut at = 0;
+    (0..SCRIPT_EVENTS)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            at += MIN_EVENT_GAP_MS + state % (MAX_EVENT_GAP_MS - MIN_EVENT_GAP_MS);
+            Duration::from_millis(at)
+        })
+        .collect()
+}
+
+fn noise(count: usize, limit: Duration) -> Vec<Duration> {
+    let mut state = NOISE_SEED;
+    let limit = u64::try_from(limit.as_millis()).expect("a limit");
+    (0..count)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            Duration::from_millis(state % limit)
+        })
+        .collect()
+}
+
+fn moved(time: Duration, micros: i64) -> Duration {
+    Duration::from_micros(
+        u64::try_from(i64::try_from(time.as_micros()).expect("a time") + micros).expect("a time"),
+    )
+}
+
+#[test]
+fn a_constant_delay_of_shared_lines_is_found_among_other_lines() {
+    let times = script_times();
+    let limit = *times.last().expect("a time");
+    let mut reference: Vec<Duration> = times
+        .iter()
+        .step_by(SHARED_EVENT_STEP)
+        .map(|time| moved(*time, BD_DELAY_MICROS))
+        .collect();
+    reference.extend(noise(NOISE_EVENTS, limit));
+    let script = event_script(times.into_iter());
+    assert_eq!(alignment(&script, &reference), Some(BD_DELAY_MICROS));
+    let early: Vec<Duration> = script
+        .cues
+        .iter()
+        .map(|cue| moved(cue.start, -BD_DELAY_MICROS))
+        .filter(|time| !time.is_zero())
+        .collect();
+    assert_eq!(alignment(&script, &early), Some(-BD_DELAY_MICROS));
+}
+
+#[test]
+fn unrelated_or_aligned_lines_give_no_shift() {
+    let times = script_times();
+    let limit = *times.last().expect("a time");
+    let script = event_script(times.iter().copied());
+    assert_eq!(alignment(&script, &noise(NOISE_EVENTS, limit)), None);
+    assert_eq!(alignment(&script, &times), None);
+    let close: Vec<Duration> = times
+        .iter()
+        .map(|time| moved(*time, SMALL_DELAY_MICROS))
+        .collect();
+    assert_eq!(alignment(&script, &close), None);
+    assert_eq!(alignment(&script, &[]), None);
+    let few = event_script(times.iter().copied().take(5));
+    let shifted_few: Vec<Duration> = times
+        .iter()
+        .take(5)
+        .map(|time| moved(*time, BD_DELAY_MICROS))
+        .collect();
+    assert_eq!(alignment(&few, &shifted_few), None);
+}
+
+#[test]
+fn a_shifted_script_moves_each_line_and_drops_lines_before_the_start() {
+    let script = event_script([Duration::from_millis(200), Duration::from_secs(5)].into_iter());
+    let later = shifted(&script, BD_DELAY_MICROS);
+    assert_eq!(later.cues[0].start, Duration::from_millis(1_210));
+    assert_eq!(later.cues[1].end, Duration::from_millis(6_510));
+    let earlier = shifted(&script, -BD_DELAY_MICROS);
+    assert_eq!(earlier.cues.len(), 1);
+    assert_eq!(earlier.cues[0].start, Duration::from_millis(3_990));
+    assert_eq!(earlier.cues[0].event, script.cues[1].event);
+}
+
+#[test]
+fn the_probe_gives_the_start_of_each_text_subtitle_block() {
+    let spec = Spec {
+        subtitles: vec![
+            SubtitleTrack {
+                language: "eng",
+                title: "",
+                forced: false,
+                lines: CUE_LINES
+                    .iter()
+                    .map(|&(start, end)| (start, end, "line"))
+                    .collect(),
+            },
+            SubtitleTrack {
+                language: "ger",
+                title: "",
+                forced: false,
+                lines: vec![(CUE_LINES[0].0, CUE_LINES[0].1, "Zeile")],
+            },
+        ],
+        ..Spec::h264()
+    };
+    let demuxer =
+        open(Cursor::new(build(&spec)), Arc::new(AtomicBool::new(false))).expect("a demuxer");
+    let expected: Vec<Duration> = CUE_LINES
+        .iter()
+        .map(|&(start, _)| Duration::from_millis(start.unsigned_abs()))
+        .collect();
+    assert_eq!(demuxer.cue_starts(), expected);
 }

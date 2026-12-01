@@ -7,18 +7,20 @@ use crabby_pipeline::Spans;
 use crabby_sources::{Found, Identity, Wanted};
 use crabby_store::Store;
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const MAX_KNOWN: usize = 64;
 
 pub struct Probed {
     pub info: MediaInfo,
     pub keyframes: Vec<Duration>,
+    pub cues: Vec<Duration>,
     pub spans: Option<Arc<Spans>>,
 }
 
 struct Known {
     info: MediaInfo,
     keyframes: Vec<Duration>,
+    cues: Vec<Duration>,
     spans: Weak<Spans>,
 }
 
@@ -63,6 +65,7 @@ impl Probes {
             return Some(Probed {
                 info: known.info.clone(),
                 keyframes: known.keyframes.clone(),
+                cues: known.cues.clone(),
                 spans: known.spans.upgrade(),
             });
         }
@@ -73,10 +76,12 @@ impl Probes {
                 return None;
             }
         };
-        let (info, micros): (MediaInfo, Vec<u64>) = serde_json::from_slice(&data).ok()?;
+        let (info, keyframes, cues): (MediaInfo, Vec<u64>, Vec<u64>) =
+            serde_json::from_slice(&data).ok()?;
         Some(Probed {
             info,
-            keyframes: micros.into_iter().map(Duration::from_micros).collect(),
+            keyframes: times(keyframes),
+            cues: times(cues),
             spans: None,
         })
     }
@@ -95,6 +100,7 @@ impl Probes {
                 Known {
                     info: probed.info.clone(),
                     keyframes: probed.keyframes.clone(),
+                    cues: probed.cues.clone(),
                     spans: Arc::downgrade(spans),
                 },
             );
@@ -102,20 +108,30 @@ impl Probes {
         if !save {
             return;
         }
-        let micros: Vec<u64> = probed
-            .keyframes
-            .iter()
-            .map(|keyframe| u64::try_from(keyframe.as_micros()).unwrap_or(u64::MAX))
-            .collect();
-        let saved = serde_json::to_vec(&(&probed.info, micros))
-            .map_err(|error| error.to_string())
-            .and_then(|data| {
-                self.store
-                    .put_probe(key, data.into(), now)
-                    .map_err(|error| error.to_string())
-            });
+        let saved = serde_json::to_vec(&(
+            &probed.info,
+            micros(&probed.keyframes),
+            micros(&probed.cues),
+        ))
+        .map_err(|error| error.to_string())
+        .and_then(|data| {
+            self.store
+                .put_probe(key, data.into(), now)
+                .map_err(|error| error.to_string())
+        });
         if let Err(error) = saved {
             eprintln!("{}: a probe cannot be saved: {error}", crate::NAME);
         }
     }
+}
+
+fn micros(times: &[Duration]) -> Vec<u64> {
+    times
+        .iter()
+        .map(|time| u64::try_from(time.as_micros()).unwrap_or(u64::MAX))
+        .collect()
+}
+
+fn times(micros: Vec<u64>) -> Vec<Duration> {
+    micros.into_iter().map(Duration::from_micros).collect()
 }

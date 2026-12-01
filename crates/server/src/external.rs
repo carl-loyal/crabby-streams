@@ -26,6 +26,7 @@ const FAILED_LIFETIME_SECONDS: i64 = 5 * 60;
 const SEARCH_GRACE: Duration = Duration::from_secs(2);
 const PLAYBACK_WAIT: Duration = Duration::from_secs(2);
 const NO_SUBTITLE: &str = "no subtitle could be downloaded";
+const MICROSECONDS_PER_MILLISECOND: i64 = 1000;
 const CODEC: &str = "subrip";
 const UNPROFILED_FORMAT: &str = "srt";
 const WANTED_HEARING_IMPAIRED: bool = false;
@@ -261,6 +262,7 @@ async fn fetch(
     language: Language,
     index: usize,
     below: BelowMinimum,
+    cues: Arc<[Duration]>,
 ) -> Option<(Arc<Script>, Track)> {
     let Some(searched) = searched(search, Wait::Search.duration()).await else {
         eprintln!("{}: no subtitle search answered", crate::NAME);
@@ -287,7 +289,10 @@ async fn fetch(
         hearing_impaired: downloaded.scored.candidate.hearing_impaired,
     };
     let text = Bytes::from(downloaded.subtitle.text);
-    let read = tokio::task::spawn_blocking(move || crabby_media::read_subtitle_text(text)).await;
+    let read = tokio::task::spawn_blocking(move || {
+        crabby_media::read_subtitle_text(text).map(|script| aligned(script, &cues))
+    })
+    .await;
     match read {
         Ok(Ok(script)) => Some((Arc::new(script), track)),
         Ok(Err(error)) => {
@@ -303,6 +308,18 @@ async fn fetch(
             None
         }
     }
+}
+
+fn aligned(script: Script, cues: &[Duration]) -> Script {
+    let Some(offset) = crabby_media::alignment(&script, cues) else {
+        return script;
+    };
+    eprintln!(
+        "{}: an external subtitle moves by {} ms to the embedded subtitles",
+        crate::NAME,
+        offset / MICROSECONDS_PER_MILLISECOND
+    );
+    crabby_media::shifted(&script, offset)
 }
 
 fn kept_for(error: &crabby_subtitles::Error) -> i64 {
@@ -553,6 +570,7 @@ impl External {
             language,
             index(&opened.info),
             below_minimum(&opened.info, language),
+            Arc::clone(&opened.cues),
         );
         let mut flight = self
             .scripts

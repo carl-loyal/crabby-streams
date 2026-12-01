@@ -2098,6 +2098,16 @@ const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";
 const WEAK_RELEASE: &str = "Other.Film.DVDRip-NONE";
 const EXTERNAL_TEXT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nExternal line\r\n";
 const EXTERNAL_INDEX: usize = ATTACHMENT_INDEX + 1;
+const TIMED_LINES: u64 = 60;
+const TIMED_LINE_MS: u64 = 800;
+const FIRST_LINE_MS: u64 = 1_000;
+const BD_DELAY_MS: u64 = 1_010;
+const LINE_GAP_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+const MIN_LINE_GAP_MS: u64 = 1_200;
+const LINE_GAP_SPREAD_MS: u64 = 4_000;
+const MILLISECONDS_PER_SECOND: u64 = 1_000;
+const CLOCK_SECONDS_PER_MINUTE: u64 = 60;
+const MINUTES_PER_HOUR: u64 = 60;
 const UNUSED_EXTERNAL_INDEX: usize = EXTERNAL_INDEX + 1;
 
 struct Subtitles {
@@ -2105,6 +2115,7 @@ struct Subtitles {
     downloads: Arc<AtomicUsize>,
     failing: Failing,
     source: SourceName,
+    text: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2160,10 +2171,10 @@ impl Provider for Subtitles {
         video: &'a Video,
     ) -> BoxFuture<'a, Result<Subtitle, crabby_subtitles::Error>> {
         self.downloads.fetch_add(1, Ordering::Relaxed);
-        let text: &'static [u8] = if self.failing == Failing::Download {
+        let text: &[u8] = if self.failing == Failing::Download {
             b"<html>limit</html>"
         } else {
-            EXTERNAL_TEXT.as_bytes()
+            self.text.as_deref().unwrap_or(EXTERNAL_TEXT).as_bytes()
         };
         Box::pin(async move { read_download(text, video) })
     }
@@ -2181,6 +2192,14 @@ async fn source_client(
     failing: Failing,
     source: SourceName,
 ) -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    text_client(failing, source, None).await
+}
+
+async fn text_client(
+    failing: Failing,
+    source: SourceName,
+    text: Option<String>,
+) -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     let mut client = Client::new().await;
     let searches = Arc::new(AtomicUsize::new(0));
     let downloads = Arc::new(AtomicUsize::new(0));
@@ -2190,6 +2209,7 @@ async fn source_client(
             downloads: Arc::clone(&downloads),
             failing,
             source,
+            text,
         })],
         Thresholds::from_settings(),
     )));
@@ -2641,6 +2661,10 @@ async fn a_saved_probe_is_found_after_a_restart() {
         .expect("a probe");
     let info = demuxer.info();
     let keyframes = demuxer.keyframes();
+    let cues = vec![
+        std::time::Duration::from_millis(1_250),
+        std::time::Duration::from_secs(4),
+    ];
     let release = found(WORKING, WORKING_HASH);
     let size = CLIP.len() as u64;
     let key = Probes::key(&release, Wanted::Movie, size);
@@ -2649,6 +2673,7 @@ async fn a_saved_probe_is_found_after_a_restart() {
     let probed = Probed {
         info: info.clone(),
         keyframes: keyframes.clone(),
+        cues: cues.clone(),
         spans: None,
     };
     probes.remember(&key, &probed, &spans, true, web::now());
@@ -2665,6 +2690,7 @@ async fn a_saved_probe_is_found_after_a_restart() {
     let saved = restarted.get(&key).expect("a saved probe");
     assert_eq!(saved.info, info);
     assert_eq!(saved.keyframes, keyframes);
+    assert_eq!(saved.cues, cues);
     assert!(saved.spans.is_none());
     drop(spans);
     assert!(probes.get(&key).expect("a known probe").spans.is_none());
@@ -2718,4 +2744,97 @@ async fn the_start_of_a_known_release_is_read_before_it_is_offered() {
         .expect("a working link");
     assert!(spans.bytes() > 0);
     assert!(working.fetches.load(Ordering::SeqCst) > 0);
+}
+
+fn timed_line_starts() -> Vec<u64> {
+    let mut state = LINE_GAP_SEED;
+    let mut at = FIRST_LINE_MS;
+    (0..TIMED_LINES)
+        .map(|_| {
+            let start = at;
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            at += MIN_LINE_GAP_MS + state % LINE_GAP_SPREAD_MS;
+            start
+        })
+        .collect()
+}
+
+fn srt_clock(milliseconds: u64) -> String {
+    let seconds = milliseconds / MILLISECONDS_PER_SECOND;
+    let minutes = seconds / CLOCK_SECONDS_PER_MINUTE;
+    format!(
+        "{:02}:{:02}:{:02},{:03}",
+        minutes / MINUTES_PER_HOUR,
+        minutes % MINUTES_PER_HOUR,
+        seconds % CLOCK_SECONDS_PER_MINUTE,
+        milliseconds % MILLISECONDS_PER_SECOND
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_subtitle_moves_to_the_times_of_the_embedded_subtitles() {
+    let starts = timed_line_starts();
+    let lines: String = starts
+        .iter()
+        .enumerate()
+        .map(|(number, start)| {
+            format!(
+                "{}\r\n{} --> {}\r\nTimed line {number}\r\n\r\n",
+                number + 1,
+                srt_clock(*start),
+                srt_clock(start + TIMED_LINE_MS)
+            )
+        })
+        .collect();
+    let (client, _, downloads) =
+        text_client(Failing::Nothing, SourceName::Gestdown, Some(lines)).await;
+    let demuxer = crabby_media::open(std::io::Cursor::new(CLIP), Arc::new(AtomicBool::new(false)))
+        .expect("a probe");
+    let probed = Probed {
+        info: demuxer.info(),
+        keyframes: demuxer.keyframes(),
+        cues: starts
+            .iter()
+            .map(|start| std::time::Duration::from_millis(start + BD_DELAY_MS))
+            .collect(),
+        spans: None,
+    };
+    let key = Probes::key(
+        &found(WORKING, WORKING_HASH),
+        Wanted::Movie,
+        CLIP.len() as u64,
+    );
+    let spans = Arc::new(crabby_pipeline::Spans::new(CLIP.len() as u64));
+    client
+        .harness
+        .play
+        .probes
+        .remember(&key, &probed, &spans, false, web::now());
+    drop(spans);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_some());
+    let srt = text(
+        client
+            .fetch(
+                "GET",
+                &format!("/Videos/{item}/{item}/Subtitles/{EXTERNAL_INDEX}/Stream.srt"),
+                None,
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+    for (number, start) in starts.iter().enumerate() {
+        let moved = start + BD_DELAY_MS;
+        let line = format!(
+            "{} --> {}\nTimed line {number}",
+            srt_clock(moved),
+            srt_clock(moved + TIMED_LINE_MS)
+        );
+        assert!(srt.contains(&line), "{line} in {srt}");
+    }
 }

@@ -1,3 +1,4 @@
+mod align;
 mod decide;
 mod error;
 mod ffi;
@@ -23,6 +24,7 @@ mod synthetic;
 #[cfg(test)]
 mod tests;
 
+pub use align::{alignment, shifted};
 pub use decide::{
     Allow, AudioCodec, AudioPlan, Decision, Method, Output, Reason, Request, Segments,
     SubtitleDelivery, Unplayable, VideoCodec, VideoEncode, VideoPlan, container_names, decide,

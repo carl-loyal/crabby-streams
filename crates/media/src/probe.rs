@@ -28,6 +28,7 @@ const SHORTEST_PROBE_DURATION: Duration = Duration::from_millis(1);
 const DOVI_SDR_COMPATIBLE: u8 = 2;
 const DOVI_HDR10_COMPATIBLE: u8 = 1;
 const MAX_REORDER_MICROS: i64 = 1_000_000;
+const MAX_CUE_STARTS: usize = 65_536;
 const MATROSKA: &str = "matroska";
 const DOVI_HLG_COMPATIBLE: u8 = 4;
 const DOVI_PROFILE_WITH_ENHANCEMENT: u8 = 7;
@@ -167,6 +168,29 @@ impl Demuxer {
 
     pub fn input(&mut self) -> &mut Input {
         &mut self.input
+    }
+
+    pub fn cue_starts(&self) -> Vec<Duration> {
+        let offset = ffi::start_time(&self.input).unwrap_or(0);
+        let mut starts: Vec<Duration> = self
+            .input
+            .streams()
+            .filter(|stream| {
+                stream.parameters().medium() == Type::Subtitle
+                    && TEXT_SUBTITLES.contains(&stream.parameters().id().name())
+            })
+            .flat_map(|stream| {
+                let base = stream.time_base();
+                ffi::keyframes(&stream).0.into_iter().map(move |timestamp| {
+                    let micros = timestamp.rescale(base, MICROSECONDS).saturating_sub(offset);
+                    Duration::from_micros(u64::try_from(micros).unwrap_or(0))
+                })
+            })
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts.truncate(MAX_CUE_STARTS);
+        starts
     }
 
     pub fn keyframes(&self) -> Vec<Duration> {
