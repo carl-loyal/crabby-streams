@@ -10,6 +10,7 @@ const FONT: &[u8] = b"synthetic font bytes";
 const LONG_CLIP_FRAMES: i64 = 600;
 const HEADER_SHARE_DIVISOR: u64 = 4;
 const HEADER_ATTACHMENT_INDEX: usize = 2;
+const LONGER_CLIP_FRAMES: i64 = 2 * LONG_CLIP_FRAMES;
 
 struct Counted {
     inner: Cursor<Vec<u8>>,
@@ -63,6 +64,35 @@ fn a_header_open_gives_the_attachments_without_a_probe_read() {
     assert_eq!(header.attachments(), full.attachments());
     assert_eq!(
         header.attachment(HEADER_ATTACHMENT_INDEX).as_deref(),
+        Some(FONT)
+    );
+}
+
+#[test]
+fn an_attachment_of_an_unknown_type_does_not_extend_the_probe() {
+    let spec = Spec {
+        video: VideoTrack {
+            frames: LONGER_CLIP_FRAMES,
+            ..Spec::h264().video
+        },
+        attachment: Some(("font.ttf", "font/ttf", FONT.to_vec())),
+        ..Spec::h264()
+    };
+    let bytes = build(&spec);
+    let size = bytes.len() as u64;
+    let (reader, probed) = counted(bytes);
+    let demuxer = open(reader, Arc::new(AtomicBool::new(false))).expect("a demuxer");
+    let probed = probed.load(Ordering::Relaxed);
+    assert!(
+        probed < size / HEADER_SHARE_DIVISOR,
+        "the open read {probed} of {size} bytes"
+    );
+    let info = demuxer.info();
+    let attachment = &info.streams[HEADER_ATTACHMENT_INDEX];
+    assert_eq!(attachment.codec, "none");
+    assert!(matches!(attachment.kind, Kind::Attachment(_)));
+    assert_eq!(
+        demuxer.attachment(HEADER_ATTACHMENT_INDEX).as_deref(),
         Some(FONT)
     );
 }

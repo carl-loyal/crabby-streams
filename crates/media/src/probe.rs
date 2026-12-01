@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -22,7 +22,7 @@ use crate::info::{
 
 const IO_BUFFER_BYTES: usize = 64 * 1024;
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
-const MICROSECONDS_PER_MILLISECOND: u64 = 1000;
+const MICROSECONDS_PER_MILLISECOND: i64 = 1000;
 const SMALLEST_PROBE_BYTES: u64 = 32;
 const SHORTEST_PROBE_DURATION: Duration = Duration::from_millis(1);
 const DOVI_SDR_COMPATIBLE: u8 = 2;
@@ -54,7 +54,7 @@ pub fn open<R: Read + Seek + Send + 'static>(
     reader: R,
     cancel: Arc<AtomicBool>,
 ) -> Result<Demuxer, Error> {
-    let mut input = input(reader, cancel, media::PROBE_BYTES, media::PROBE_DURATION)?;
+    let mut input = input(reader, cancel, (media::PROBE_BYTES, media::PROBE_DURATION))?;
     if input.format().name().contains(MATROSKA) {
         let start = ffi::start_time(&input).unwrap_or(0);
         let _ = input.seek(start, ..start);
@@ -69,33 +69,27 @@ pub fn open_header<R: Read + Seek + Send + 'static>(
     let input = input(
         reader,
         cancel,
-        SMALLEST_PROBE_BYTES,
-        SHORTEST_PROBE_DURATION,
+        (SMALLEST_PROBE_BYTES, SHORTEST_PROBE_DURATION),
     )?;
     Ok(Demuxer { input })
+}
+
+fn micros(duration: Duration) -> i64 {
+    let millis = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+    millis.saturating_mul(MICROSECONDS_PER_MILLISECOND)
 }
 
 fn input<R: Read + Seek + Send + 'static>(
     reader: R,
     cancel: Arc<AtomicBool>,
-    probe_bytes: u64,
-    probe_duration: Duration,
+    (probe_bytes, probe_duration): (u64, Duration),
 ) -> Result<Input, Error> {
     init()?;
     let io = StreamIo::from_read_seek_with_capacity(reader, IO_BUFFER_BYTES)?;
     let mut options = Dictionary::new();
     options.set("probesize", &probe_bytes.to_string());
-    let duration = u64::try_from(probe_duration.as_millis()).unwrap_or(u64::MAX);
-    options.set(
-        "analyzeduration",
-        &duration
-            .saturating_mul(MICROSECONDS_PER_MILLISECOND)
-            .to_string(),
-    );
-    let input =
-        ffmpeg::format::input_from_stream_with_interrupt(io, None, Some(options), move || {
-            cancel.load(Ordering::Relaxed)
-        })?;
+    options.set("analyzeduration", &micros(probe_duration).to_string());
+    let input = ffi::open_input(io, options, cancel)?;
     if input.nb_streams() == 0 {
         return Err(Error::NoStreams);
     }

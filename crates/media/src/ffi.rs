@@ -2,15 +2,19 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::mem::size_of;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use ffmpeg_next::Dictionary;
 use ffmpeg_next::Packet;
 use ffmpeg_next::decoder;
 use ffmpeg_next::encoder;
 use ffmpeg_next::ffi as sys;
-use ffmpeg_next::format::context::{Input, Output};
+use ffmpeg_next::format::context::{Input, Output, StreamIo};
 use ffmpeg_next::format::stream::Stream;
 use ffmpeg_next::packet::Ref;
 use ffmpeg_next::util::color::{Primaries, Space, TransferCharacteristic};
+use ffmpeg_next::util::interrupt;
 
 use crate::info::Dovi;
 
@@ -205,6 +209,78 @@ pub fn keyframes(stream: &Stream) -> (Vec<i64>, Option<i64>) {
 pub fn start_time(input: &Input) -> Option<i64> {
     let start = unsafe { (*input.as_ptr()).start_time };
     (start != sys::AV_NOPTS_VALUE).then_some(start)
+}
+
+pub fn open_input(
+    mut io: StreamIo,
+    options: Dictionary,
+    cancel: Arc<AtomicBool>,
+) -> Result<Input, ffmpeg_next::Error> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    if cancelled() {
+        return Err(ffmpeg_next::Error::Exit);
+    }
+    let polled = Arc::clone(&cancel);
+    let interrupt = interrupt::new(Box::new(move || polled.load(Ordering::Relaxed)));
+    let mut context = unsafe { sys::avformat_alloc_context() };
+    if context.is_null() {
+        return Err(ffmpeg_next::Error::Other { errno: sys::ENOMEM });
+    }
+    unsafe {
+        (*context).interrupt_callback = interrupt.interrupt;
+        (*context).pb = io.as_mut_ptr();
+        (*context).flags |= sys::AVFMT_FLAG_CUSTOM_IO;
+    }
+    let mut options = unsafe { options.disown() };
+    let opened = unsafe {
+        sys::avformat_open_input(
+            &raw mut context,
+            std::ptr::null(),
+            std::ptr::null(),
+            &raw mut options,
+        )
+    };
+    drop(unsafe { Dictionary::own(options) });
+    if opened != 0 {
+        return Err(if cancelled() {
+            ffmpeg_next::Error::Exit
+        } else {
+            ffmpeg_next::Error::from(opened)
+        });
+    }
+    let unknown = unknown_attachments(context);
+    for parameters in &unknown {
+        unsafe { (**parameters).codec_id = sys::AVCodecID::AV_CODEC_ID_BIN_DATA };
+    }
+    let found = unsafe { sys::avformat_find_stream_info(context, std::ptr::null_mut()) };
+    for parameters in &unknown {
+        unsafe { (**parameters).codec_id = sys::AVCodecID::AV_CODEC_ID_NONE };
+    }
+    if found < 0 || cancelled() {
+        unsafe { sys::avformat_close_input(&raw mut context) };
+        return Err(if cancelled() {
+            ffmpeg_next::Error::Exit
+        } else {
+            ffmpeg_next::Error::from(found)
+        });
+    }
+    Ok(unsafe { Input::wrap_with_custom_io_and_interrupt(context, io, interrupt.guard) })
+}
+
+fn unknown_attachments(context: *mut sys::AVFormatContext) -> Vec<*mut sys::AVCodecParameters> {
+    let count = usize::try_from(unsafe { (*context).nb_streams }).unwrap_or(0);
+    if count == 0 {
+        return Vec::new();
+    }
+    let streams = unsafe { std::slice::from_raw_parts((*context).streams, count) };
+    streams
+        .iter()
+        .map(|stream| unsafe { (**stream).codecpar })
+        .filter(|parameters| unsafe {
+            (**parameters).codec_type == sys::AVMediaType::AVMEDIA_TYPE_ATTACHMENT
+                && (**parameters).codec_id == sys::AVCodecID::AV_CODEC_ID_NONE
+        })
+        .collect()
 }
 
 pub fn flush(output: &mut Output) -> Result<(), ffmpeg_next::Error> {
