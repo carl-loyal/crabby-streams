@@ -29,8 +29,18 @@ pub(crate) const TOUCH_RETRY_SECONDS: i64 = 6 * SECONDS_PER_HOUR;
 pub(crate) const UNFINISHED_HOLD_SECONDS: i64 = 24 * SECONDS_PER_HOUR;
 const MAX_TOUCHED: usize = 4096;
 const LISTING_REUSE: Duration = Duration::from_secs(30);
+const CLIENT_ERROR_FIRST: u16 = 400;
+const CLIENT_ERROR_LAST: u16 = 499;
+
+const fn vanished(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Api(_) | Error::Gone | Error::Status(CLIENT_ERROR_FIRST..=CLIENT_ERROR_LAST)
+    )
+}
 
 pub(crate) struct Listing {
+    pub(crate) asked: Instant,
     pub(crate) at: Instant,
     downloads: Arc<[Download]>,
 }
@@ -50,12 +60,13 @@ impl Listings {
         let newer_known = self
             .known
             .get(&kind)
-            .is_some_and(|listing| listing.at > asked);
+            .is_some_and(|listing| listing.asked > asked);
         if !forgotten_since && !newer_known {
             self.known.insert(
                 kind,
                 Listing {
-                    at: asked,
+                    asked,
+                    at: Instant::now(),
                     downloads: Arc::clone(downloads),
                 },
             );
@@ -319,7 +330,11 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             .torbox
             .link(kind, id, file.id)
             .await
-            .inspect_err(|_| self.forget_listing(kind))?;
+            .inspect_err(|error| {
+                if vanished(error) {
+                    self.forget_listing(kind);
+                }
+            })?;
         self.store.use_download(kind, id, now).await?;
         let link = Link {
             url,

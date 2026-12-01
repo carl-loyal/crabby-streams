@@ -1302,7 +1302,7 @@ fn large_feeds_parse_in_linear_time() {
         "<rss><channel>{}</channel></rss>",
         item.repeat(FEED_BYTES / item.len())
     );
-    let started = tokio::time::Instant::now();
+    let started = std::time::Instant::now();
     assert!(parse(&feed, Feed::Torznab, Route::Indexer(0), "x", NOW).is_ok());
     let text = "&".repeat(FEED_BYTES);
     assert_eq!(crate::xml::decode(&text).len(), FEED_BYTES);
@@ -2013,9 +2013,55 @@ fn a_download_list_asked_before_a_removal_is_not_kept() {
     listings.keep(kind, later, &empty);
     listings.keep(kind, later - Duration::from_micros(1), &empty);
     assert_eq!(
-        listings.known.get(&kind).map(|listing| listing.at),
+        listings.known.get(&kind).map(|listing| listing.asked),
         Some(later)
     );
+    let slow = tokio::time::Instant::now() - Duration::from_secs(60);
+    listings.forget(DownloadKind::Usenet);
+    listings.keep(DownloadKind::Usenet, slow, &empty);
+    assert!(!listings.known.contains_key(&DownloadKind::Usenet));
+    let mut fresh = crate::resolve::Listings::default();
+    fresh.keep(DownloadKind::Usenet, slow, &empty);
+    assert!(
+        fresh
+            .known
+            .get(&DownloadKind::Usenet)
+            .is_some_and(|listing| listing.at.elapsed() < Duration::from_secs(1))
+    );
+}
+
+#[tokio::test]
+async fn a_refused_link_reads_the_download_list_again() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            data(
+                json!([{"id": 5, "hash": HASH, "download_finished": true, "files": torrent_files()}]),
+            )
+        } else if url.ends_with("requestdl") {
+            reply(
+                200,
+                r#"{"success": false, "error": "ITEM_NOT_FOUND", "data": null}"#,
+            )
+        } else if url.ends_with("checkcached") {
+            data(json!([]))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store());
+    let release = found("Show", Identity::Torrent(hash()));
+    for _ in 0..2 {
+        assert_eq!(
+            resolver
+                .resolve(&release, Wanted::Movie, NOW)
+                .await
+                .expect_err("a refused link"),
+            Error::Api("ITEM_NOT_FOUND".to_owned())
+        );
+    }
+    assert_eq!(mock.count("torrents/mylist"), 2);
 }
 
 #[tokio::test]
