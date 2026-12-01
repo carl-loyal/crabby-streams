@@ -2,7 +2,7 @@ use std::iter::once;
 
 use crabby_config::{Encoder, media};
 
-use crate::info::{Audio, Kind, MediaInfo, Range, StreamInfo, Video};
+use crate::info::{Audio, Kind, MediaInfo, Range, StreamInfo, Subtitle, Video};
 use crate::profile::{
     CodecType, ConditionType, Context, DeliveryMethod, DeviceProfile, ProfileCondition,
     ProfileType, Property, Protocol, TranscodingProfile, listed,
@@ -304,6 +304,7 @@ pub struct Request<'a> {
     pub burn_in: bool,
     pub allow: Allow,
     pub encoder: Encoder,
+    pub max_text_reads: Option<u32>,
 }
 
 impl<'a> Request<'a> {
@@ -317,6 +318,7 @@ impl<'a> Request<'a> {
             burn_in: false,
             allow: Allow::default(),
             encoder: media::ENCODER,
+            max_text_reads: None,
         }
     }
 }
@@ -707,19 +709,22 @@ enum Target<'a> {
     Hls { manifest: bool, container: &'a str },
 }
 
-fn deliver(
-    profile: &DeviceProfile,
-    stream: &StreamInfo,
-    target: &Target,
-    burn_in: bool,
-) -> SubtitleDelivery {
+fn too_slow(stream: &StreamInfo, max_reads: Option<u32>) -> bool {
+    matches!(
+        (&stream.kind, max_reads),
+        (Kind::Subtitle(Subtitle { reads: Some(reads), .. }), Some(max)) if *reads > max
+    )
+}
+
+fn deliver(request: &Request<'_>, stream: &StreamInfo, target: &Target) -> SubtitleDelivery {
+    let profile = request.profile;
     let text = matches!(stream.kind, Kind::Subtitle(subtitle) if subtitle.text);
     let encode = SubtitleDelivery {
         index: stream.index,
         method: DeliveryMethod::Encode,
         format: stream.codec.clone(),
     };
-    if burn_in {
+    if request.burn_in {
         return encode;
     }
     let containers: Vec<&str> = match target {
@@ -757,6 +762,9 @@ fn deliver(
     let embedded = matches!(target, Target::Source(_))
         .then(|| found(DeliveryMethod::Embed, &exact))
         .flatten();
+    if too_slow(stream, request.max_text_reads) {
+        return embedded.unwrap_or(encode);
+    }
     embedded
         .or_else(|| found(DeliveryMethod::External, &exact))
         .or_else(|| {
@@ -929,14 +937,8 @@ pub fn decide(info: &MediaInfo, request: &Request) -> Result<Decision, Unplayabl
     });
     let mut reasons = Vec::new();
     if request.allow.direct_play {
-        let delivery = subtitle.map(|stream| {
-            deliver(
-                profile,
-                stream,
-                &Target::Source(&source.containers),
-                request.burn_in,
-            )
-        });
+        let delivery =
+            subtitle.map(|stream| deliver(request, stream, &Target::Source(&source.containers)));
         let subtitle_ok = delivery
             .as_ref()
             .is_none_or(|delivery| delivery.method != DeliveryMethod::Encode);
@@ -960,13 +962,12 @@ pub fn decide(info: &MediaInfo, request: &Request) -> Result<Decision, Unplayabl
     let container = transcoding.container.trim();
     let delivery = subtitle.map(|stream| {
         deliver(
-            profile,
+            request,
             stream,
             &Target::Hls {
                 manifest: transcoding.enable_subtitles_in_manifest,
                 container,
             },
-            request.burn_in,
         )
     });
     let burn = delivery

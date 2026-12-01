@@ -17,8 +17,8 @@ use crabby_media::{
 use crabby_meta::{Details, ItemKey, Mapping, Meta, Numbering, SeasonSummary, Source};
 use crabby_parse::Date;
 use crabby_pipeline::{
-    Cause, Cdn, Fault, Feed, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans, Stop,
-    Timeline, Transcode, Transcoders, Upstream,
+    Cause, Cdn, Fault, Feed, Flight, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans,
+    Stop, Timeline, Transcode, Transcoders, Upstream,
 };
 use crabby_sources::{
     AniList, Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted, seadex::SeaDex,
@@ -57,6 +57,9 @@ const MAX_USER_SESSIONS: usize = 16;
 const SLOW_OPEN: &str = "the open took too long";
 const SPECIALS_SEASON: u16 = 0;
 const MAX_SCRIPTS: usize = 8;
+const EXTRACTION_LIMIT: Duration = Duration::from_secs(900);
+const KEPT_RANGE_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_TEXT_READS: u32 = 60;
 const SCRIPT_LIMIT: Duration = Duration::from_secs(300);
 const PARALLEL_RANGES: usize = 8;
 const CANCEL_CHECK: Duration = Duration::from_millis(100);
@@ -382,9 +385,40 @@ pub struct Opened<M> {
     expired: AtomicBool,
     lease: Option<Lease>,
     used: AtomicI64,
-    scripts: Flights<usize, Arc<Script>, String>,
+    pub(crate) scripts: Flights<usize, Arc<Script>, String>,
+    kept: Arc<Mutex<Kept>>,
     pictures: Flights<usize, Bytes, String>,
     attachments: Flights<(), Attachments, String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Kept {
+    ranges: HashMap<(u64, u64), Bytes>,
+    bytes: u64,
+}
+
+impl Kept {
+    fn get(&self, range: &Range<u64>) -> Option<Bytes> {
+        self.ranges.get(&(range.start, range.end)).cloned()
+    }
+
+    fn keep(&mut self, range: &Range<u64>, data: &Bytes) {
+        let length = data.len() as u64;
+        let key = (range.start, range.end);
+        if self.bytes.saturating_add(length) > KEPT_RANGE_BYTES || self.ranges.contains_key(&key) {
+            return;
+        }
+        self.bytes += length;
+        self.ranges.insert(key, data.clone());
+    }
+
+    pub(crate) fn forget(&mut self, ranges: &[Range<u64>]) {
+        for range in ranges {
+            if let Some(data) = self.ranges.remove(&(range.start, range.end)) {
+                self.bytes -= data.len() as u64;
+            }
+        }
+    }
 }
 
 impl<M> Opened<M> {
@@ -766,16 +800,19 @@ fn joined(parts: Vec<Bytes>) -> Bytes {
     Bytes::from(parts.concat())
 }
 
-async fn ranges<U: Upstream>(
-    upstream: Arc<U>,
-    spans: Arc<Spans>,
+pub(crate) async fn ranges<U: Upstream>(
+    (upstream, spans, kept): (Arc<U>, Arc<Spans>, &Mutex<Kept>),
     wanted: Vec<Range<u64>>,
     cancel: &AtomicBool,
 ) -> Result<Vec<Bytes>, crabby_pipeline::Error> {
     let permits = Arc::new(Semaphore::new(PARALLEL_RANGES));
     let mut tasks = JoinSet::new();
-    let count = wanted.len();
+    let mut found = vec![Bytes::new(); wanted.len()];
     for (position, range) in wanted.into_iter().enumerate() {
+        if let Some(data) = lock(kept).get(&range) {
+            found[position] = data;
+            continue;
+        }
         let upstream = Arc::clone(&upstream);
         let spans = Arc::clone(&spans);
         let permits = Arc::clone(&permits);
@@ -796,10 +833,9 @@ async fn ranges<U: Upstream>(
             while let Some(chunk) = feed.recv().await {
                 parts.push(chunk?.data);
             }
-            Ok::<_, crabby_pipeline::Error>((position, joined(parts)))
+            Ok::<_, crabby_pipeline::Error>((position, range, joined(parts)))
         });
     }
-    let mut found = vec![Bytes::new(); count];
     let mut check = tokio::time::interval(CANCEL_CHECK);
     loop {
         tokio::select! {
@@ -807,8 +843,9 @@ async fn ranges<U: Upstream>(
                 let Some(done) = done else {
                     return Ok(found);
                 };
-                let (position, data) = done
+                let (position, range, data) = done
                     .map_err(|error| crabby_pipeline::Error::Upstream(error.to_string()))??;
+                lock(kept).keep(&range, &data);
                 found[position] = data;
             }
             _ = check.tick() => {
@@ -830,21 +867,42 @@ fn upstream_fault(error: &crabby_pipeline::Error) -> bool {
     )
 }
 
+fn extraction<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> Flight<Arc<Script>, String> {
+    let shared = Arc::clone(opened);
+    let upstream = Arc::clone(&opened.upstream);
+    let spans = Arc::clone(&opened.spans);
+    let kept = Arc::clone(&opened.kept);
+    let runtime = Handle::current();
+    opened.scripts.start(index, async move {
+        blocking(
+            shared,
+            (crabby_media::open, EXTRACTION_LIMIT),
+            move |demuxer, cancel| {
+                read_script(demuxer, index, (&upstream, &spans, &kept), &runtime, cancel)
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            },
+        )
+        .await
+    })
+}
+
 fn read_script<U: Upstream>(
     demuxer: &mut Demuxer,
     index: usize,
-    source: (&Arc<U>, &Arc<Spans>),
+    source: (&Arc<U>, &Arc<Spans>, &Mutex<Kept>),
     runtime: &Handle,
     cancel: &AtomicBool,
 ) -> Result<Script, crabby_media::Error> {
-    let (upstream, spans) = source;
+    let (upstream, spans, kept) = source;
     let size = upstream.size();
     let mut upstream_failed = false;
+    let mut asked = Vec::new();
     let mut fetch = |wanted: &[Range<u64>]| {
+        asked.extend_from_slice(wanted);
         runtime
             .block_on(ranges(
-                Arc::clone(upstream),
-                Arc::clone(spans),
+                (Arc::clone(upstream), Arc::clone(spans), kept),
                 wanted.to_vec(),
                 cancel,
             ))
@@ -856,7 +914,14 @@ fn read_script<U: Upstream>(
                 }
             })
     };
-    let reason = match crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel) {
+    let read = crabby_media::read_text_indexed(demuxer, index, size, &mut fetch, cancel);
+    if !matches!(
+        read,
+        Err(crabby_media::Error::Cancelled | crabby_media::Error::Io(_))
+    ) {
+        lock(kept).forget(&asked);
+    }
+    let reason = match read {
         Ok(crabby_media::Indexed::Read(script)) => return Ok(script),
         Ok(crabby_media::Indexed::Unusable(reason)) => reason.to_owned(),
         Err(crabby_media::Error::Io(error)) if !upstream_failed => {
@@ -1455,6 +1520,7 @@ async fn open_release<R: Releases>(
                     lease,
                     used: AtomicI64::new(crate::web::now()),
                     scripts: Flights::new(MAX_SCRIPTS),
+                    kept: Arc::default(),
                     pictures: Flights::new(MAX_PICTURES),
                     attachments: Flights::new(ATTACHMENT_SETS),
                 }));
@@ -2149,36 +2215,21 @@ impl<R: Releases> Playback<R> {
         }
     }
 
+    pub fn prepare_script(&self, opened: &Arc<Opened<R::Media>>, index: usize) {
+        drop(extraction(opened, index));
+    }
+
     pub async fn script(
         &self,
         opened: &Arc<Opened<R::Media>>,
         index: usize,
     ) -> Result<Arc<Script>, String> {
-        if let Some(mut flight) = opened.scripts.get(&index)
-            && let Some(Ok(script)) = flight.wait().await
-        {
-            return Ok(script);
+        let mut flight = extraction(opened, index);
+        match tokio::time::timeout(SCRIPT_LIMIT, flight.wait()).await {
+            Ok(Some(read)) => read,
+            Ok(None) => Err("the subtitle read stopped".to_owned()),
+            Err(_) => Err("the subtitle is still read in the background".to_owned()),
         }
-        let shared = Arc::clone(opened);
-        let upstream = Arc::clone(&opened.upstream);
-        let spans = Arc::clone(&opened.spans);
-        let runtime = Handle::current();
-        let mut flight = opened.scripts.start(index, async move {
-            blocking(
-                shared,
-                (crabby_media::open, SCRIPT_LIMIT),
-                move |demuxer, cancel| {
-                    read_script(demuxer, index, (&upstream, &spans), &runtime, cancel)
-                        .map(Arc::new)
-                        .map_err(|error| error.to_string())
-                },
-            )
-            .await
-        });
-        flight
-            .wait()
-            .await
-            .unwrap_or_else(|| Err("the subtitle read stopped".to_owned()))
     }
 
     pub async fn image_subtitle(

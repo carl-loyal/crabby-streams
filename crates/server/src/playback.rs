@@ -395,6 +395,22 @@ fn whole_file(
         })
 }
 
+fn extracted(info: &MediaInfo, delivery: Option<&SubtitleDelivery>) -> Option<usize> {
+    let delivery = delivery.filter(|delivery| {
+        matches!(
+            delivery.method,
+            DeliveryMethod::External | DeliveryMethod::Hls
+        )
+    })?;
+    info.streams
+        .iter()
+        .any(|stream| {
+            stream.index == delivery.index
+                && matches!(stream.kind, Kind::Subtitle(subtitle) if subtitle.text)
+        })
+        .then_some(delivery.index)
+}
+
 fn keyframes_fit<M>(opened: &Opened<M>, decision: &Decision) -> bool {
     let (Some(output), Some(duration)) = (&decision.output, opened.info.duration) else {
         return true;
@@ -643,6 +659,7 @@ pub async fn playback_info<B: Backend>(
     request.burn_in = asked.burn_in;
     request.allow = asked.allow;
     request.encoder = crabby_media::usable_encoder();
+    request.max_text_reads = Some(crate::play::MAX_TEXT_READS);
     let wanted = external::wanted(
         &opened.info,
         request.audio,
@@ -719,6 +736,9 @@ pub async fn playback_info<B: Backend>(
             return failure(NO_COMPATIBLE_STREAM);
         }
     };
+    if let Some(index) = extracted(&opened.info, decision.subtitle.as_ref()) {
+        app.play.prepare_script(&opened, index);
+    }
     let mut deliveries = if asked.profiled {
         deliveries(&opened.info, &request, &decision)
     } else {

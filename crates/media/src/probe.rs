@@ -137,10 +137,25 @@ fn name(value: Option<&'static str>) -> Option<String> {
 
 impl Demuxer {
     pub fn info(&self) -> MediaInfo {
+        let matroska = self
+            .input
+            .format()
+            .name()
+            .split(',')
+            .any(|name| name == MATROSKA);
         let streams = self
             .input
             .streams()
-            .map(|stream| describe(&stream))
+            .map(|stream| {
+                let mut info = describe(&stream);
+                if let Kind::Subtitle(subtitle) = &mut info.kind
+                    && subtitle.text
+                    && matroska
+                {
+                    subtitle.reads = crate::indexed::planned_reads(ffi::index_positions(&stream));
+                }
+                info
+            })
             .collect();
         let chapters = self
             .input
@@ -276,6 +291,7 @@ fn describe(stream: &Stream) -> StreamInfo {
         }),
         Type::Subtitle => Kind::Subtitle(Subtitle {
             text: TEXT_SUBTITLES.contains(&codec.as_str()),
+            reads: None,
         }),
         Type::Attachment => Kind::Attachment(Attachment {
             file_name: metadata.get("filename").map(str::to_owned),

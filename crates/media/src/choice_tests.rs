@@ -112,7 +112,7 @@ fn audio(index: usize, codec: &str, language: &str, channels: u16) -> StreamInfo
 fn subtitle(index: usize, codec: &str, language: &str, text: bool) -> StreamInfo {
     StreamInfo {
         language: Some(language.to_owned()),
-        ..stream(index, codec, Kind::Subtitle(Subtitle { text }))
+        ..stream(index, codec, Kind::Subtitle(Subtitle { text, reads: None }))
     }
 }
 
@@ -127,6 +127,7 @@ fn media(format: &str, bit_rate: u64, streams: Vec<StreamInfo>) -> MediaInfo {
 }
 
 const MKV: &str = "matroska,webm";
+const MAX_TEXT_READS: u32 = 60;
 const MP4: &str = "mov,mp4,m4a,3gp,3g2,mj2";
 
 #[test]
@@ -538,4 +539,58 @@ fn software_encoding_prefers_h264_when_the_client_lists_it() {
             assert_eq!(encode.codec, expected, "{codec} {listed} {encoder:?}");
         }
     }
+}
+
+#[test]
+fn a_text_subtitle_with_too_many_reads_is_burned_in() {
+    let profile = browser();
+    let slow = |reads| StreamInfo {
+        kind: Kind::Subtitle(Subtitle {
+            text: true,
+            reads: Some(reads),
+        }),
+        ..subtitle(2, "ass", "eng", true)
+    };
+    let info = |reads| {
+        media(
+            MP4,
+            6_000_000,
+            vec![
+                video("h264", "High", 1080, Range::Sdr),
+                audio(1, "aac", "jpn", 2),
+                slow(reads),
+            ],
+        )
+    };
+    let with = |info: &MediaInfo, max_text_reads| {
+        decide(
+            info,
+            &Request {
+                subtitle: Some(2),
+                max_text_reads,
+                ..Request::new(&profile)
+            },
+        )
+        .expect("playable")
+    };
+    let many = info(MAX_TEXT_READS + 1);
+    let burned = with(&many, Some(MAX_TEXT_READS));
+    assert_eq!(burned.method, Method::Transcode);
+    assert_eq!(burned.reasons, vec![Reason::SubtitleCodecNotSupported]);
+    assert_eq!(
+        burned.subtitle.expect("a delivery").method,
+        DeliveryMethod::Encode
+    );
+    let unlimited = with(&many, None);
+    assert_eq!(unlimited.method, Method::DirectPlay);
+    assert_eq!(
+        unlimited.subtitle.expect("a delivery").method,
+        DeliveryMethod::External
+    );
+    let few = with(&info(MAX_TEXT_READS), Some(MAX_TEXT_READS));
+    assert_eq!(few.method, Method::DirectPlay);
+    assert_eq!(
+        few.subtitle.expect("a delivery").method,
+        DeliveryMethod::External
+    );
 }

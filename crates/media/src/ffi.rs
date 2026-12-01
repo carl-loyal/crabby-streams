@@ -206,6 +206,15 @@ pub fn keyframes(stream: &Stream) -> (Vec<i64>, Option<i64>) {
     (frames, earliest)
 }
 
+pub fn index_positions(stream: &Stream) -> Vec<u64> {
+    let pointer = unsafe { stream.as_ptr() }.cast_mut();
+    let count = unsafe { sys::avformat_index_get_entries_count(pointer) };
+    (0..count)
+        .filter_map(|index| unsafe { sys::avformat_index_get_entry(pointer, index).as_ref() })
+        .filter_map(|entry| u64::try_from(entry.pos).ok())
+        .collect()
+}
+
 pub fn start_time(input: &Input) -> Option<i64> {
     let start = unsafe { (*input.as_ptr()).start_time };
     (start != sys::AV_NOPTS_VALUE).then_some(start)

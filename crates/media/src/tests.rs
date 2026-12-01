@@ -184,7 +184,13 @@ fn a_matroska_file_gives_its_streams_chapters_and_attachments() {
     assert!(!info.streams[2].default);
     let subtitle = &info.streams[3];
     assert_eq!(subtitle.codec, "subrip");
-    assert_eq!(subtitle.kind, Kind::Subtitle(Subtitle { text: true }));
+    assert_eq!(
+        subtitle.kind,
+        Kind::Subtitle(Subtitle {
+            text: true,
+            reads: Some(2)
+        })
+    );
     assert!(subtitle.forced);
     assert_eq!(subtitle.title.as_deref(), Some("Signs"));
     let attachment = &info.streams[4];

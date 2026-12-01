@@ -403,7 +403,10 @@ fn text_stream(
         forced: false,
         hearing_impaired,
         bit_rate: None,
-        kind: Kind::Subtitle(crabby_media::Subtitle { text: true }),
+        kind: Kind::Subtitle(crabby_media::Subtitle {
+            text: true,
+            reads: None,
+        }),
     }
 }
 

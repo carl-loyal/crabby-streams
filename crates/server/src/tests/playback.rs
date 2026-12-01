@@ -2098,6 +2098,8 @@ const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";
 const WEAK_RELEASE: &str = "Other.Film.DVDRip-NONE";
 const EXTERNAL_TEXT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nExternal line\r\n";
 const EXTERNAL_INDEX: usize = ATTACHMENT_INDEX + 1;
+const KEPT_RANGE_BYTES: u64 = 1_000;
+const BACKGROUND_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const TIMED_LINES: u64 = 60;
 const TIMED_LINE_MS: u64 = 800;
 const FIRST_LINE_MS: u64 = 1_000;
@@ -2837,4 +2839,88 @@ async fn an_external_subtitle_moves_to_the_times_of_the_embedded_subtitles() {
         );
         assert!(srt.contains(&line), "{line} in {srt}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_range_is_kept_for_the_next_subtitle_read() {
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let clip = Arc::new(Clip {
+        bytes: CLIP,
+        available: CLIP.len(),
+        failure: Failure::Passing,
+        fetches: Arc::clone(&fetches),
+    });
+    let spans = Arc::new(crabby_pipeline::Spans::new(0));
+    let kept = Mutex::new(crate::play::Kept::default());
+    let cancel = AtomicBool::new(false);
+    let wanted = vec![
+        0..KEPT_RANGE_BYTES,
+        KEPT_RANGE_BYTES * 2..KEPT_RANGE_BYTES * 3,
+    ];
+    let read = |wanted: Vec<std::ops::Range<u64>>| {
+        crate::play::ranges(
+            (Arc::clone(&clip), Arc::clone(&spans), &kept),
+            wanted,
+            &cancel,
+        )
+    };
+    let first = read(wanted.clone()).await.expect("the ranges");
+    let fetched = fetches.load(Ordering::SeqCst);
+    assert!(fetched >= wanted.len());
+    let again = read(wanted.clone()).await.expect("the kept ranges");
+    assert_eq!(again, first);
+    assert_eq!(fetches.load(Ordering::SeqCst), fetched);
+    let end = usize::try_from(KEPT_RANGE_BYTES).expect("a length");
+    assert_eq!(again[0], CLIP[..end]);
+    kept.lock().expect("the kept ranges").forget(&wanted[..1]);
+    read(wanted).await.expect("the ranges");
+    assert!(fetches.load(Ordering::SeqCst) > fetched);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chosen_embedded_text_subtitle_is_read_before_it_is_asked() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let profile = json!({
+        "SubtitleStreamIndex": SUBTITLE_INDEX,
+        "DeviceProfile": {
+            "MaxStreamingBitrate": 120_000_000,
+            "DirectPlayProfiles": [{"Container": "mkv,webm", "Type": "Video", "VideoCodec": "h264"}],
+            "TranscodingProfiles": [{
+                "Container": "ts", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac",
+                "Protocol": "hls", "Context": "Streaming"
+            }],
+            "SubtitleProfiles": [{"Format": "vtt", "Method": "External"}],
+        }
+    });
+    let (session, source) = client.session(movie, &profile).await;
+    assert_eq!(source["SupportsDirectPlay"], json!(true));
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("a session");
+    let mut flight = play
+        .opened
+        .scripts
+        .get(&SUBTITLE_INDEX)
+        .expect("a subtitle read");
+    let script = tokio::time::timeout(BACKGROUND_READ_WAIT, flight.wait())
+        .await
+        .expect("a finished read")
+        .expect("a result")
+        .expect("a script");
+    assert!(!script.cues.is_empty());
+    let srt = text(
+        client
+            .fetch(
+                "GET",
+                &format!("/Videos/{item}/{item}/Subtitles/{SUBTITLE_INDEX}/Stream.srt"),
+                None,
+            )
+            .await,
+    )
+    .await;
+    assert!(srt.contains("First line"), "{srt}");
 }

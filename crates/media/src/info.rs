@@ -111,6 +111,8 @@ pub struct Audio {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subtitle {
     pub text: bool,
+    #[serde(default)]
+    pub reads: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

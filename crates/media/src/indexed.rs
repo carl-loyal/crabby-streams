@@ -342,6 +342,20 @@ fn groups(
     ranges
 }
 
+pub(crate) fn planned_reads(mut positions: Vec<u64>) -> Option<u32> {
+    if positions.is_empty() {
+        return None;
+    }
+    positions.sort_unstable();
+    let ranges = groups(
+        positions.into_iter(),
+        BLOCK_GUESS_BYTES,
+        GROUP_GAP_BYTES,
+        u64::MAX,
+    );
+    Some(u32::try_from(ranges.len()).unwrap_or(u32::MAX))
+}
+
 fn planned(ranges: &[Range<u64>]) -> u64 {
     ranges.iter().map(|range| range.end - range.start).sum()
 }
