@@ -31,6 +31,12 @@ const MAX_TOUCHED: usize = 4096;
 const LISTING_REUSE: Duration = Duration::from_secs(30);
 const CLIENT_ERROR_FIRST: u16 = 400;
 const CLIENT_ERROR_LAST: u16 = 499;
+const STOPPED_REQUEST: &str = "the download request stopped";
+
+async fn finished<T>(task: tokio::task::JoinHandle<Result<T, Error>>) -> Result<T, Error> {
+    task.await
+        .unwrap_or_else(|_| Err(Error::Transport(STOPPED_REQUEST.to_owned())))
+}
 
 const fn vanished(error: &Error) -> bool {
     matches!(
@@ -108,7 +114,7 @@ enum Usenet<C: Connect> {
 }
 
 pub struct Resolver<H, C: Connect = NewsServer> {
-    torbox: TorBox<H>,
+    torbox: Arc<TorBox<H>>,
     http: Arc<H>,
     store: Arc<Store>,
     links: Links,
@@ -122,7 +128,7 @@ pub struct Resolver<H, C: Connect = NewsServer> {
 impl<H: Http> Resolver<H> {
     pub fn new(http: Arc<H>, store: Arc<Store>) -> Self {
         Self {
-            torbox: TorBox::new(Arc::clone(&http)),
+            torbox: Arc::new(TorBox::new(Arc::clone(&http))),
             http,
             store,
             links: Links::new(cache::LINK_ENTRIES),
@@ -395,26 +401,29 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         if let Some(id) = self.owned(&hex).await? {
             return self.adopt(&hex, id, now).await;
         }
-        let created = self.torbox.create_torrent(hash, cached).await;
+        let torbox = Arc::clone(&self.torbox);
+        let store = Arc::clone(&self.store);
+        let recorded = hex.clone();
+        let created = finished(tokio::spawn(async move {
+            let (id, result) = match torbox.create_torrent(hash, cached).await {
+                Ok(id) => (id, Ok(id)),
+                Err(Error::Queued(queued)) => (-queued, Err(Error::Queued(queued))),
+                Err(error) => return Err(error),
+            };
+            store
+                .add_download(DownloadKind::Torrent, id, &recorded, now)
+                .await?;
+            result
+        }))
+        .await;
         self.forget_listing(DownloadKind::Torrent);
-        let id = match created {
-            Ok(id) => id,
+        match created {
             Err(error) if TorBox::<H>::is_duplicate(&error) => {
                 let id = self.owned_now(&hex).await?.ok_or(error)?;
-                return self.adopt(&hex, id, now).await;
+                self.adopt(&hex, id, now).await
             }
-            Err(Error::Queued(queued)) => {
-                self.store
-                    .add_download(DownloadKind::Torrent, -queued, &hex, now)
-                    .await?;
-                return Err(Error::Queued(queued));
-            }
-            Err(error) => return Err(error),
-        };
-        self.store
-            .add_download(DownloadKind::Torrent, id, &hex, now)
-            .await?;
-        Ok(id)
+            created => created,
+        }
     }
 
     pub async fn touch(&self, found: &Found, now: i64) -> Result<(), Error> {
@@ -500,11 +509,17 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         cached: bool,
         now: i64,
     ) -> Result<i64, Error> {
-        let id = self.torbox.create_usenet(nzb, &found.title, cached).await?;
-        self.store
-            .add_download(DownloadKind::Usenet, id, identity, now)
-            .await?;
-        Ok(id)
+        let torbox = Arc::clone(&self.torbox);
+        let store = Arc::clone(&self.store);
+        let (title, identity) = (found.title.clone(), identity.to_owned());
+        finished(tokio::spawn(async move {
+            let id = torbox.create_usenet(nzb, &title, cached).await?;
+            store
+                .add_download(DownloadKind::Usenet, id, &identity, now)
+                .await?;
+            Ok(id)
+        }))
+        .await
     }
 
     async fn usenet(

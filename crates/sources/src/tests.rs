@@ -28,6 +28,8 @@ const OTHER_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 const NOW: i64 = 1_795_600_000;
 const STORAGE_SECRET: &str = "a test storage key that is long enough for the store";
 const SLOW: Duration = Duration::from_secs(3600);
+const RECORD_POLLS: usize = 500;
+const RECORD_POLL: Duration = Duration::from_millis(10);
 
 type Handler = Box<dyn Fn(&Call) -> Reply + Send + Sync>;
 
@@ -1408,6 +1410,34 @@ async fn a_limited_torbox_endpoint_does_not_hold_back_the_others() {
     );
     assert!(started.elapsed() < LIMITED_FOR);
     assert_eq!(mock.count("torrents/requestdl"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_resolve_still_records_the_torrent_it_created() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let mock = Mock::with_slow(account(0), vec![Route::TorBox]);
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let release = found("Show.S01", Identity::Torrent(hash()));
+    let dropped =
+        tokio::time::timeout(SLOW * 3 / 2, resolver.resolve(&release, episode(), NOW)).await;
+    assert!(dropped.is_err());
+    assert_eq!(mock.count("createtorrent"), 1);
+    let recorded = || {
+        store
+            .download_by_hash(DownloadKind::Torrent, HASH)
+            .expect("read")
+            .is_some()
+    };
+    assert!(!recorded());
+    tokio::time::sleep(SLOW).await;
+    for _ in 0..RECORD_POLLS {
+        if recorded() {
+            break;
+        }
+        std::thread::sleep(RECORD_POLL);
+    }
+    assert!(recorded());
 }
 
 #[tokio::test]

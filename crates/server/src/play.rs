@@ -452,6 +452,10 @@ impl<M> Opened<M> {
         self.claimed.send_replace(true);
     }
 
+    pub(crate) fn is_claimed(&self) -> bool {
+        *self.claimed.borrow()
+    }
+
     async fn until_claimed(&self) {
         let mut claimed = self.claimed.subscribe();
         let _ = claimed.wait_for(|claimed| *claimed).await;
@@ -1443,6 +1447,9 @@ async fn prefetch_resume<M: Upstream>(opened: &Opened<M>, resume: Duration) {
     ) else {
         return;
     };
+    if opened.is_claimed() {
+        return;
+    }
     let room = opened.spans.free();
     if room < MIN_RESUME_BYTES {
         return;
@@ -1769,14 +1776,9 @@ async fn attempt<R: Releases>(
     (release, wanted, now): (Found, Wanted, i64),
     fresh: Arc<Spans>,
 ) -> Tried<R::Media> {
-    let link = tokio::spawn({
-        let release = release.clone();
-        async move { releases.open(&release, wanted, now).await }
-    });
-    let opening = match link.await {
-        Ok(Ok(opening)) => opening,
-        Ok(Err(refusal)) => return Tried::Refused(refusal),
-        Err(_) => return Tried::Failed(ProbeFailure::passing("the link request stopped")),
+    let opening = match releases.open(&release, wanted, now).await {
+        Ok(opening) => opening,
+        Err(refusal) => return Tried::Refused(refusal),
     };
     timeline.mark("resolve");
     let upstream = Arc::new(opening.media);

@@ -63,6 +63,8 @@ const HEDGED_OPEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(30
 const SLOW_LINK: &str = "Slow.Link.Release.2016.1080p.WEB-DL-GRP";
 const SLOW_LINK_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SLOW_LINK_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+const SPARE: &str = "Spare.Release.2016.1080p.WEB-DL-GRP";
+const SPARE_HASH: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const LIMITED: &str = "Limited.Release.2016.1080p.WEB-DL-GRP";
 const LIMITED_HASHES: [&str; 3] = [
     "6666666666666666666666666666666666666666",
@@ -164,7 +166,6 @@ pub struct Clips {
     slow: AtomicBool,
     stalled: AtomicBool,
     slow_link: AtomicBool,
-    links_finished: AtomicUsize,
     better: AtomicBool,
     negative: AtomicBool,
     bare: AtomicBool,
@@ -266,6 +267,7 @@ impl Releases for Clips {
         }
         if self.slow_link.load(Ordering::SeqCst) {
             ranked.insert(0, found(SLOW_LINK, SLOW_LINK_HASH));
+            ranked.push(found(SPARE, SPARE_HASH));
         }
         ranked
     }
@@ -277,7 +279,6 @@ impl Releases for Clips {
         }
         if found.title == SLOW_LINK {
             tokio::time::sleep(SLOW_LINK_DELAY).await;
-            self.links_finished.fetch_add(1, Ordering::SeqCst);
         }
         let gone = found.title == EXPIRING
             && self.vanishing.load(Ordering::SeqCst)
@@ -1255,27 +1256,26 @@ async fn a_stalled_release_does_not_hold_back_the_next_cached_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hedge_lets_the_link_request_of_the_losing_release_finish() {
+async fn a_release_that_loses_a_hedge_is_tried_last() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
     releases.slow_link.store(true, Ordering::SeqCst);
     let movie = ItemKey::Movie(ARRIVAL);
     let (session, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
-    assert_eq!(releases.links_finished.load(Ordering::SeqCst), 0);
-    assert!(eventually(|| releases.links_finished.load(Ordering::SeqCst) == 1).await);
     let play = client
         .harness
         .play
         .session(&session, client.harness.user.id, web::now())
         .expect("the session");
-    assert_eq!(
-        play.opened
-            .candidates
-            .last()
-            .map(|found| found.title.as_str()),
-        Some(SLOW_LINK)
-    );
+    let candidates: Vec<&str> = play
+        .opened
+        .candidates
+        .iter()
+        .map(|found| found.title.as_str())
+        .collect();
+    assert_eq!(candidates, [SPARE, SLOW_LINK]);
+    assert!(play.opened.is_claimed());
 }
 
 #[tokio::test(flavor = "multi_thread")]
