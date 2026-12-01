@@ -11,6 +11,8 @@ const NAME_IDS: [u16; 4] = [1, 4, 6, 16];
 const UNICODE_PLATFORM: u16 = 0;
 const MAC_PLATFORM: u16 = 1;
 const WINDOWS_PLATFORM: u16 = 3;
+const WINDOWS_UTF16_ENCODINGS: [u16; 3] = [0, 1, 10];
+const RECORD_ENCODING_AT: usize = 2;
 const OFFSET_TABLE_BYTES: usize = 12;
 const TABLE_RECORD_BYTES: usize = 16;
 const NAME_HEADER_BYTES: usize = 6;
@@ -52,9 +54,11 @@ fn normalized(name: &str) -> String {
         .to_lowercase()
 }
 
-fn decoded(platform: u16, raw: &[u8]) -> Option<String> {
+fn decoded(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
     match platform {
-        UNICODE_PLATFORM | WINDOWS_PLATFORM => {
+        UNICODE_PLATFORM | WINDOWS_PLATFORM
+            if platform == UNICODE_PLATFORM || WINDOWS_UTF16_ENCODINGS.contains(&encoding) =>
+        {
             let units: Vec<u16> = raw
                 .as_chunks::<2>()
                 .0
@@ -64,7 +68,7 @@ fn decoded(platform: u16, raw: &[u8]) -> Option<String> {
                 .collect();
             Some(String::from_utf16_lossy(&units))
         }
-        MAC_PLATFORM => Some(raw.iter().copied().map(char::from).collect()),
+        MAC_PLATFORM if raw.is_ascii() => Some(raw.iter().copied().map(char::from).collect()),
         _ => None,
     }
 }
@@ -80,6 +84,7 @@ fn face_names(data: &[u8], face: usize, names: &mut HashSet<String>) -> Option<(
     for index in 0..count {
         let record = start + NAME_HEADER_BYTES + index * NAME_RECORD_BYTES;
         let platform = u16_at(data, record)?;
+        let encoding = u16_at(data, record + RECORD_ENCODING_AT)?;
         if !NAME_IDS.contains(&u16_at(data, record + RECORD_NAME_ID_AT)?) {
             continue;
         }
@@ -87,7 +92,7 @@ fn face_names(data: &[u8], face: usize, names: &mut HashSet<String>) -> Option<(
         let offset = strings.checked_add(usize::from(u16_at(data, record + RECORD_OFFSET_AT)?))?;
         if let Some(name) = data
             .get(offset..offset.checked_add(length)?)
-            .and_then(|raw| decoded(platform, raw))
+            .and_then(|raw| decoded(platform, encoding, raw))
         {
             names.insert(normalized(&name));
         }

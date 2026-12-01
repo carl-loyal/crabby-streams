@@ -757,9 +757,12 @@ pub async fn playback_info<B: Backend>(
     if let Some(index) = extracted(&opened.info, decision.subtitle.as_ref()) {
         app.play.prepare_script(&opened, index);
     }
-    let fonts = match client_script(&opened.info, decision.subtitle.as_ref()) {
-        Some(index) => app.play.used_fonts(&opened, index).await,
-        None => None,
+    let fonts = match (
+        client_script(&opened.info, decision.subtitle.as_ref()),
+        &track,
+    ) {
+        (Some(index), None) => app.play.used_fonts(&opened, index).await,
+        _ => None,
     };
     let mut deliveries = if asked.profiled {
         deliveries(&opened.info, &request, &decision)

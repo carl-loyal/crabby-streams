@@ -18,6 +18,9 @@ const NAME_RECORDS: u16 = 1;
 const NAME_STRINGS_START: u16 = 18;
 const WINDOWS_PLATFORM: u16 = 3;
 const UNICODE_BMP: u16 = 1;
+const SHIFT_JIS: u16 = 2;
+const NAME_HEADER_BYTES: usize = 6;
+const RECORD_ENCODING_AT: usize = 2;
 const ENGLISH: u16 = 0x409;
 const FAMILY_NAME: u16 = 1;
 const FIRST_STRING: u16 = 0;
@@ -100,6 +103,10 @@ fn font_files_and_collections_give_their_family_names() {
         let _ = font_names(&font[..length]);
     }
     assert!(font_names(b"not a font").is_empty());
+    let mut legacy = sfnt("Alpha", 0);
+    let encoding = NAME_TABLE_START + NAME_HEADER_BYTES + RECORD_ENCODING_AT;
+    legacy[encoding..encoding + 2].copy_from_slice(&SHIFT_JIS.to_be_bytes());
+    assert!(font_names(&legacy).is_empty());
 }
 
 #[test]
