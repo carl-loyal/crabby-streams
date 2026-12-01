@@ -49,10 +49,61 @@ pub struct Download {
     pub files: Vec<RemoteFile>,
 }
 
-fn segment(kind: DownloadKind) -> &'static str {
-    match kind {
-        DownloadKind::Torrent => "torrents",
-        DownloadKind::Usenet => "usenet",
+#[derive(Clone, Copy)]
+enum Endpoint {
+    CheckTorrents,
+    CheckUsenet,
+    ListTorrents,
+    ListUsenet,
+    CreateTorrent,
+    CreateUsenet,
+    LinkTorrent,
+    LinkUsenet,
+    ControlTorrent,
+    ControlUsenet,
+}
+
+const ENDPOINTS: usize = 10;
+
+impl Endpoint {
+    const fn path(self) -> &'static str {
+        match self {
+            Self::CheckTorrents => "torrents/checkcached",
+            Self::CheckUsenet => "usenet/checkcached",
+            Self::ListTorrents => "torrents/mylist",
+            Self::ListUsenet => "usenet/mylist",
+            Self::CreateTorrent => "torrents/createtorrent",
+            Self::CreateUsenet => "usenet/createusenetdownload",
+            Self::LinkTorrent => "torrents/requestdl",
+            Self::LinkUsenet => "usenet/requestdl",
+            Self::ControlTorrent => "torrents/controltorrent",
+            Self::ControlUsenet => "usenet/controlusenetdownload",
+        }
+    }
+
+    const fn list(kind: DownloadKind) -> Self {
+        match kind {
+            DownloadKind::Torrent => Self::ListTorrents,
+            DownloadKind::Usenet => Self::ListUsenet,
+        }
+    }
+
+    const fn link(kind: DownloadKind) -> Self {
+        match kind {
+            DownloadKind::Torrent => Self::LinkTorrent,
+            DownloadKind::Usenet => Self::LinkUsenet,
+        }
+    }
+
+    const fn control(kind: DownloadKind) -> Self {
+        match kind {
+            DownloadKind::Torrent => Self::ControlTorrent,
+            DownloadKind::Usenet => Self::ControlUsenet,
+        }
+    }
+
+    fn url(self) -> String {
+        format!("{}/{}", torbox::API_URL.trim_end_matches('/'), self.path())
     }
 }
 
@@ -137,7 +188,7 @@ fn envelope(status: u16, body: &[u8]) -> Result<Value, Error> {
 
 pub struct TorBox<H> {
     http: Arc<H>,
-    general: RateLimiter,
+    endpoints: [RateLimiter; ENDPOINTS],
     uncached: RateLimiter,
     usenet: RateLimiter,
 }
@@ -148,21 +199,23 @@ impl<H: Http> TorBox<H> {
         const HOUR: Duration = Duration::from_secs(3600);
         Self {
             http,
-            general: limiter(torbox::REQUESTS_PER_MINUTE, MINUTE),
+            endpoints: std::array::from_fn(|_| limiter(torbox::REQUESTS_PER_MINUTE, MINUTE)),
             uncached: limiter(torbox::UNCACHED_CREATES_PER_HOUR, HOUR),
             usenet: limiter(torbox::UNCACHED_CREATES_PER_HOUR, HOUR),
         }
     }
 
-    fn url(path: &str) -> String {
-        format!("{}/{path}", torbox::API_URL.trim_end_matches('/'))
-    }
-
-    async fn call(&self, call: Call, extra: Option<&RateLimiter>) -> Result<Value, Error> {
+    async fn call(
+        &self,
+        endpoint: Endpoint,
+        call: Call,
+        extra: Option<&RateLimiter>,
+    ) -> Result<Value, Error> {
+        let general = &self.endpoints[endpoint as usize];
         for _ in 0..MAX_ATTEMPTS {
             match extra {
-                Some(extra) => acquire_all(&[&self.general, extra]).await,
-                None => self.general.acquire().await,
+                Some(extra) => acquire_all(&[general, extra]).await,
+                None => general.acquire().await,
             }
             let reply = self.http.send(call.clone()).await?;
             if reply.status == TOO_MANY_REQUESTS {
@@ -170,9 +223,9 @@ impl<H: Http> TorBox<H> {
                 match extra {
                     Some(extra) => {
                         extra.block_for(wait.min(LONGEST_BLOCK));
-                        self.general.block_for(wait.min(MAX_RETRY_WAIT));
+                        general.block_for(wait.min(MAX_RETRY_WAIT));
                     }
-                    None => self.general.block_for(wait.min(LONGEST_BLOCK)),
+                    None => general.block_for(wait.min(LONGEST_BLOCK)),
                 }
                 if wait > MAX_RETRY_WAIT {
                     return Err(Error::RateLimited);
@@ -197,13 +250,13 @@ impl<H: Http> TorBox<H> {
             };
             let call = Call::post(
                 Route::TorBox,
-                Self::url("torrents/checkcached"),
+                Endpoint::CheckTorrents.url(),
                 body,
                 MAX_REPLY_BYTES,
             )
             .query("format", "list")
             .query("list_files", "true");
-            let data = self.call(call, None).await?;
+            let data = self.call(Endpoint::CheckTorrents, call, None).await?;
             let items: Vec<&Value> = match &data {
                 Value::Array(items) => items.iter().collect(),
                 Value::Object(map) => map.values().collect(),
@@ -243,15 +296,11 @@ impl<H: Http> TorBox<H> {
     pub async fn downloads(&self, kind: DownloadKind) -> Result<Vec<Download>, Error> {
         let mut found = Vec::new();
         for page in 0..MAX_PAGES {
-            let call = Call::get(
-                Route::TorBox,
-                Self::url(&format!("{}/mylist", segment(kind))),
-                MAX_REPLY_BYTES,
-            )
-            .query("bypass_cache", "true")
-            .query("offset", (page * PAGE_SIZE).to_string())
-            .query("limit", PAGE_SIZE.to_string());
-            let data = self.call(call, None).await?;
+            let call = Call::get(Route::TorBox, Endpoint::list(kind).url(), MAX_REPLY_BYTES)
+                .query("bypass_cache", "true")
+                .query("offset", (page * PAGE_SIZE).to_string())
+                .query("limit", PAGE_SIZE.to_string());
+            let data = self.call(Endpoint::list(kind), call, None).await?;
             let items = data.as_array().map(Vec::as_slice).unwrap_or_default();
             found.extend(items.iter().filter_map(download));
             if items.len() < PAGE_SIZE {
@@ -262,14 +311,10 @@ impl<H: Http> TorBox<H> {
     }
 
     pub async fn download(&self, kind: DownloadKind, id: i64) -> Result<Option<Download>, Error> {
-        let call = Call::get(
-            Route::TorBox,
-            Self::url(&format!("{}/mylist", segment(kind))),
-            MAX_REPLY_BYTES,
-        )
-        .query("bypass_cache", "true")
-        .query("id", id.to_string());
-        match self.call(call, None).await {
+        let call = Call::get(Route::TorBox, Endpoint::list(kind).url(), MAX_REPLY_BYTES)
+            .query("bypass_cache", "true")
+            .query("id", id.to_string());
+        match self.call(Endpoint::list(kind), call, None).await {
             Ok(Value::Null) => Ok(None),
             Ok(data) => Ok(download(&data)),
             Err(Error::Status(NOT_FOUND)) => Ok(None),
@@ -294,13 +339,13 @@ impl<H: Http> TorBox<H> {
         }
         let call = Call::post(
             Route::TorBox,
-            Self::url("torrents/createtorrent"),
+            Endpoint::CreateTorrent.url(),
             form.finish(),
             MAX_REPLY_BYTES,
         )
         .timeout(CREATE_TIMEOUT);
         let extra = (!cached).then_some(&self.uncached);
-        let data = self.call(call, extra).await?;
+        let data = self.call(Endpoint::CreateTorrent, call, extra).await?;
         Self::created(&data, "torrent_id")
     }
 
@@ -313,12 +358,12 @@ impl<H: Http> TorBox<H> {
             };
             let call = Call::post(
                 Route::TorBox,
-                Self::url("usenet/checkcached"),
+                Endpoint::CheckUsenet.url(),
                 body,
                 MAX_REPLY_BYTES,
             )
             .query("format", "list");
-            let data = self.call(call, None).await?;
+            let data = self.call(Endpoint::CheckUsenet, call, None).await?;
             let items: Vec<&Value> = match &data {
                 Value::Array(items) => items.iter().collect(),
                 Value::Object(map) => map.values().collect(),
@@ -343,26 +388,28 @@ impl<H: Http> TorBox<H> {
         }
         let call = Call::post(
             Route::TorBox,
-            Self::url("usenet/createusenetdownload"),
+            Endpoint::CreateUsenet.url(),
             form.finish(),
             MAX_REPLY_BYTES,
         )
         .timeout(CREATE_TIMEOUT);
-        let data = self.call(call, Some(&self.usenet)).await?;
+        let data = self
+            .call(Endpoint::CreateUsenet, call, Some(&self.usenet))
+            .await?;
         Self::created(&data, "usenetdownload_id")
     }
 
     pub async fn link(&self, kind: DownloadKind, id: i64, file: i64) -> Result<String, Error> {
         let call = Call::get(
             Route::TorBoxToken,
-            Self::url(&format!("{}/requestdl", segment(kind))),
+            Endpoint::link(kind).url(),
             MAX_REPLY_BYTES,
         )
         .query(id_field(kind), id.to_string())
         .query("file_id", file.to_string())
         .query("zip_link", "false")
         .query("redirect", "false");
-        let data = self.call(call, None).await?;
+        let data = self.call(Endpoint::link(kind), call, None).await?;
         data.as_str()
             .filter(|link| link.starts_with("https://"))
             .map(str::to_owned)
@@ -370,10 +417,6 @@ impl<H: Http> TorBox<H> {
     }
 
     pub async fn delete(&self, kind: DownloadKind, id: i64) -> Result<(), Error> {
-        let path = match kind {
-            DownloadKind::Torrent => "torrents/controltorrent",
-            DownloadKind::Usenet => "usenet/controlusenetdownload",
-        };
         let mut body = serde_json::Map::new();
         body.insert(id_field(kind).to_owned(), json!(id));
         body.insert("operation".to_owned(), json!("delete"));
@@ -381,8 +424,9 @@ impl<H: Http> TorBox<H> {
             bytes: Bytes::from(Value::Object(body).to_string()),
             content_type: JSON_TYPE.to_owned(),
         };
-        let call = Call::post(Route::TorBox, Self::url(path), body, MAX_REPLY_BYTES);
-        self.call(call, None).await.map(|_| ())
+        let endpoint = Endpoint::control(kind);
+        let call = Call::post(Route::TorBox, endpoint.url(), body, MAX_REPLY_BYTES);
+        self.call(endpoint, call, None).await.map(|_| ())
     }
 
     pub fn is_duplicate(error: &Error) -> bool {

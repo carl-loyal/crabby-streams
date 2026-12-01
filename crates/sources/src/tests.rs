@@ -1384,6 +1384,32 @@ async fn a_huge_retry_after_gives_up_without_a_panic() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_limited_torbox_endpoint_does_not_hold_back_the_others() {
+    const LIMITED_FOR: Duration = Duration::from_secs(3600);
+    const LINK: &str = "https://cdn.example/file";
+    let mock = Mock::new(|call| {
+        if call.url.ends_with("checkcached") {
+            Reply {
+                status: 429,
+                retry_after: Some(LIMITED_FOR),
+                body: Bytes::new(),
+            }
+        } else {
+            data(json!(LINK))
+        }
+    });
+    let client = TorBox::new(Arc::clone(&mock));
+    assert_eq!(client.cached(&[hash()]).await, Err(Error::RateLimited));
+    let started = tokio::time::Instant::now();
+    assert_eq!(
+        client.link(DownloadKind::Torrent, 1, 0).await,
+        Ok(LINK.to_owned())
+    );
+    assert!(started.elapsed() < LIMITED_FOR);
+    assert_eq!(mock.count("torrents/requestdl"), 1);
+}
+
 #[tokio::test]
 async fn a_failed_delete_keeps_the_download() {
     let directory = TestDirectory::new();
