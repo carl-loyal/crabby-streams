@@ -1381,6 +1381,26 @@ async fn opening_the_details_preloads_the_release() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_preloaded_release_starts_without_a_round_trip() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    let releases = &client.harness.releases;
+    assert!(eventually(|| releases.opens.load(Ordering::SeqCst) == 2).await);
+    tokio::time::sleep(POLL_PAUSE).await;
+    let fetches = releases.fetches.load(Ordering::SeqCst);
+    assert!(fetches > 0);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 1);
+    assert_eq!(releases.opens.load(Ordering::SeqCst), 2);
+    assert_eq!(releases.fetches.load(Ordering::SeqCst), fetches);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn progress_near_the_end_preloads_the_next_episode() {
     let client = Client::new().await;
     let first = ItemKey::Episode {
