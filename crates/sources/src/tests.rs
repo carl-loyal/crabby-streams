@@ -994,6 +994,62 @@ async fn an_owned_torrent_is_reused_and_kept() {
     assert_eq!(resolver.remove_idle(NOW * 2).await, Ok(0));
 }
 
+#[tokio::test]
+async fn a_removed_download_is_not_found_in_the_known_list() {
+    let directory = TestDirectory::new();
+    let deleted = Arc::new(AtomicBool::new(false));
+    let gone = Arc::clone(&deleted);
+    let mock = Mock::new(move |call| {
+        let removed = gone.load(Ordering::SeqCst);
+        if call.url.ends_with("controltorrent") {
+            gone.store(true, Ordering::SeqCst);
+            data(Value::Null)
+        } else if call.url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            if removed {
+                data(json!([]))
+            } else {
+                data(
+                    json!([{"id": 5, "hash": HASH, "download_finished": true, "files": torrent_files()}]),
+                )
+            }
+        } else if call.url.ends_with("torrents/mylist") {
+            let id = parameter(call, "id").unwrap_or_default();
+            if id == "5" && removed {
+                reply(404, "")
+            } else {
+                data(
+                    json!({"id": id.parse::<i64>().unwrap_or_default(), "hash": HASH, "download_finished": true, "files": torrent_files()}),
+                )
+            }
+        } else if call.url.ends_with("createtorrent") {
+            data(json!({"torrent_id": 6, "hash": HASH}))
+        } else if call.url.ends_with("requestdl") {
+            data(json!("https://cdn.example.org/again"))
+        } else if call.url.ends_with("checkcached") {
+            data(json!([]))
+        } else {
+            reply(404, "")
+        }
+    });
+    let store = directory.store();
+    store
+        .add_download(DownloadKind::Torrent, 5, HASH, 0)
+        .await
+        .expect("an added download");
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let mut releases = vec![found("Show", Identity::Torrent(hash()))];
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    assert_eq!(resolver.remove_idle(NOW).await, Ok(1));
+    let link = resolver
+        .resolve(&releases[0], Wanted::Movie, NOW)
+        .await
+        .expect("a link")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.url, "https://cdn.example.org/again");
+    assert_eq!(mock.count("createtorrent"), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_old_download_list_is_read_again() {
     let directory = TestDirectory::new();

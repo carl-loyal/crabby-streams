@@ -555,7 +555,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
     }
 
     async fn delete_checked(&self, kind: DownloadKind, id: i64) -> Result<(), Error> {
-        let Err(error) = self.torbox.delete(kind, id).await else {
+        let deleted = self.torbox.delete(kind, id).await;
+        self.forget_listing(kind);
+        let Err(error) = deleted else {
             return Ok(());
         };
         match self.torbox.download(kind, id).await {
@@ -579,7 +581,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                 continue;
             };
             let target = if remote_id < 0 {
-                match self.owned(&download.hash).await {
+                match self.owned_now(&download.hash).await {
                     Ok(found) => found,
                     Err(error) => {
                         last_error = Some(error);
