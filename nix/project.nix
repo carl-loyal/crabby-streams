@@ -301,7 +301,7 @@ let
     } "sources.newznab.concurrent-requests: must be from 1 to 64")
     (settingsRefusal "torbox-subtitle-source" {
       subtitles.gestdown.url = "https://api.torbox.app/subtitles";
-    } "\"api.torbox.app\" is a TorBox host")
+    } "subtitles.gestdown.url: \"api.torbox.app\" is a TorBox host")
     (settingsRefusal "zero-subtitle-requests" {
       subtitles.tsukihime.requests-per-second = 0;
     } "subtitles.tsukihime.requests-per-second: must be from 1 to 100")
@@ -313,7 +313,13 @@ let
     } "subtitles.tsukihime.storage-url: must use https")
     (settingsRefusal "torbox-subtitle-storage" {
       subtitles.tsukihime.storage-url = "https://api.torbox.app/storage";
-    } "\"api.torbox.app\" is a TorBox host")
+    } "subtitles.tsukihime.storage-url: \"api.torbox.app\" is a TorBox host")
+    (settingsRefusal "credential-host-outside-domain" {
+      torbox.domain = "replica.example.org";
+    } "torbox.credential-hosts: \"api.torbox.app\" must be replica.example.org or a subdomain of it")
+    (settingsRefusal "torbox-domain-address" {
+      torbox.domain = "127.0.0.1";
+    } "torbox.domain: \"127.0.0.1\" must be a lowercase host name, not an address")
     (settingsRefusal "storage-for-other-source" {
       subtitles.gestdown.storage-url = "https://storage.example.org";
     } "subtitles.gestdown.storage-url: is only for tsukihime")

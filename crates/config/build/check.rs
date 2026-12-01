@@ -62,7 +62,6 @@ const MAX_TRANSCODES: u64 = 16;
 const MAX_RENDER_AHEAD_SECONDS: u64 = 600;
 const RENDER_NODE_PREFIX: &str = "/dev/dri/renderD";
 const CHROME_PREFIX: &str = "Chrome";
-const TORBOX_DOMAIN: &str = "torbox.app";
 const MAX_DNS_LABEL: usize = 63;
 const MAX_DNS_NAME: usize = 253;
 const SECRET_PARAMETERS: [&str; 8] = [
@@ -100,8 +99,11 @@ fn is_dns_name(host: &str) -> bool {
     host.len() <= MAX_DNS_NAME && host.split('.').count() >= 2 && host.split('.').all(label)
 }
 
-fn is_torbox_host(host: &str) -> bool {
-    host == TORBOX_DOMAIN || host.ends_with(&format!(".{TORBOX_DOMAIN}"))
+fn is_torbox_host(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
 impl Problems {
@@ -563,6 +565,8 @@ fn check_metadata(problems: &mut Problems, settings: &Settings) {
 
 fn check_torbox(problems: &mut Problems, settings: &Settings) {
     let torbox = &settings.torbox;
+    let domain = torbox.domain.as_str();
+    problems.host_name("torbox.domain", domain);
     problems.require(
         !torbox.credential_hosts.is_empty(),
         "torbox.credential-hosts",
@@ -571,9 +575,9 @@ fn check_torbox(problems: &mut Problems, settings: &Settings) {
     for host in &torbox.credential_hosts {
         problems.host_name("torbox.credential-hosts", host);
         problems.require(
-            is_torbox_host(host),
+            is_torbox_host(host, domain),
             "torbox.credential-hosts",
-            format!("{host:?} must be {TORBOX_DOMAIN} or a subdomain of it"),
+            format!("{host:?} must be {domain} or a subdomain of it"),
         );
     }
     problems.unique(
@@ -670,7 +674,7 @@ fn check_sources(problems: &mut Problems, settings: &Settings) {
         }
     }
     for addon in &sources.stremio {
-        check_addon(problems, addon);
+        check_addon(problems, addon, &settings.torbox.domain);
     }
     let names = sources
         .torznab
@@ -719,7 +723,7 @@ fn check_indexer(
     }
 }
 
-fn check_addon(problems: &mut Problems, addon: &Addon) {
+fn check_addon(problems: &mut Problems, addon: &Addon, domain: &str) {
     let key = "sources.stremio";
     problems.name(key, &addon.name);
     let Some(url) = problems.outbound_url(key, &addon.url) else {
@@ -727,7 +731,7 @@ fn check_addon(problems: &mut Problems, addon: &Addon) {
     };
     let host = url.host_str().unwrap_or_default();
     problems.require(
-        !is_torbox_host(host),
+        !is_torbox_host(host, domain),
         key,
         format!("{host:?} is a TorBox host and cannot be an anonymous addon"),
     );
@@ -917,6 +921,7 @@ fn check_media(problems: &mut Problems, settings: &Settings) {
 }
 
 fn check_subtitles(problems: &mut Problems, settings: &Settings) {
+    let domain = settings.torbox.domain.as_str();
     let subtitles = &settings.subtitles;
     problems.bounded(
         "subtitles.search-deadline-ms",
@@ -946,33 +951,45 @@ fn check_subtitles(problems: &mut Problems, settings: &Settings) {
         ("gestdown", &subtitles.gestdown),
     ] {
         let key = format!("subtitles.{name}");
-        check_subtitle_source(problems, &key, source);
+        check_subtitle_source(problems, &key, source, domain);
         problems.require(
             source.storage_url.is_none(),
             &format!("{key}.storage-url"),
             "is only for tsukihime",
         );
     }
-    check_subtitle_source(problems, "subtitles.tsukihime", &subtitles.tsukihime);
+    check_subtitle_source(
+        problems,
+        "subtitles.tsukihime",
+        &subtitles.tsukihime,
+        domain,
+    );
     match &subtitles.tsukihime.storage_url {
-        Some(storage) => check_subtitle_host(problems, "subtitles.tsukihime.storage-url", storage),
+        Some(storage) => {
+            check_subtitle_host(problems, "subtitles.tsukihime.storage-url", storage, domain);
+        }
         None => problems.add("subtitles.tsukihime.storage-url", "is missing"),
     }
 }
 
-fn check_subtitle_host(problems: &mut Problems, key: &str, value: &str) {
+fn check_subtitle_host(problems: &mut Problems, key: &str, value: &str, domain: &str) {
     if let Some(url) = problems.outbound_url(key, value) {
         let host = url.host_str().unwrap_or_default();
         problems.require(
-            !is_torbox_host(host),
+            !is_torbox_host(host, domain),
             key,
             format!("{host:?} is a TorBox host"),
         );
     }
 }
 
-fn check_subtitle_source(problems: &mut Problems, key: &str, source: &SubtitleSource) {
-    check_subtitle_host(problems, &format!("{key}.url"), &source.url);
+fn check_subtitle_source(
+    problems: &mut Problems,
+    key: &str,
+    source: &SubtitleSource,
+    domain: &str,
+) {
+    check_subtitle_host(problems, &format!("{key}.url"), &source.url, domain);
     problems.bounded(
         &format!("{key}.concurrent-requests"),
         source.concurrent_requests,

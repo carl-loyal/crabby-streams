@@ -112,6 +112,7 @@ pub struct Library {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Torbox {
+    pub domain: String,
     pub api_url: String,
     pub search_url: String,
     pub credential_hosts: Vec<String>,
