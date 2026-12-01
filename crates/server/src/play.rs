@@ -29,6 +29,8 @@ use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
+use crate::probes::{Probed, Probes};
+
 const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
 const MAX_SESSIONS: usize = 64;
@@ -974,6 +976,7 @@ enum Launch {
 pub struct Playback<R: Releases> {
     releases: Arc<R>,
     marks: Marks,
+    probes: Arc<Probes>,
     preload_failures: Mutex<HashMap<(ItemKey, Taste), i64>>,
     ended: Mutex<VecDeque<String>>,
     reports: Mutex<()>,
@@ -1240,9 +1243,29 @@ fn open_wait() -> Duration {
     torbox::UNCACHED_WAIT + PROBE_LIMIT + SEARCH_ALLOWANCE
 }
 
+fn probe_spans() -> Arc<Spans> {
+    Arc::new(Spans::new(media::PROBE_BYTES + INDEX_ALLOWANCE))
+}
+
+fn warm<M: Upstream>(upstream: Arc<M>, spans: Arc<Spans>) {
+    let Ok(runtime) = Handle::try_current() else {
+        return;
+    };
+    drop(runtime.spawn(async move {
+        if let Err(failure) = probed(upstream, spans).await {
+            eprintln!(
+                "{}: the header of a known release cannot be read: {}",
+                crate::NAME,
+                failure.reason
+            );
+        }
+    }));
+}
+
 async fn open_release<R: Releases>(
     releases: Arc<R>,
     marks: Marks,
+    probes: Arc<Probes>,
     lineup: Lineup,
     pick: Pick,
     now: i64,
@@ -1315,11 +1338,42 @@ async fn open_release<R: Releases>(
             }
         };
         timeline.mark("resolve");
-        let spans = Arc::new(Spans::new(media::PROBE_BYTES + INDEX_ALLOWANCE));
-        match probed(Arc::clone(&upstream), Arc::clone(&spans)).await {
-            Ok((info, keyframes)) => {
-                timeline.mark("probe");
+        let probe_key = Probes::key(&release, wanted, upstream.size());
+        let known = probes.get(&probe_key);
+        let saved = known.is_some();
+        let outcome = match known {
+            Some(Probed {
+                info,
+                keyframes,
+                spans: Some(spans),
+            }) => Ok((info, keyframes, spans)),
+            Some(Probed {
+                info, keyframes, ..
+            }) => {
+                let spans = probe_spans();
+                warm(Arc::clone(&upstream), Arc::clone(&spans));
+                Ok((info, keyframes, spans))
+            }
+            None => {
+                let spans = probe_spans();
+                probed(Arc::clone(&upstream), Arc::clone(&spans))
+                    .await
+                    .map(|(info, keyframes)| (info, keyframes, spans))
+            }
+        };
+        match outcome {
+            Ok((info, keyframes, spans)) => {
+                timeline.mark(if saved { "reuse" } else { "probe" });
                 eprintln!("{}: opened a release in {timeline}", crate::NAME);
+                let probed = Probed {
+                    info,
+                    keyframes,
+                    spans: None,
+                };
+                probes.remember(&probe_key, &probed, &spans, !saved, now);
+                let Probed {
+                    info, keyframes, ..
+                } = probed;
                 skipped.extend(ranked);
                 return Ok(Arc::new(Opened {
                     key,
@@ -1368,6 +1422,7 @@ impl<R: Releases> Playback<R> {
     pub fn new(releases: Arc<R>, store: Arc<Store>) -> Self {
         Self {
             releases,
+            probes: Arc::new(Probes::new(Arc::clone(&store))),
             marks: Marks(store),
             preload_failures: Mutex::new(HashMap::new()),
             ended: Mutex::new(VecDeque::new()),
@@ -1560,7 +1615,14 @@ impl<R: Releases> Playback<R> {
         let flight_key = (lineup.key, lineup.taste);
         let releases = Arc::clone(&self.releases);
         let preload = lineup.preload;
-        let work = open_release(releases, self.marks.clone(), lineup, pick, now);
+        let work = open_release(
+            releases,
+            self.marks.clone(),
+            Arc::clone(&self.probes),
+            lineup,
+            pick,
+            now,
+        );
         let mut flight = self
             .opened
             .renew(flight_key, |opened| opened.usable(now), async move {
@@ -1707,6 +1769,7 @@ impl<R: Releases> Playback<R> {
                 open_release(
                     Arc::clone(&self.releases),
                     self.marks.clone(),
+                    Arc::clone(&self.probes),
                     active.lineup(),
                     Pick::Known(known),
                     now,

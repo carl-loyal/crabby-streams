@@ -13,6 +13,7 @@ mod listeners;
 mod marks;
 mod play;
 mod playback;
+mod probes;
 mod report;
 mod routes;
 mod socket;
@@ -69,6 +70,7 @@ const FIRST_UNREACHABLE_RETRY: Duration = Duration::from_secs(5);
 const UNREACHABLE_RETRY_LIMIT: Duration = Duration::from_secs(60);
 const UNREACHABLE_RETRIES: u32 = 10;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(600);
+const CACHE_RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 const HELP: &str = "\
 Usage: crabby-streams [--help | --version]
 
@@ -549,6 +551,12 @@ async fn refresh_libraries<S: Source>(
     };
     if let Err(error) = store.prune_failures(now).await {
         eprintln!("{NAME}: the failure marks cannot be pruned: {error}");
+    }
+    if let Err(error) = store
+        .prune_cache(now.saturating_sub(CACHE_RETENTION_SECONDS))
+        .await
+    {
+        eprintln!("{NAME}: the saved probes cannot be pruned: {error}");
     }
     if refreshed != Refresh::Unreachable {
         warm_releases(meta, mapping).await;

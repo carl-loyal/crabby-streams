@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-#[derive(Clone, Debug, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MediaInfo {
     pub format: String,
     pub duration: Option<Duration>,
@@ -9,7 +11,7 @@ pub struct MediaInfo {
     pub chapters: Vec<Chapter>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StreamInfo {
     pub index: usize,
     pub codec: String,
@@ -30,7 +32,7 @@ impl StreamInfo {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     Video(Video),
     Audio(Audio),
@@ -39,7 +41,7 @@ pub enum Kind {
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Video {
     pub width: u32,
     pub height: u32,
@@ -57,7 +59,7 @@ pub struct Video {
     pub anamorphic: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Range {
     Sdr,
     Hdr10,
@@ -88,7 +90,7 @@ impl Range {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dovi {
     pub profile: u8,
     pub level: u8,
@@ -98,7 +100,7 @@ pub struct Dovi {
     pub compatibility: u8,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Audio {
     pub channels: u16,
     pub layout: Option<String>,
@@ -106,19 +108,19 @@ pub struct Audio {
     pub bit_depth: Option<u8>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subtitle {
     pub text: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     pub file_name: Option<String>,
     pub mime_type: Option<String>,
     pub size: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chapter {
     pub start: Duration,
     pub end: Duration,

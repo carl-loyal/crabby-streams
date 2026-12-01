@@ -14,6 +14,7 @@ use super::{Harness, body_json, signed, text, web_header};
 use crate::external::External;
 use crate::items::{TICKS_PER_SECOND, id};
 use crate::play::{Lease, Opening, Refusal, Releases, anilist};
+use crate::probes::{Probed, Probes};
 use crate::web;
 use crabby_subtitles::{
     BoxFuture, Candidate, Match, Matches, Provider, Query as SubtitleQuery, Service, SourceName,
@@ -103,6 +104,7 @@ pub struct Clip {
     bytes: &'static [u8],
     available: usize,
     failure: Failure,
+    fetches: Arc<AtomicUsize>,
 }
 
 impl Upstream for Clip {
@@ -111,6 +113,7 @@ impl Upstream for Clip {
     }
 
     async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), crabby_pipeline::Error> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
         let data = Bytes::from_static(self.bytes);
         let end = usize::try_from(end)
             .unwrap_or(self.bytes.len())
@@ -141,6 +144,7 @@ pub struct Clips {
     searched: Mutex<Vec<(Query, Title)>>,
     searches_started: AtomicUsize,
     opens: AtomicUsize,
+    fetches: Arc<AtomicUsize>,
     flaky: AtomicBool,
     uncached: AtomicBool,
     busy: AtomicBool,
@@ -297,6 +301,7 @@ impl Releases for Clips {
                 bytes: self.bytes(),
                 available,
                 failure,
+                fetches: Arc::clone(&self.fetches),
             },
             expires: None,
             lease: Some(Lease::new(
@@ -527,6 +532,32 @@ async fn playback_info_probes_the_first_working_release_and_reuses_it() {
             .play
             .session(other, user, web::now())
             .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_viewer_of_an_opened_release_reuses_its_probe() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (status, first) = client.info(movie, &direct_profile()).await;
+    assert_eq!(status, StatusCode::OK);
+    let fetches = client.harness.releases.fetches.load(Ordering::SeqCst);
+    assert!(fetches > 0);
+    client.speaks(crabby_config::Language::De).await;
+    let (status, second) = client.info(movie, &direct_profile()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(client.harness.releases.searched().len(), 2);
+    assert_eq!(
+        client.harness.releases.fetches.load(Ordering::SeqCst),
+        fetches
+    );
+    assert_eq!(
+        first["MediaSources"][0]["RunTimeTicks"],
+        second["MediaSources"][0]["RunTimeTicks"]
+    );
+    assert_eq!(
+        first["MediaSources"][0]["MediaStreams"][0],
+        second["MediaSources"][0]["MediaStreams"][0]
     );
 }
 
@@ -2590,4 +2621,57 @@ async fn a_failed_download_is_remembered_for_a_while() {
     let (_, source) = client.session(movie, &segment_profile("ts")).await;
     assert!(external_stream(&source).is_none());
     assert_eq!(downloads.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_saved_probe_is_found_after_a_restart() {
+    crabby_media::init().expect("FFmpeg");
+    let directory = std::env::temp_dir().join(format!("crabby-probes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a test directory");
+    let store = Arc::new(
+        crabby_store::Store::open(
+            &directory.join("state.sqlite"),
+            &crabby_config::credentials::Secret::from(super::STORAGE_SECRET.to_owned()),
+        )
+        .expect("open the store"),
+    );
+    let demuxer = crabby_media::open(std::io::Cursor::new(CLIP), Arc::new(AtomicBool::new(false)))
+        .expect("a probe");
+    let info = demuxer.info();
+    let keyframes = demuxer.keyframes();
+    let release = found(WORKING, WORKING_HASH);
+    let size = CLIP.len() as u64;
+    let key = Probes::key(&release, Wanted::Movie, size);
+    let probes = Probes::new(Arc::clone(&store));
+    let spans = Arc::new(crabby_pipeline::Spans::new(size));
+    let probed = Probed {
+        info: info.clone(),
+        keyframes: keyframes.clone(),
+        spans: None,
+    };
+    probes.remember(&key, &probed, &spans, true, web::now());
+    assert!(probes.get(&key).expect("a known probe").spans.is_some());
+    let restarted = Probes::new(Arc::clone(&store));
+    let saved = restarted.get(&key).expect("a saved probe");
+    assert_eq!(saved.info, info);
+    assert_eq!(saved.keyframes, keyframes);
+    assert!(saved.spans.is_none());
+    drop(spans);
+    assert!(probes.get(&key).expect("a known probe").spans.is_none());
+    let other_file = Found {
+        filename: Some("Other.mkv".to_owned()),
+        ..release.clone()
+    };
+    assert!(
+        restarted
+            .get(&Probes::key(&other_file, Wanted::Movie, size))
+            .is_none()
+    );
+    assert!(
+        restarted
+            .get(&Probes::key(&release, Wanted::Movie, size + 1))
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(&directory);
 }
