@@ -311,15 +311,17 @@ async fn fetch(
 }
 
 fn aligned(script: Script, cues: &[Duration]) -> Script {
-    let Some(offset) = crabby_media::alignment(&script, cues) else {
+    let Some(alignment) = crabby_media::alignment(&script, cues) else {
         return script;
     };
     eprintln!(
-        "{}: an external subtitle moves by {} ms to the embedded subtitles",
+        "{}: an external subtitle moves by {} ms at a speed of {}/{} to the embedded subtitles",
         crate::NAME,
-        offset / MICROSECONDS_PER_MILLISECOND
+        alignment.offset / MICROSECONDS_PER_MILLISECOND,
+        alignment.numerator,
+        alignment.denominator
     );
-    crabby_media::shifted(&script, offset)
+    crabby_media::shifted(&script, alignment)
 }
 
 fn kept_for(error: &crabby_subtitles::Error) -> i64 {

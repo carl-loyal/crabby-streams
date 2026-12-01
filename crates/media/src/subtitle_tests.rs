@@ -1033,14 +1033,20 @@ fn a_constant_delay_of_shared_lines_is_found_among_other_lines() {
         .collect();
     reference.extend(noise(NOISE_EVENTS, limit));
     let script = event_script(times.into_iter());
-    assert_eq!(alignment(&script, &reference), Some(BD_DELAY_MICROS));
+    assert_eq!(
+        alignment(&script, &reference),
+        Some(Alignment::shift(BD_DELAY_MICROS))
+    );
     let early: Vec<Duration> = script
         .cues
         .iter()
         .map(|cue| moved(cue.start, -BD_DELAY_MICROS))
         .filter(|time| !time.is_zero())
         .collect();
-    assert_eq!(alignment(&script, &early), Some(-BD_DELAY_MICROS));
+    assert_eq!(
+        alignment(&script, &early),
+        Some(Alignment::shift(-BD_DELAY_MICROS))
+    );
 }
 
 #[test]
@@ -1066,12 +1072,30 @@ fn unrelated_or_aligned_lines_give_no_shift() {
 }
 
 #[test]
+fn a_script_for_another_frame_rate_is_fitted_with_its_speed_and_delay() {
+    let script = event_script(script_times().into_iter());
+    for (numerator, denominator) in [(25, 24), (24, 25), (1001, 1000)] {
+        let wanted = Alignment {
+            numerator,
+            denominator,
+            offset: BD_DELAY_MICROS,
+        };
+        let reference: Vec<Duration> = shifted(&script, wanted)
+            .cues
+            .iter()
+            .map(|cue| cue.start)
+            .collect();
+        assert_eq!(alignment(&script, &reference), Some(wanted));
+    }
+}
+
+#[test]
 fn a_shifted_script_moves_each_line_and_drops_lines_before_the_start() {
     let script = event_script([Duration::from_millis(200), Duration::from_secs(5)].into_iter());
-    let later = shifted(&script, BD_DELAY_MICROS);
+    let later = shifted(&script, Alignment::shift(BD_DELAY_MICROS));
     assert_eq!(later.cues[0].start, Duration::from_millis(1_210));
     assert_eq!(later.cues[1].end, Duration::from_millis(6_510));
-    let earlier = shifted(&script, -BD_DELAY_MICROS);
+    let earlier = shifted(&script, Alignment::shift(-BD_DELAY_MICROS));
     assert_eq!(earlier.cues.len(), 1);
     assert_eq!(earlier.cues[0].start, Duration::from_millis(3_990));
     assert_eq!(earlier.cues[0].event, script.cues[1].event);
@@ -1137,5 +1161,8 @@ fn a_few_shared_lines_among_many_signs_give_no_shift() {
     );
     assert_eq!(alignment(&script, &reference), None);
     let dialogue_only = event_script(dialogue.iter().take(SHARED_DIALOGUE).copied());
-    assert_eq!(alignment(&dialogue_only, &reference), Some(BD_DELAY_MICROS));
+    assert_eq!(
+        alignment(&dialogue_only, &reference),
+        Some(Alignment::shift(BD_DELAY_MICROS))
+    );
 }
