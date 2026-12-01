@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::Cursor;
@@ -374,6 +375,17 @@ fn ticks(time: Duration) -> u64 {
         .saturating_mul(TICKS_PER_MICROSECOND)
 }
 
+fn plain_cues<'a>(
+    cues: impl Iterator<Item = (Duration, Duration, &'a Cue)>,
+    format: TextFormat,
+) -> impl Iterator<Item = (Duration, Duration, String)> {
+    let mut shown = HashSet::new();
+    cues.filter_map(move |(start, end, cue)| {
+        let text = plain(&cue.event, format);
+        (!text.is_empty() && shown.insert((start, end, text.clone()))).then_some((start, end, text))
+    })
+}
+
 pub fn render(script: &Script, format: TextFormat, shift: Duration) -> Bytes {
     let mut out = String::new();
     let cues = script
@@ -383,11 +395,7 @@ pub fn render(script: &Script, format: TextFormat, shift: Duration) -> Bytes {
         .map(|cue| (cue.start.saturating_sub(shift), cue.end - shift, cue));
     match format {
         TextFormat::Json => {
-            let events: Vec<serde_json::Value> = cues
-                .filter_map(|(start, end, cue)| {
-                    let text = plain(&cue.event, format);
-                    (!text.is_empty()).then_some((start, end, text))
-                })
+            let events: Vec<serde_json::Value> = plain_cues(cues, format)
                 .enumerate()
                 .map(|(number, (start, end, text))| {
                     serde_json::json!({
@@ -419,11 +427,7 @@ pub fn render(script: &Script, format: TextFormat, shift: Duration) -> Bytes {
             } else {
                 (',', Some(0_usize))
             };
-            for (start, end, cue) in cues {
-                let text = plain(&cue.event, format);
-                if text.is_empty() {
-                    continue;
-                }
+            for (start, end, text) in plain_cues(cues, format) {
                 if let Some(count) = number.as_mut() {
                     *count += 1;
                     let _ = writeln!(out, "{count}");

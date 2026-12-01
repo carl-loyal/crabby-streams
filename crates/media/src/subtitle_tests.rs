@@ -163,6 +163,44 @@ fn ass_markup_becomes_plain_text() {
 }
 
 #[test]
+fn a_layered_sign_is_shown_once_as_plain_text() {
+    let cue = |start: u64, event: &str| Cue {
+        start: Duration::from_secs(start),
+        end: Duration::from_secs(start + 2),
+        event: event.to_owned(),
+    };
+    let script = Script {
+        header: String::new(),
+        cues: vec![
+            cue(
+                0,
+                "0,Sign,,0,0,0,,{\\bord2\\blur5\\c&H000000&}Pharmacy\\NJapan",
+            ),
+            cue(0, "1,Sign,,0,0,0,,{\\fad(500,300)}Pharmacy\\NJapan"),
+            cue(0, "0,Default,,0,0,0,,The target heads south."),
+            cue(1, "0,Sign,,0,0,0,,Pharmacy\\NJapan"),
+        ],
+    };
+    assert_eq!(
+        text(&render(&script, TextFormat::Srt, Duration::ZERO)),
+        "1\n00:00:00,000 --> 00:00:02,000\nPharmacy\nJapan\n\n\
+         2\n00:00:00,000 --> 00:00:02,000\nThe target heads south.\n\n\
+         3\n00:00:01,000 --> 00:00:03,000\nPharmacy\nJapan\n\n"
+    );
+    assert_eq!(
+        text(&render(&script, TextFormat::Vtt, Duration::from_secs(1))),
+        "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nPharmacy\nJapan\n\n\
+         00:00:00.000 --> 00:00:01.000\nThe target heads south.\n\n\
+         00:00:00.000 --> 00:00:02.000\nPharmacy\nJapan\n\n"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&render(&script, TextFormat::Json, Duration::ZERO)).expect("JSON");
+    assert_eq!(json["TrackEvents"].as_array().map(Vec::len), Some(3));
+    let ass = render(&script, TextFormat::Ass, Duration::ZERO);
+    assert_eq!(text(&ass).matches("Pharmacy\\NJapan").count(), 3);
+}
+
+#[test]
 fn ass_scripts_keep_their_header_and_events() {
     let spec = Spec {
         scripts: vec![ScriptTrack {
