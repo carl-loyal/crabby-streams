@@ -135,6 +135,10 @@ fn font_files_and_collections_give_their_family_names() {
             readable: false,
         }
     );
+    assert_eq!(font_names(&sfnt("\0Alpha", 0)), FontNames::default());
+    let mut wide = sfnt("Foo", 0);
+    wide[platform..platform + 2].copy_from_slice(&MAC_PLATFORM.to_be_bytes());
+    assert_eq!(font_names(&wide), FontNames::default());
 }
 
 #[test]
