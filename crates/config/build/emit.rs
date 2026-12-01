@@ -261,6 +261,12 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.constant("KEYWORDS", "&[u32]", format!("&{:?}", anime.keywords));
     });
 
+    let seadex = &settings.seadex;
+    code.module("seadex", |code| {
+        code.url("API_URL", &seadex.api_url);
+        code.seconds("REFRESH", seadex.refresh_hours.saturating_mul(3600));
+    });
+
     let library = &settings.library;
     code.module("library", |code| {
         code.number("ITEM_CAP", "usize", library.item_cap);

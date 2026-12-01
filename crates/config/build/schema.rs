@@ -14,6 +14,7 @@ pub struct Settings {
     pub quick_connect: QuickConnect,
     pub tmdb: Tmdb,
     pub anime: Anime,
+    pub seadex: Seadex,
     pub library: Library,
     pub torbox: Torbox,
     pub usenet: Usenet,
@@ -87,6 +88,13 @@ pub struct Anime {
     pub genre: u32,
     pub original_languages: Vec<String>,
     pub keywords: Vec<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Seadex {
+    pub api_url: String,
+    pub refresh_hours: u64,
 }
 
 #[derive(Deserialize)]

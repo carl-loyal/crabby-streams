@@ -203,6 +203,7 @@ let
     "api.themoviedb.org"
     "image.tmdb.org"
     "raw.githubusercontent.com"
+    "seadex.moe"
     "api.torbox.app"
     "search-api.torbox.app"
     "torrentio.strem.fun"

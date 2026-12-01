@@ -10,6 +10,7 @@ mod nzb;
 mod nzb_keys;
 mod pick;
 mod resolve;
+pub mod seadex;
 mod search;
 mod select;
 mod stremio;

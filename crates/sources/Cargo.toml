@@ -13,6 +13,7 @@ crabby-parse.workspace = true
 crabby-store.workspace = true
 crabby-trash.workspace = true
 crabby-usenet.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

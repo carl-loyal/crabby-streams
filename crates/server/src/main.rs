@@ -23,10 +23,12 @@ mod web;
 mod webui;
 
 use std::error::Error;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::Router;
 use axum::extract::State;
@@ -39,6 +41,7 @@ use crabby_meta::{
     WarmedReleases, save_mapping,
 };
 use crabby_sources::Resolver;
+use crabby_sources::seadex::{self, Index, SeaDex};
 use crabby_store::Store;
 use crabby_usenet::{NewsServer, Pool};
 use tokio::signal::unix::{SignalKind, signal};
@@ -59,6 +62,7 @@ const BYTES_PER_MEGABYTE: u64 = 1024 * 1024;
 const DATABASE_FILE: &str = "state.sqlite";
 const METADATA_CACHE_FILE: &str = "metadata-cache.json";
 const MAPPING_FILE: &str = "anime-mapping.json";
+const SEADEX_FILE: &str = "seadex.json";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const FIRST_METADATA_RETRY: Duration = Duration::from_secs(30);
 const FIRST_UNREACHABLE_RETRY: Duration = Duration::from_secs(5);
@@ -421,6 +425,100 @@ async fn refresh_mapping<S: Source>(
     }
 }
 
+fn read_seadex(path: &Path) -> io::Result<(Index, i64)> {
+    let file = fs::metadata(path)?;
+    if file.len() > seadex::MAX_SAVED_BYTES {
+        return Err(io::Error::other(format!(
+            "the file is too large: {} bytes",
+            file.len()
+        )));
+    }
+    let modified = file
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |age| i64::try_from(age.as_secs()).unwrap_or(i64::MAX));
+    let index = Index::parse(&fs::read(path)?).map_err(io::Error::other)?;
+    Ok((index, modified))
+}
+
+async fn load_seadex(picks: &SeaDex, path: PathBuf) -> Option<Duration> {
+    let refresh = crabby_config::seadex::REFRESH;
+    match tokio::task::spawn_blocking(move || read_seadex(&path)).await {
+        Ok(Ok((index, modified))) if !index.is_empty() => {
+            eprintln!(
+                "{NAME}: loaded the saved SeaDex data with {} entries",
+                index.len()
+            );
+            picks.replace(index);
+            let due = modified.saturating_add(i64::try_from(refresh.as_secs()).unwrap_or(i64::MAX));
+            let wait = seconds_until(due, web::now(), refresh);
+            eprintln!(
+                "{NAME}: the saved SeaDex data is used until the refresh in {} seconds",
+                wait.as_secs()
+            );
+            Some(wait)
+        }
+        Ok(Ok(_)) => None,
+        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
+        Ok(Err(error)) => {
+            eprintln!("{NAME}: the saved SeaDex data cannot be loaded: {error}");
+            None
+        }
+        Err(error) => {
+            eprintln!("{NAME}: the SeaDex load stopped: {error}");
+            None
+        }
+    }
+}
+
+async fn refresh_seadex<H: crabby_sources::Http>(picks: &SeaDex, http: &H, path: &Path) -> Refresh {
+    match picks.refresh(http).await {
+        Ok(fetched) => {
+            eprintln!(
+                "{NAME}: SeaDex has {} entries with {} releases",
+                fetched.entries, fetched.torrents
+            );
+            let path = path.to_owned();
+            match tokio::task::spawn_blocking(move || save_mapping(&path, &fetched.bytes)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("{NAME}: the SeaDex data cannot be saved: {error}"),
+                Err(error) => eprintln!("{NAME}: the SeaDex save stopped: {error}"),
+            }
+            Refresh::Done
+        }
+        Err(error) => {
+            eprintln!("{NAME}: the SeaDex refresh failed: {error}");
+            if matches!(
+                error,
+                crabby_sources::Error::Transport(_) | crabby_sources::Error::Timeout
+            ) {
+                Refresh::Unreachable
+            } else {
+                Refresh::Failed
+            }
+        }
+    }
+}
+
+async fn seadex_loop<H: crabby_sources::Http>(
+    picks: Arc<SeaDex>,
+    http: Arc<H>,
+    path: PathBuf,
+    first: Duration,
+) {
+    let refresh = crabby_config::seadex::REFRESH;
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + first, refresh);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut retry = Backoff::new(refresh);
+    loop {
+        interval.tick().await;
+        let refreshed = refresh_seadex(&picks, http.as_ref(), &path).await;
+        if let Some(wait) = retry.next(refreshed) {
+            interval.reset_after(wait);
+        }
+    }
+}
+
 async fn refresh_libraries<S: Source>(
     meta: &Meta<S>,
     store: &Store,
@@ -635,6 +733,15 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
         credentials.torbox_api_key,
         credentials.indexer_keys,
     )?);
+    let picks = Arc::new(SeaDex::default());
+    let seadex_file = state.join(SEADEX_FILE);
+    let saved_seadex = load_seadex(&picks, seadex_file.clone()).await;
+    let curator = tokio::spawn(seadex_loop(
+        Arc::clone(&picks),
+        Arc::clone(&sources),
+        seadex_file,
+        saved_seadex.unwrap_or(Duration::ZERO),
+    ));
     let resolver = Resolver::new(Arc::clone(&sources), Arc::clone(&store));
     let resolver = Arc::new(match credentials.nntp {
         Some(login) if usenet::DIRECT_STREAMING => resolver.with_direct(Arc::new(Pool::new(
@@ -710,6 +817,7 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
     }
     signals.abort();
     mapper.abort();
+    curator.abort();
     maintainer.abort();
     cleaner.abort();
     let (refreshed, settled) = tokio::join!(
@@ -725,6 +833,7 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
     }
     let _ = stocker.await;
     let _ = mapper.await;
+    let _ = curator.await;
     let _ = maintainer.await;
     let _ = cleaner.await;
     drop(resolver);

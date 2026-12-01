@@ -503,6 +503,14 @@ fn check_metadata(problems: &mut Problems, settings: &Settings) {
         "must contain TMDB keyword IDs",
     );
 
+    let seadex = &settings.seadex;
+    problems.outbound_url("seadex.api-url", &seadex.api_url);
+    problems.bounded(
+        "seadex.refresh-hours",
+        seadex.refresh_hours,
+        MAX_REFRESH_HOURS,
+    );
+
     let library = &settings.library;
     problems.bounded("library.item-cap", library.item_cap, MAX_LIBRARY_ITEMS);
     problems.bounded(

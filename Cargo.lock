@@ -368,6 +368,7 @@ dependencies = [
  "crabby-store",
  "crabby-trash",
  "crabby-usenet",
+ "serde",
  "serde_json",
  "tokio",
 ]

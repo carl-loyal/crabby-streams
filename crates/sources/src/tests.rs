@@ -2629,3 +2629,142 @@ impl Http for Refusing {
         Err(Error::Quota)
     }
 }
+
+const SEADEX_ANILIST: u32 = 21;
+const SEADEX_OTHER_ANILIST: u32 = 22;
+const SEADEX_FIRST_FILLER: u32 = 1000;
+const SEADEX_PAGE_ENTRIES: usize = 500;
+const SEADEX_EPISODE_BYTES: u64 = 1_000_000_000;
+
+fn seadex_torrent(hash: &str, group: &str, best: bool, tags: &[&str]) -> Value {
+    json!({
+        "infoHash": hash,
+        "isBest": best,
+        "dualAudio": !best,
+        "releaseGroup": group,
+        "tags": tags,
+        "files": [
+            {"name": format!("[{group}] Show - 01 (BD 1080p).mkv"), "length": SEADEX_EPISODE_BYTES},
+            {"name": format!("[{group}] Show - 02 (BD 1080p).mkv"), "length": SEADEX_EPISODE_BYTES},
+        ],
+    })
+}
+
+fn seadex_entry(anilist: u32, torrents: Vec<Value>) -> Value {
+    json!({"alID": anilist, "expand": {"trs": torrents}})
+}
+
+fn seadex_page(entries: Vec<Value>) -> String {
+    json!({
+        "page": 1,
+        "perPage": SEADEX_PAGE_ENTRIES,
+        "totalItems": -1,
+        "totalPages": -1,
+        "items": entries,
+    })
+    .to_string()
+}
+
+fn seadex_entries() -> Vec<Value> {
+    vec![
+        seadex_entry(
+            SEADEX_ANILIST,
+            vec![
+                seadex_torrent(HASH, "Best", true, &[]),
+                seadex_torrent("<redacted>", "Private", true, &[]),
+                seadex_torrent(OTHER_HASH, "Broken", false, &["Broken"]),
+                seadex_torrent(OTHER_HASH, "Alternative", false, &["VFR"]),
+            ],
+        ),
+        seadex_entry(
+            SEADEX_OTHER_ANILIST,
+            vec![seadex_torrent("<redacted>", "Only", true, &["Broken"])],
+        ),
+    ]
+}
+
+fn seadex_index() -> seadex::Index {
+    let page = seadex_page(seadex_entries());
+    seadex::Index::parse(format!("[{page}]").as_bytes()).expect("an index")
+}
+
+#[test]
+fn seadex_keeps_each_release_that_is_not_broken() {
+    let index = seadex_index();
+    assert_eq!(index.len(), 1);
+    assert_eq!(index.torrents(), 3);
+    let torrents = index.get(SEADEX_ANILIST).expect("the entry");
+    let groups: Vec<&str> = torrents
+        .iter()
+        .map(|torrent| torrent.group.as_str())
+        .collect();
+    assert_eq!(groups, ["Best", "Private", "Alternative"]);
+    assert_eq!(torrents[0].hash, InfoHash::parse(HASH));
+    assert!(torrents[0].best && !torrents[0].dual_audio);
+    assert_eq!(torrents[1].hash, None);
+    assert!(!torrents[2].best && torrents[2].dual_audio);
+    assert_eq!(torrents[0].size(), 2 * SEADEX_EPISODE_BYTES);
+    assert!(index.get(SEADEX_OTHER_ANILIST).is_none());
+}
+
+#[tokio::test]
+async fn seadex_reads_pages_until_a_page_is_not_full() {
+    let fillers = u32::try_from(SEADEX_PAGE_ENTRIES).expect("a count");
+    let mut full: Vec<Value> = (SEADEX_FIRST_FILLER..SEADEX_FIRST_FILLER + fillers)
+        .map(|anilist| seadex_entry(anilist, vec![seadex_torrent(HASH, "Group", true, &[])]))
+        .collect();
+    full[0] = seadex_entries().remove(0);
+    let first = seadex_page(full);
+    let second = seadex_page(vec![seadex_entries().remove(1)]);
+    let mock = Mock::new(move |call| {
+        assert_eq!(call.route, Route::Public);
+        assert!(
+            call.url.ends_with("/collections/entries/records"),
+            "{}",
+            call.url
+        );
+        assert_eq!(parameter(call, "expand"), Some("trs"));
+        match parameter(call, "page") {
+            Some("1") => reply(200, first.clone()),
+            Some("2") => reply(200, second.clone()),
+            other => panic!("an unexpected page {other:?}"),
+        }
+    });
+    let picks = seadex::SeaDex::default();
+    let fetched = picks.refresh(mock.as_ref()).await.expect("the data");
+    assert_eq!(mock.calls().len(), 2);
+    assert_eq!(fetched.entries, SEADEX_PAGE_ENTRIES);
+    let saved = seadex::Index::parse(&fetched.bytes).expect("the saved data");
+    assert_eq!(saved.len(), fetched.entries);
+    assert_eq!(saved.torrents(), fetched.torrents);
+    assert_eq!(
+        picks
+            .torrents(SEADEX_ANILIST)
+            .map(|torrents| torrents.len()),
+        Some(3)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_seadex_refresh_keeps_the_known_data() {
+    let picks = seadex::SeaDex::default();
+    picks.replace(seadex_index());
+    for (status, body, error) in [
+        (503, String::new(), Error::Status(503)),
+        (429, String::new(), Error::RateLimited),
+        (
+            200,
+            "not json".to_owned(),
+            Error::Malformed("the SeaDex page is not valid JSON"),
+        ),
+        (
+            200,
+            seadex_page(Vec::new()),
+            Error::Malformed("SeaDex has no entries"),
+        ),
+    ] {
+        let mock = Mock::new(move |_| reply(status, body.clone()));
+        assert_eq!(picks.refresh(mock.as_ref()).await.map(|_| ()), Err(error));
+        assert!(picks.torrents(SEADEX_ANILIST).is_some());
+    }
+}

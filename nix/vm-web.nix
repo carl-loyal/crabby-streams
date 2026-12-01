@@ -158,6 +158,9 @@ let
         CDN_PATH = "/movie.mkv"
         GENRE = {"id": 878, "name": "Science Fiction"}
         MAPPING = [{"type": "TV", "anidb_id": 1, "anilist_id": 10, "themoviedb_id": {"tv": 100}}]
+        SEADEX_FILES = [{"name": "[Group] Show - 01.mkv", "length": 1}]
+        SEADEX_RELEASE = {"infoHash": "<redacted>", "isBest": True, "dualAudio": False, "releaseGroup": "Group", "tags": [], "files": SEADEX_FILES}
+        SEADEX = {"items": [{"alID": 10, "expand": {"trs": [SEADEX_RELEASE]}}]}
         EMPTY_PAGE = {"page": 1, "results": [], "total_pages": 1, "total_results": 0}
         POSTER = "/vmposter.png"
         POSTER_WIDTH = 2
@@ -401,6 +404,8 @@ let
                 return addon(path)
             if host == "raw.githubusercontent.com":
                 return 200, MAPPING
+            if host == "seadex.moe" and path == "/api/collections/entries/records":
+                return 200, SEADEX
             return 404, {}
 
 
@@ -889,10 +894,10 @@ in
     owners = {"tmdb": {"api.themoviedb.org"}, "torbox": {"api.torbox.app", "search-api.torbox.app"},
               "oidc": {"idm.example.org"}, "oidc-issued": {"idm.example.org"}}
     public = {"torrentio.strem.fun", "image.tmdb.org", "raw.githubusercontent.com",
-              "api.theintrodb.org", "${cdnHost}"}
+              "api.theintrodb.org", "seadex.moe", "${cdnHost}"}
     metadata_persona = {"api.themoviedb.org"}
     server_persona = {"image.tmdb.org", "raw.githubusercontent.com", "idm.example.org", "api.theintrodb.org"}
-    browser_persona = {"torrentio.strem.fun", "api.torbox.app", "${cdnHost}"}
+    browser_persona = {"torrentio.strem.fun", "api.torbox.app", "seadex.moe", "${cdnHost}"}
     indexer_persona = {"search-api.torbox.app"}
     client_headers = ("cookie", "x-forwarded", "x-real-ip", "x-client-ip", "true-client-ip", "forwarded", "via",
                       "referer", "origin", "x-emby", "x-mediabrowser")
@@ -906,7 +911,7 @@ in
     ]
     hosts = {record["request"]["host"] for record in records}
     for expected in ["idm.example.org", "api.themoviedb.org", "api.torbox.app", "torrentio.strem.fun",
-                     "image.tmdb.org", "raw.githubusercontent.com", "${cdnHost}"]:
+                     "image.tmdb.org", "raw.githubusercontent.com", "seadex.moe", "${cdnHost}"]:
         assert expected in hosts, (expected, hosts)
     assert any(record["request"]["host"] == "image.tmdb.org" and record["request"]["path"].endswith("/vmposter.png")
                for record in records), "the server did not get the poster"
