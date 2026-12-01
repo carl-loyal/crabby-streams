@@ -984,6 +984,7 @@ async fn an_owned_torrent_is_reused_and_kept() {
         .expect("a link");
     assert_eq!(link.url, "https://cdn.example.org/owned");
     assert_eq!(mock.count("createtorrent"), 0);
+    assert_eq!(mock.count("torrents/mylist"), 1);
     assert!(
         store
             .added_download(DownloadKind::Torrent, 5)
@@ -991,6 +992,37 @@ async fn an_owned_torrent_is_reused_and_kept() {
             .is_none()
     );
     assert_eq!(resolver.remove_idle(NOW * 2).await, Ok(0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_download_list_is_read_again() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        if call.url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            data(
+                json!([{"id": 5, "hash": HASH, "download_finished": true, "files": torrent_files()}]),
+            )
+        } else if call.url.ends_with("torrents/mylist") {
+            data(
+                json!({"id": 5, "hash": HASH, "download_finished": true, "files": torrent_files()}),
+            )
+        } else if call.url.ends_with("requestdl") {
+            data(json!("https://cdn.example.org/owned"))
+        } else if call.url.ends_with("checkcached") {
+            data(json!([]))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store());
+    let mut releases = vec![found("Show", Identity::Torrent(hash()))];
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    tokio::time::advance(Duration::from_secs(31)).await;
+    resolver
+        .resolve(&releases[0], Wanted::Movie, NOW)
+        .await
+        .expect("a link");
+    assert_eq!(mock.count("torrents/mylist"), 2);
 }
 
 #[tokio::test]

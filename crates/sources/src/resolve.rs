@@ -28,6 +28,12 @@ const SECONDS_PER_HOUR: i64 = 60 * 60;
 pub(crate) const TOUCH_RETRY_SECONDS: i64 = 6 * SECONDS_PER_HOUR;
 pub(crate) const UNFINISHED_HOLD_SECONDS: i64 = 24 * SECONDS_PER_HOUR;
 const MAX_TOUCHED: usize = 4096;
+const LISTING_REUSE: Duration = Duration::from_secs(30);
+
+struct Listing {
+    at: Instant,
+    downloads: Arc<[Download]>,
+}
 
 pub enum Resolved<C: Connect> {
     Link(Link),
@@ -64,6 +70,7 @@ pub struct Resolver<H, C: Connect = NewsServer> {
     links: Links,
     nzb_keys: NzbKeys,
     touched: Mutex<HashMap<Identity, i64>>,
+    listings: Mutex<HashMap<DownloadKind, Listing>>,
     poll: Duration,
     direct: Option<Arc<Pool<C>>>,
 }
@@ -77,6 +84,7 @@ impl<H: Http> Resolver<H> {
             links: Links::new(cache::LINK_ENTRIES),
             nzb_keys: NzbKeys::default(),
             touched: Mutex::new(HashMap::new()),
+            listings: Mutex::new(HashMap::new()),
             poll: POLL_INTERVAL,
             direct: None,
         }
@@ -96,6 +104,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             links: self.links,
             nzb_keys: self.nzb_keys,
             touched: self.touched,
+            listings: self.listings,
             poll: self.poll,
             direct: Some(pool),
         }
@@ -103,6 +112,43 @@ impl<H: Http, C: Connect> Resolver<H, C> {
 
     pub const fn streams_usenet(&self) -> bool {
         self.direct.is_some()
+    }
+
+    fn fresh_listing(&self, kind: DownloadKind) -> Option<Arc<[Download]>> {
+        let listings = self.listings.lock().unwrap_or_else(PoisonError::into_inner);
+        listings
+            .get(&kind)
+            .filter(|listing| listing.at.elapsed() < LISTING_REUSE)
+            .map(|listing| Arc::clone(&listing.downloads))
+    }
+
+    async fn refreshed_listing(&self, kind: DownloadKind) -> Result<Arc<[Download]>, Error> {
+        let downloads: Arc<[Download]> = self.torbox.downloads(kind).await?.into();
+        self.listings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                kind,
+                Listing {
+                    at: Instant::now(),
+                    downloads: Arc::clone(&downloads),
+                },
+            );
+        Ok(downloads)
+    }
+
+    async fn listing(&self, kind: DownloadKind) -> Result<Arc<[Download]>, Error> {
+        match self.fresh_listing(kind) {
+            Some(downloads) => Ok(downloads),
+            None => self.refreshed_listing(kind).await,
+        }
+    }
+
+    fn forget_listing(&self, kind: DownloadKind) {
+        self.listings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&kind);
     }
 
     pub async fn mark_cached(&self, found: &mut [Found]) -> Result<(), Error> {
@@ -130,10 +176,10 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         }
         let mut result = Ok(());
         if !owned.is_empty() {
-            match self.torbox.downloads(DownloadKind::Usenet).await {
+            match self.listing(DownloadKind::Usenet).await {
                 Ok(downloads) => {
                     let ready: HashSet<i64> = downloads
-                        .into_iter()
+                        .iter()
                         .filter(|download| download.ready)
                         .map(|download| download.id)
                         .collect();
@@ -176,18 +222,20 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         if hashes.is_empty() {
             return Ok(());
         }
-        let cached = self.torbox.cached(&hashes).await?;
-        let owned: HashSet<String> = self
-            .torbox
-            .downloads(DownloadKind::Torrent)
-            .await?
-            .into_iter()
+        let (cached, listing) = tokio::join!(
+            self.torbox.cached(&hashes),
+            self.listing(DownloadKind::Torrent)
+        );
+        let cached = cached?;
+        let listing = listing?;
+        let owned: HashSet<&str> = listing
+            .iter()
             .filter(|download| download.ready)
-            .map(|download| download.hash)
+            .map(|download| download.hash.as_str())
             .collect();
         for item in found {
             if let Identity::Torrent(hash) = item.identity
-                && (cached.contains_key(&hash) || owned.contains(&hash.hex()))
+                && (cached.contains_key(&hash) || owned.contains(hash.hex().as_str()))
             {
                 item.cached = true;
             }
@@ -259,14 +307,25 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             .await?)
     }
 
-    async fn owned(&self, hex: &str) -> Result<Option<i64>, Error> {
-        Ok(self
-            .torbox
-            .downloads(DownloadKind::Torrent)
-            .await?
-            .into_iter()
+    fn owned_in(downloads: &[Download], hex: &str) -> Option<i64> {
+        downloads
+            .iter()
             .find(|download| download.hash == hex)
-            .map(|download| download.id))
+            .map(|download| download.id)
+    }
+
+    async fn owned(&self, hex: &str) -> Result<Option<i64>, Error> {
+        Ok(Self::owned_in(
+            &self.listing(DownloadKind::Torrent).await?,
+            hex,
+        ))
+    }
+
+    async fn owned_now(&self, hex: &str) -> Result<Option<i64>, Error> {
+        Ok(Self::owned_in(
+            &self.refreshed_listing(DownloadKind::Torrent).await?,
+            hex,
+        ))
     }
 
     async fn adopt(&self, hex: &str, id: i64, now: i64) -> Result<i64, Error> {
@@ -288,10 +347,12 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         if let Some(id) = self.owned(&hex).await? {
             return self.adopt(&hex, id, now).await;
         }
-        let id = match self.torbox.create_torrent(hash, cached).await {
+        let created = self.torbox.create_torrent(hash, cached).await;
+        self.forget_listing(DownloadKind::Torrent);
+        let id = match created {
             Ok(id) => id,
             Err(error) if TorBox::<H>::is_duplicate(&error) => {
-                let id = self.owned(&hex).await?.ok_or(error)?;
+                let id = self.owned_now(&hex).await?.ok_or(error)?;
                 return self.adopt(&hex, id, now).await;
             }
             Err(Error::Queued(queued)) => {
@@ -456,6 +517,14 @@ impl<H: Http, C: Connect> Resolver<H, C> {
     }
 
     async fn ready(&self, kind: DownloadKind, id: i64, wait: Duration) -> Result<Download, Error> {
+        if let Some(listed) = self.fresh_listing(kind).and_then(|downloads| {
+            downloads
+                .iter()
+                .find(|download| download.id == id && download.ready && !download.failed)
+                .cloned()
+        }) {
+            return Ok(listed);
+        }
         let until = Instant::now() + wait;
         loop {
             match self.torbox.download(kind, id).await? {
