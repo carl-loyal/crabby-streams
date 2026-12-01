@@ -166,6 +166,7 @@ pub struct Clips {
     slow: AtomicBool,
     stalled: AtomicBool,
     slow_link: AtomicBool,
+    links_finished: AtomicUsize,
     better: AtomicBool,
     negative: AtomicBool,
     bare: AtomicBool,
@@ -279,6 +280,7 @@ impl Releases for Clips {
         }
         if found.title == SLOW_LINK {
             tokio::time::sleep(SLOW_LINK_DELAY).await;
+            self.links_finished.fetch_add(1, Ordering::SeqCst);
         }
         let gone = found.title == EXPIRING
             && self.vanishing.load(Ordering::SeqCst)
@@ -1256,7 +1258,7 @@ async fn a_stalled_release_does_not_hold_back_the_next_cached_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_release_that_loses_a_hedge_is_tried_last() {
+async fn a_release_that_loses_a_hedge_stops_and_is_tried_last() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
     releases.slow_link.store(true, Ordering::SeqCst);
@@ -1276,6 +1278,8 @@ async fn a_release_that_loses_a_hedge_is_tried_last() {
         .collect();
     assert_eq!(candidates, [SPARE, SLOW_LINK]);
     assert!(play.opened.is_claimed());
+    tokio::time::sleep(SLOW_LINK_DELAY + POLL_PAUSE).await;
+    assert_eq!(releases.links_finished.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
