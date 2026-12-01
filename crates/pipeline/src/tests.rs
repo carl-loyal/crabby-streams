@@ -22,6 +22,8 @@ const SMALL_WINDOW: u64 = 1_000;
 const LARGE_WINDOW: u64 = 1 << 20;
 const SETTLE: Duration = Duration::from_millis(100);
 const SPAN_BUDGET: u64 = 4_096;
+const SLOW_TAIL: Duration = Duration::from_millis(200);
+const STALLED_TAIL: Duration = Duration::from_secs(20);
 const RAMP_FIRST_BYTES: u64 = 1_000;
 const RAMP_PART_BYTES: u64 = 1_000;
 const RAMP_PARALLEL: usize = 4;
@@ -45,6 +47,7 @@ impl Drop for Guard {
 struct Memory {
     data: Bytes,
     stall: bool,
+    slow_from: Option<(u64, Duration)>,
     sent: AtomicU64,
     dropped: Arc<AtomicBool>,
     requests: Mutex<Vec<(u64, u64)>>,
@@ -76,6 +79,11 @@ impl Upstream for Memory {
         let _guard = Guard(Arc::clone(&self.dropped));
         if self.stall {
             std::future::pending::<()>().await;
+        }
+        if let Some((from, delay)) = self.slow_from
+            && sink.offset() >= from
+        {
+            tokio::time::sleep(delay).await;
         }
         while sink.offset() < end {
             let at = usize::try_from(sink.offset()).expect("an offset");
@@ -629,7 +637,11 @@ async fn a_panicked_flight_runs_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prefetched_tail_keeps_the_head_feed() {
     let data = pattern(FILE_BYTES);
-    let upstream = Memory::new(data.clone());
+    let upstream = Arc::new(Memory {
+        data: data.clone(),
+        slow_from: Some((9_700, SLOW_TAIL)),
+        ..Memory::default()
+    });
     let spans = Arc::new(Spans::new(SPAN_BUDGET));
     let stop = Stop::new();
     let mut probe = reader(&upstream, &spans, &stop)
@@ -656,8 +668,37 @@ async fn a_prefetched_tail_keeps_the_head_feed() {
         .iter()
         .map(|&(start, _)| start)
         .collect();
-    assert!(starts.contains(&9_700));
+    assert_eq!(starts.iter().filter(|&&start| start == 9_700).count(), 1);
     assert!(starts.iter().all(|&start| start == 0 || start == 9_700));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_the_wait_for_the_tail() {
+    let upstream = Arc::new(Memory {
+        data: pattern(FILE_BYTES),
+        slow_from: Some((9_700, STALLED_TAIL)),
+        ..Memory::default()
+    });
+    let spans = Arc::new(Spans::new(SPAN_BUDGET));
+    let stop = Stop::new();
+    let mut probe = reader(&upstream, &spans, &stop)
+        .recording()
+        .prefetching(300);
+    let stopper = Arc::clone(&stop);
+    tokio::spawn(async move {
+        tokio::time::sleep(SETTLE).await;
+        stopper.stop();
+    });
+    let started = std::time::Instant::now();
+    let read = tokio::task::spawn_blocking(move || {
+        probe.seek(SeekFrom::End(-300)).expect("a seek");
+        let mut index = Vec::new();
+        probe.read_to_end(&mut index)
+    })
+    .await
+    .expect("the probe");
+    assert!(read.is_err());
+    assert!(started.elapsed() < STALLED_TAIL / 2);
 }
 
 #[test]
@@ -672,7 +713,7 @@ fn a_small_file_has_no_tail_prefetch() {
         runtime.handle().clone(),
     )
     .prefetching(FILE_BYTES as u64 / 2 + 1);
-    runtime.block_on(tokio::task::yield_now());
+    runtime.block_on(async { tokio::time::sleep(SETTLE).await });
     assert!(upstream.requests().is_empty());
 }
 
