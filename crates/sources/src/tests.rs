@@ -1490,7 +1490,8 @@ async fn an_hourly_limit_with_no_creates_left_holds_only_the_uncached_creates() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_spent_window_waits_at_least_a_second_and_a_window_without_a_retry_time() {
+async fn a_spent_window_or_a_429_waits_at_least_a_second_and_a_missing_retry_time_waits_the_window()
+{
     const SHORTEST: Duration = Duration::from_secs(1);
     let answers = Arc::new(Mutex::new(vec![
         (200, None, None),
@@ -1546,6 +1547,45 @@ async fn a_spent_window_waits_at_least_a_second_and_a_window_without_a_retry_tim
         started.elapsed(),
         SHORTEST * 2 + Duration::from_secs(torbox::RATE_WINDOW_SECONDS)
     );
+    assert_eq!(mock.count("checkcached"), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_reset_holds_its_endpoint_and_a_far_one_holds_nothing_there() {
+    const SKEWED: Duration = Duration::from_secs(torbox::RATE_WINDOW_SECONDS + 1);
+    const FAR: Duration = Duration::from_secs(3 * torbox::RATE_WINDOW_SECONDS);
+    let waits = Arc::new(Mutex::new(vec![None, Some(FAR), None, Some(SKEWED)]));
+    let mock = Mock::new(move |_| {
+        let wait = waits.lock().expect("waits").pop().expect("a wait");
+        Reply {
+            retry_after: wait,
+            remaining: wait.map(|_| 0),
+            ..data(json!([]))
+        }
+    });
+    let client = TorBox::new(Arc::clone(&mock));
+    let started = tokio::time::Instant::now();
+    for _ in 0..2 {
+        assert!(
+            client
+                .cached(&[hash()])
+                .await
+                .expect("an answer")
+                .is_empty()
+        );
+    }
+    assert_eq!(started.elapsed(), SKEWED);
+    for _ in 0..2 {
+        assert!(
+            client
+                .cached(&[hash()])
+                .await
+                .expect("an answer")
+                .is_empty()
+        );
+    }
+    assert_eq!(started.elapsed(), SKEWED);
+    assert_eq!(mock.count("checkcached"), 4);
 }
 
 #[test]

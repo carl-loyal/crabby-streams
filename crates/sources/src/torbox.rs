@@ -20,6 +20,7 @@ const RATE_WINDOW: Duration = Duration::from_secs(torbox::RATE_WINDOW_SECONDS);
 const DEFAULT_RETRY_AFTER: Duration = RATE_WINDOW;
 const EXHAUSTED: u32 = 0;
 const SHORTEST_RETRY_WAIT: Duration = Duration::from_secs(1);
+const RESET_SKEW: Duration = Duration::from_secs(2);
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 const TOO_MANY_REQUESTS: u16 = 429;
 const NOT_FOUND: u16 = 404;
@@ -133,7 +134,7 @@ fn pause(general: &RateLimiter, extra: Option<&RateLimiter>, wait: Duration) {
 
 fn spent(general: &RateLimiter, extra: Option<&RateLimiter>, wait: Duration) {
     let wait = wait.max(SHORTEST_RETRY_WAIT);
-    if wait <= RATE_WINDOW {
+    if wait <= RATE_WINDOW + RESET_SKEW {
         general.block_for(wait);
     } else if let Some(extra) = extra {
         extra.block_for(wait.min(LONGEST_BLOCK));
