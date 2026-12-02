@@ -31,7 +31,8 @@ const MAX_NNTP_CONNECTIONS: u64 = 100;
 const TORBOX_CONNECTION_LIMIT: u64 = 10;
 const SOCKETS_PER_CDN_LANE: u64 = 2;
 const MAX_CDN_CONNECTIONS: u64 = TORBOX_CONNECTION_LIMIT / SOCKETS_PER_CDN_LANE;
-const MAX_TORBOX_REQUESTS_PER_MINUTE: u64 = 300;
+const MAX_TORBOX_REQUESTS_PER_WINDOW: u64 = 300;
+const TORBOX_RATE_WINDOW_SECONDS: std::ops::RangeInclusive<u64> = 61..=3600;
 const MAX_TORBOX_CREATES_PER_HOUR: u64 = 60;
 const MAX_TMDB_REQUESTS_PER_SECOND: u64 = 50;
 const MAX_ADDON_PATH_SEGMENT: usize = 24;
@@ -623,9 +624,18 @@ fn check_torbox(problems: &mut Problems, settings: &Settings) {
         );
     }
     problems.bounded(
-        "torbox.requests-per-minute",
-        torbox.requests_per_minute,
-        MAX_TORBOX_REQUESTS_PER_MINUTE,
+        "torbox.requests-per-window",
+        torbox.requests_per_window,
+        MAX_TORBOX_REQUESTS_PER_WINDOW,
+    );
+    problems.require(
+        TORBOX_RATE_WINDOW_SECONDS.contains(&torbox.rate_window_seconds),
+        "torbox.rate-window-seconds",
+        format!(
+            "must be from {} to {}",
+            TORBOX_RATE_WINDOW_SECONDS.start(),
+            TORBOX_RATE_WINDOW_SECONDS.end()
+        ),
     );
     problems.bounded(
         "torbox.uncached-creates-per-hour",

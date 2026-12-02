@@ -16,7 +16,9 @@ use crate::multipart::Form;
 
 const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ATTEMPTS: usize = 3;
-const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
+const RATE_WINDOW: Duration = Duration::from_secs(torbox::RATE_WINDOW_SECONDS);
+const DEFAULT_RETRY_AFTER: Duration = RATE_WINDOW;
+const EXHAUSTED: u32 = 0;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 const TOO_MANY_REQUESTS: u16 = 429;
 const NOT_FOUND: u16 = 404;
@@ -118,6 +120,16 @@ fn limiter(capacity: u32, period: Duration) -> RateLimiter {
     RateLimiter::new(NonZeroU32::new(capacity).unwrap_or(NonZeroU32::MIN), period)
 }
 
+fn pause(general: &RateLimiter, extra: Option<&RateLimiter>, wait: Duration) {
+    match extra {
+        Some(extra) => {
+            extra.block_for(wait.min(LONGEST_BLOCK));
+            general.block_for(wait.min(MAX_RETRY_WAIT));
+        }
+        None => general.block_for(wait.min(LONGEST_BLOCK)),
+    }
+}
+
 fn text(value: &Value, name: &str) -> String {
     value
         .get(name)
@@ -195,11 +207,10 @@ pub struct TorBox<H> {
 
 impl<H: Http> TorBox<H> {
     pub fn new(http: Arc<H>) -> Self {
-        const MINUTE: Duration = Duration::from_secs(60);
         const HOUR: Duration = Duration::from_secs(3600);
         Self {
             http,
-            endpoints: std::array::from_fn(|_| limiter(torbox::REQUESTS_PER_MINUTE, MINUTE)),
+            endpoints: std::array::from_fn(|_| limiter(torbox::REQUESTS_PER_WINDOW, RATE_WINDOW)),
             uncached: limiter(torbox::UNCACHED_CREATES_PER_HOUR, HOUR),
             usenet: limiter(torbox::UNCACHED_CREATES_PER_HOUR, HOUR),
         }
@@ -218,19 +229,16 @@ impl<H: Http> TorBox<H> {
                 None => general.acquire().await,
             }
             let reply = self.http.send(call.clone()).await?;
+            let wait = reply.retry_after.unwrap_or(DEFAULT_RETRY_AFTER);
             if reply.status == TOO_MANY_REQUESTS {
-                let wait = reply.retry_after.unwrap_or(DEFAULT_RETRY_AFTER);
-                match extra {
-                    Some(extra) => {
-                        extra.block_for(wait.min(LONGEST_BLOCK));
-                        general.block_for(wait.min(MAX_RETRY_WAIT));
-                    }
-                    None => general.block_for(wait.min(LONGEST_BLOCK)),
-                }
+                pause(general, extra, wait);
                 if wait > MAX_RETRY_WAIT {
                     return Err(Error::RateLimited);
                 }
                 continue;
+            }
+            if reply.remaining == Some(EXHAUSTED) {
+                pause(general, extra, wait);
             }
             return envelope(reply.status, &reply.body);
         }

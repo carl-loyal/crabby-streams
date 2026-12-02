@@ -11,6 +11,7 @@ use crate::limits::{self, Limits};
 
 const TOKEN_PARAMETER: &str = "token";
 const SEARCH_KEY_PARAMETER: &str = "apikey";
+const REMAINING_HEADER: &str = "x-ratelimit-remaining";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
@@ -86,6 +87,7 @@ impl Call {
 pub struct Reply {
     pub status: u16,
     pub retry_after: Option<Duration>,
+    pub remaining: Option<u32>,
     pub body: Bytes,
 }
 
@@ -172,6 +174,11 @@ impl Http for Live {
         let response = request.send().await.map_err(transport)?;
         let status = response.status().as_u16();
         let retry_after = retry_after(response.headers(), SystemTime::now());
+        let remaining = response
+            .headers()
+            .get(REMAINING_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse().ok());
         let body = response
             .bytes_limited(call.limit)
             .await
@@ -179,6 +186,7 @@ impl Http for Live {
         Ok(Reply {
             status,
             retry_after,
+            remaining,
             body,
         })
     }

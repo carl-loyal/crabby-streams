@@ -81,6 +81,7 @@ fn reply(status: u16, body: impl Into<String>) -> Reply {
     Reply {
         status,
         retry_after: None,
+        remaining: None,
         body: Bytes::from(body.into()),
     }
 }
@@ -755,6 +756,7 @@ async fn torbox_checks_in_batches_and_waits_on_429() {
             return Reply {
                 status: 429,
                 retry_after: Some(Duration::from_secs(2)),
+                remaining: None,
                 body: Bytes::from_static(b"{\"success\":false,\"error\":\"RATE_LIMIT_EXCEEDED\"}"),
             };
         }
@@ -1373,6 +1375,7 @@ async fn a_huge_retry_after_gives_up_without_a_panic() {
     let mock = Mock::new(|_| Reply {
         status: 429,
         retry_after: Some(Duration::from_secs(u64::MAX)),
+        remaining: None,
         body: Bytes::new(),
     });
     let client = TorBox::new(Arc::clone(&mock));
@@ -1395,6 +1398,7 @@ async fn a_limited_torbox_endpoint_does_not_hold_back_the_others() {
             Reply {
                 status: 429,
                 retry_after: Some(LIMITED_FOR),
+                remaining: None,
                 body: Bytes::new(),
             }
         } else {
@@ -1410,6 +1414,50 @@ async fn a_limited_torbox_endpoint_does_not_hold_back_the_others() {
     );
     assert!(started.elapsed() < LIMITED_FOR);
     assert_eq!(mock.count("torrents/requestdl"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_with_no_requests_left_waits_for_its_reset() {
+    const RESET_IN: Duration = Duration::from_secs(7);
+    const LINK: &str = "https://cdn.example/file";
+    let mock = Mock::new(|call| {
+        if call.url.ends_with("checkcached") {
+            Reply {
+                status: 200,
+                retry_after: Some(RESET_IN),
+                remaining: Some(0),
+                body: Bytes::from(
+                    json!({"success": true, "error": null, "detail": "", "data": []}).to_string(),
+                ),
+            }
+        } else {
+            data(json!(LINK))
+        }
+    });
+    let client = TorBox::new(Arc::clone(&mock));
+    let started = tokio::time::Instant::now();
+    assert!(
+        client
+            .cached(&[hash()])
+            .await
+            .expect("an answer")
+            .is_empty()
+    );
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(
+        client.link(DownloadKind::Torrent, 1, 0).await,
+        Ok(LINK.to_owned())
+    );
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert!(
+        client
+            .cached(&[hash()])
+            .await
+            .expect("an answer")
+            .is_empty()
+    );
+    assert_eq!(started.elapsed(), RESET_IN);
+    assert_eq!(mock.count("checkcached"), 2);
 }
 
 #[tokio::test(start_paused = true)]

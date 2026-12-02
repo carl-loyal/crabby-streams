@@ -292,7 +292,8 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.url("SEARCH_URL", &torbox.search_url);
         code.texts("CREDENTIAL_HOSTS", &torbox.credential_hosts);
         code.flag("LOCAL_DOMAIN", torbox.domain != crate::check::TORBOX_DOMAIN);
-        code.number("REQUESTS_PER_MINUTE", "u32", torbox.requests_per_minute);
+        code.number("REQUESTS_PER_WINDOW", "u32", torbox.requests_per_window);
+        code.number("RATE_WINDOW_SECONDS", "u64", torbox.rate_window_seconds);
         code.number(
             "UNCACHED_CREATES_PER_HOUR",
             "u32",
