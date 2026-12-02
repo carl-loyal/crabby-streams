@@ -132,6 +132,7 @@ fn pause(general: &RateLimiter, extra: Option<&RateLimiter>, wait: Duration) {
 }
 
 fn spent(general: &RateLimiter, extra: Option<&RateLimiter>, wait: Duration) {
+    let wait = wait.max(SHORTEST_RETRY_WAIT);
     if wait <= RATE_WINDOW {
         general.block_for(wait);
     } else if let Some(extra) = extra {

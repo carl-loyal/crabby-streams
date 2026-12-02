@@ -1485,6 +1485,67 @@ async fn an_hourly_limit_with_no_creates_left_holds_only_the_uncached_creates() 
         tokio::time::timeout(HOURLY_RESET_IN / 2, client.create_torrent(hash(), false)).await;
     assert!(held.is_err());
     assert_eq!(mock.count("createtorrent"), 3);
+    assert_eq!(client.create_torrent(hash(), false).await, Ok(CREATED));
+    assert_eq!(started.elapsed(), HOURLY_RESET_IN);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_spent_window_waits_at_least_a_second_and_a_window_without_a_retry_time() {
+    const SHORTEST: Duration = Duration::from_secs(1);
+    let answers = Arc::new(Mutex::new(vec![
+        (200, None, None),
+        (200, None, Some(0)),
+        (200, Some(Duration::ZERO), Some(0)),
+        (200, None, None),
+        (429, Some(Duration::ZERO), None),
+    ]));
+    let mock = Mock::new(move |_| {
+        let (status, retry_after, remaining) =
+            answers.lock().expect("answers").pop().expect("an answer");
+        Reply {
+            status,
+            retry_after,
+            remaining,
+            ..data(json!([]))
+        }
+    });
+    let client = TorBox::new(Arc::clone(&mock));
+    let started = tokio::time::Instant::now();
+    assert!(
+        client
+            .cached(&[hash()])
+            .await
+            .expect("an answer")
+            .is_empty()
+    );
+    assert_eq!(started.elapsed(), SHORTEST);
+    assert!(
+        client
+            .cached(&[hash()])
+            .await
+            .expect("an answer")
+            .is_empty()
+    );
+    assert_eq!(started.elapsed(), SHORTEST);
+    assert!(
+        client
+            .cached(&[hash()])
+            .await
+            .expect("an answer")
+            .is_empty()
+    );
+    assert_eq!(started.elapsed(), SHORTEST * 2);
+    assert!(
+        client
+            .cached(&[hash()])
+            .await
+            .expect("an answer")
+            .is_empty()
+    );
+    assert_eq!(
+        started.elapsed(),
+        SHORTEST * 2 + Duration::from_secs(torbox::RATE_WINDOW_SECONDS)
+    );
 }
 
 #[test]
