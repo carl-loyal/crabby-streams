@@ -41,6 +41,8 @@ const CLOSE_SETTLE: Duration = Duration::from_millis(300);
 const UNHINDERED_REQUESTS: NonZeroU32 = NonZeroU32::new(1000).unwrap();
 const LIMITER_WINDOW: Duration = Duration::from_millis(300);
 const PACED_REQUESTS: NonZeroU32 = NonZeroU32::new(2).unwrap();
+const SHARED_PACE: NonZeroU32 = NonZeroU32::new(6).unwrap();
+const BACKGROUND_STARTS: u32 = 2;
 const PACED_ROUNDS: u32 = 3;
 const REFUSAL_PAUSE: Duration = Duration::from_secs(1);
 const TIMER_SLACK: Duration = Duration::from_millis(50);
@@ -1772,10 +1774,17 @@ async fn range_on_a_new_lane(lanes: &Lanes, url: &str, priority: Priority) {
 #[tokio::test]
 async fn background_requests_leave_request_starts_for_playback() {
     let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
-    let pace = (PACED_REQUESTS, LONG_RETRY_AFTER);
+    let pace = (SHARED_PACE, LONG_RETRY_AFTER);
     let lanes =
         Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT, pace).expect("make the lanes");
-    range_on_a_new_lane(&lanes, &url, Priority::Background).await;
+    for _ in 0..BACKGROUND_STARTS {
+        tokio::time::timeout(
+            PLAYBACK_START_WAIT,
+            range_on_a_new_lane(&lanes, &url, Priority::Background),
+        )
+        .await
+        .expect("a background request started");
+    }
     assert!(
         tokio::time::timeout(
             LANE_WAIT,
@@ -1783,14 +1792,16 @@ async fn background_requests_leave_request_starts_for_playback() {
         )
         .await
         .is_err(),
-        "background requests used more than half of the request starts"
+        "background requests used more than a third of the request starts"
     );
-    tokio::time::timeout(
-        PLAYBACK_START_WAIT,
-        range_on_a_new_lane(&lanes, &url, Priority::Playback),
-    )
-    .await
-    .expect("a playback request started");
+    for _ in BACKGROUND_STARTS..SHARED_PACE.get() {
+        tokio::time::timeout(
+            PLAYBACK_START_WAIT,
+            range_on_a_new_lane(&lanes, &url, Priority::Playback),
+        )
+        .await
+        .expect("a playback request started");
+    }
 }
 
 async fn refused_then_reused(sockets: &Sockets, url: &str) {

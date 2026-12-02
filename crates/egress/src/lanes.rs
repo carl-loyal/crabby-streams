@@ -11,9 +11,9 @@ use crate::limiter::{RateLimiter, acquire_all};
 
 const BACKGROUND_SHARE_DIVISOR: usize = 2;
 const MIN_BACKGROUND_LANES: usize = 1;
-const CDN_REQUESTS_PER_WINDOW: NonZeroU32 = NonZeroU32::new(4).unwrap();
+const CDN_REQUESTS_PER_WINDOW: NonZeroU32 = NonZeroU32::new(6).unwrap();
 const CDN_REQUEST_WINDOW: Duration = Duration::from_secs(1);
-const BACKGROUND_REQUEST_SHARE_DIVISOR: u32 = 2;
+const BACKGROUND_REQUEST_SHARE_DIVISOR: u32 = 3;
 pub(crate) const LONGEST_DRAINED_REST: u64 = 8 * 1024 * 1024;
 pub(crate) const LONGEST_DRAIN_TIME: Duration = Duration::from_secs(4);
 const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
