@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use crabby_auth::{Auth, Authenticated, Error, Status, Transport};
 use crabby_store::{Device, User};
 use serde_json::{Value, json};
 
+use crate::browser;
 use crate::ids;
 use crate::listen::LimitedBody;
 use crate::web::{self, iso8601, now};
@@ -268,12 +269,18 @@ pub async fn logout<T: Transport>(
     uri: Uri,
 ) -> Response {
     let (_, token) = web::token(&headers, &uri);
-    let Some(token) = token else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let mut response = match token {
+        None => StatusCode::UNAUTHORIZED.into_response(),
+        Some(token) => match auth.logout(&token).await {
+            Ok(true) => StatusCode::NO_CONTENT.into_response(),
+            Ok(false) => StatusCode::UNAUTHORIZED.into_response(),
+            Err(error) => failure(&error),
+        },
     };
-    match auth.logout(&token).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => StatusCode::UNAUTHORIZED.into_response(),
-        Err(error) => failure(&error),
+    if browser::known(&headers) {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, browser::logged_out());
     }
+    response
 }

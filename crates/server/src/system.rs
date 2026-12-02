@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
@@ -53,11 +53,20 @@ pub async fn ping() -> Json<&'static str> {
     Json(PRODUCT_NAME)
 }
 
-pub async fn branding() -> Json<Value> {
-    let disclaimer = format!(
-        "Sign in with Quick Connect. Open {}/link in a browser to authorize the code.",
-        crabby_config::PUBLIC_URL
-    );
+const BROWSER_DISCLAIMER: &str = "<form action=\"/link/login\" method=\"get\"><input \
+     type=\"hidden\" name=\"to\" value=\"web\"><button type=\"submit\" class=\"raised \
+     button-submit block emby-button\">Log in</button></form><style>.manualLoginForm, .btnManual, \
+     .btnForgotPassword { display: none !important; }</style>";
+
+pub async fn branding(headers: HeaderMap) -> Json<Value> {
+    let disclaimer = if crate::browser::known(&headers) {
+        BROWSER_DISCLAIMER.to_owned()
+    } else {
+        format!(
+            "Sign in with Quick Connect. Open {}/link in a browser to authorize the code.",
+            crabby_config::PUBLIC_URL
+        )
+    };
     Json(json!({
         "LoginDisclaimer": disclaimer,
         "CustomCss": "",

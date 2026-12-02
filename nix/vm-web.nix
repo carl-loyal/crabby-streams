@@ -818,6 +818,20 @@ let
                 assert time.time() < deadline, "not played"
                 time.sleep(POLL)
 
+            step("log out and stay logged out")
+            browser.run("window.Dashboard.logout();")
+            browser.until("the login page", "return location.hash.includes('login');")
+            browser.go(BASE + "/web/")
+            browser.element(ACTIVE + ".loginDisclaimer button")
+            assert browser.run("return location.href;").startswith(BASE + "/web/"), browser.run("return location.href;")
+            assert browser.run("return location.hash;").startswith("#/login"), browser.run("return location.hash;")
+            assert browser.run("const f = document.querySelector(arguments[0]); return !f || f.offsetParent === null;", ACTIVE + ".manualLoginForm")
+
+            step("log in again from the login page")
+            browser.click(ACTIVE + ".loginDisclaimer button")
+            browser.until("the home page", "return location.hash.includes('home');")
+            browser.shows(TITLE)
+
             step("done")
 
 

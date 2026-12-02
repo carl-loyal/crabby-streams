@@ -1028,6 +1028,58 @@ async fn jellyfin_web_gets_a_token_for_its_own_device_once() {
     assert_eq!(location(&revoked), "/link/login?to=web");
 }
 
+#[tokio::test]
+async fn a_logout_keeps_jellyfin_web_on_its_login_page() {
+    let harness = Harness::new().await;
+    let login = harness.web_login("web-1").await;
+    let cookie = web_cookie(&login).expect("a web cookie");
+    let token = body_json(login).await["AccessToken"]
+        .as_str()
+        .expect("a token")
+        .to_owned();
+    let logout = |cookie: Option<&str>| {
+        let request = Request::post("/Sessions/Logout")
+            .header(header::AUTHORIZATION, web_header(&token, "web-1"));
+        let request = match cookie {
+            Some(cookie) => request.header(header::COOKIE, cookie),
+            None => request,
+        };
+        request.body(Body::empty()).expect("a request")
+    };
+    let first = harness.send(logout(Some(&cookie))).await;
+    assert_eq!(first.status(), StatusCode::NO_CONTENT);
+    let out = web_cookie(&first).expect("a logged-out cookie");
+    assert_eq!(out, "crabby_web=out");
+    let second = harness.send(logout(Some(&cookie))).await;
+    assert_eq!(second.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(web_cookie(&second).as_deref(), Some("crabby_web=out"));
+    let other_client = harness.send(logout(None)).await;
+    assert!(set_cookies(&other_client).is_empty());
+    let page = harness.send(with_cookie("/web/", &out)).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let revoked = harness.send(with_cookie("/web/", &cookie)).await;
+    assert_eq!(location(&revoked), "/link/login?to=web");
+    let branding = body_json(
+        harness
+            .send(with_cookie("/Branding/Configuration", &out))
+            .await,
+    )
+    .await;
+    let disclaimer = branding["LoginDisclaimer"].as_str().expect("a disclaimer");
+    assert!(
+        disclaimer.starts_with("<form action=\"/link/login\" method=\"get\">"),
+        "{disclaimer}"
+    );
+    assert!(
+        disclaimer.contains("name=\"to\" value=\"web\""),
+        "{disclaimer}"
+    );
+    assert!(disclaimer.contains(".manualLoginForm"), "{disclaimer}");
+    let plain = body_json(harness.send(get("/Branding/Configuration")).await).await;
+    let plain = plain["LoginDisclaimer"].as_str().expect("a disclaimer");
+    assert!(!plain.contains('<'), "{plain}");
+}
+
 #[test]
 fn the_websocket_key_follows_the_standard() {
     assert_eq!(

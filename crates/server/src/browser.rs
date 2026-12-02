@@ -61,3 +61,11 @@ pub fn linked<T: Transport>(auth: &Auth<T>, token: &DeviceToken) -> Option<Heade
         LIFETIME_SECONDS,
     ))
 }
+
+pub fn known(headers: &HeaderMap) -> bool {
+    web::cookie(headers, COOKIE).is_some()
+}
+
+pub fn logged_out() -> HeaderValue {
+    web::set_cookie(COOKIE, LOGGED_OUT, PATH, LIFETIME_SECONDS)
+}
