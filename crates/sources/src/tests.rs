@@ -1431,7 +1431,11 @@ async fn an_endpoint_with_no_requests_left_waits_for_its_reset() {
                 ),
             }
         } else {
-            data(json!(LINK))
+            Reply {
+                retry_after: Some(RESET_IN),
+                remaining: Some(1),
+                ..data(json!(LINK))
+            }
         }
     });
     let client = TorBox::new(Arc::clone(&mock));
@@ -1444,10 +1448,12 @@ async fn an_endpoint_with_no_requests_left_waits_for_its_reset() {
             .is_empty()
     );
     assert_eq!(started.elapsed(), Duration::ZERO);
-    assert_eq!(
-        client.link(DownloadKind::Torrent, 1, 0).await,
-        Ok(LINK.to_owned())
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            client.link(DownloadKind::Torrent, 1, 0).await,
+            Ok(LINK.to_owned())
+        );
+    }
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert!(
         client
@@ -1458,6 +1464,40 @@ async fn an_endpoint_with_no_requests_left_waits_for_its_reset() {
     );
     assert_eq!(started.elapsed(), RESET_IN);
     assert_eq!(mock.count("checkcached"), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_hourly_limit_with_no_creates_left_holds_only_the_uncached_creates() {
+    const HOURLY_RESET_IN: Duration = Duration::from_secs(1800);
+    const CREATED: i64 = 5;
+    let mock = Mock::new(|_| Reply {
+        retry_after: Some(HOURLY_RESET_IN),
+        remaining: Some(0),
+        ..data(json!({"torrent_id": CREATED}))
+    });
+    let client = TorBox::new(Arc::clone(&mock));
+    let started = tokio::time::Instant::now();
+    assert_eq!(client.create_torrent(hash(), false).await, Ok(CREATED));
+    assert_eq!(client.create_torrent(hash(), true).await, Ok(CREATED));
+    assert_eq!(client.create_torrent(hash(), true).await, Ok(CREATED));
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    let held =
+        tokio::time::timeout(HOURLY_RESET_IN / 2, client.create_torrent(hash(), false)).await;
+    assert!(held.is_err());
+    assert_eq!(mock.count("createtorrent"), 3);
+}
+
+#[test]
+fn the_remaining_requests_come_from_their_header() {
+    use crabby_egress::header::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    assert_eq!(crate::http::remaining(&headers), None);
+    headers.insert("X-RateLimit-Remaining", HeaderValue::from_static(" 0 "));
+    assert_eq!(crate::http::remaining(&headers), Some(0));
+    headers.insert("x-ratelimit-remaining", HeaderValue::from_static("299"));
+    assert_eq!(crate::http::remaining(&headers), Some(299));
+    headers.insert("x-ratelimit-remaining", HeaderValue::from_static("many"));
+    assert_eq!(crate::http::remaining(&headers), None);
 }
 
 #[tokio::test(start_paused = true)]

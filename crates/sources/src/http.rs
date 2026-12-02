@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use crabby_config::credentials::{IndexerKey, Secret};
 use crabby_config::sources;
-use crabby_egress::header::HeaderValue;
+use crabby_egress::header::{HeaderMap, HeaderValue};
 use crabby_egress::{Anonymous, Bytes, Credentialed, Method, Persona, retry_after};
 
 use crate::Error;
@@ -95,6 +95,13 @@ pub trait Http: Send + Sync + 'static {
     fn send(&self, call: Call) -> impl Future<Output = Result<Reply, Error>> + Send;
 }
 
+pub(crate) fn remaining(headers: &HeaderMap) -> Option<u32> {
+    headers
+        .get(REMAINING_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse().ok())
+}
+
 fn transport(error: crabby_egress::Error) -> Error {
     if error.is_timeout() {
         Error::Timeout
@@ -174,11 +181,7 @@ impl Http for Live {
         let response = request.send().await.map_err(transport)?;
         let status = response.status().as_u16();
         let retry_after = retry_after(response.headers(), SystemTime::now());
-        let remaining = response
-            .headers()
-            .get(REMAINING_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse().ok());
+        let remaining = remaining(response.headers());
         let body = response
             .bytes_limited(call.limit)
             .await
