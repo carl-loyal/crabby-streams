@@ -1238,6 +1238,8 @@ async fn a_probe_that_fails_for_a_passing_reason_does_not_mark_the_release() {
     assert!(eventually(|| client.marked(movie, BROKEN_HASH)).await);
     tokio::time::sleep(POLL_PAUSE).await;
     assert!(!client.marked(movie, BUSY_HASH));
+    let forgotten = client.harness.releases.forgotten();
+    assert!(forgotten.contains(&BUSY.to_owned()), "{forgotten:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2178,7 +2180,10 @@ async fn a_link_that_expires_at_each_probe_is_renewed_only_once() {
     let _ = client
         .info(ItemKey::Movie(ARRIVAL), &direct_profile())
         .await;
-    assert_eq!(releases.forgotten(), vec![EXPIRING.to_owned()]);
+    assert_eq!(
+        releases.forgotten(),
+        vec![EXPIRING.to_owned(), EXPIRING.to_owned()]
+    );
 }
 
 const EXTERNAL_RELEASE: &str = "Arrival.Test.2016.1080p.WEB-DL-GRP";

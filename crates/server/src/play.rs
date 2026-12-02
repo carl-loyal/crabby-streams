@@ -1628,8 +1628,8 @@ async fn open_release<R: Releases>(
                 if let Some(hold) = failure.hold {
                     marks.mark(key, &release, &failure.reason, hold);
                 }
+                opener.releases.forget(&release, wanted);
                 if failure.expired && !renewed.contains(&release.identity) {
-                    opener.releases.forget(&release, wanted);
                     renewed.push(release.identity.clone());
                     ranked.push_front(release);
                 }

@@ -952,7 +952,7 @@ async fn a_torrent_is_added_waited_for_and_linked() {
 }
 
 #[tokio::test]
-async fn a_link_is_reused_until_half_an_hour_before_three_hours() {
+async fn a_link_is_reused_while_an_hour_and_a_half_of_its_three_hours_remain() {
     let directory = TestDirectory::new();
     let store = directory.store();
     let mock = Mock::new(account(2));
@@ -975,14 +975,16 @@ async fn a_link_is_reused_until_half_an_hour_before_three_hours() {
         }
     };
     let minute = 60;
+    let lifetime = 180 * minute;
+    let reused = 90 * minute;
     let link = resolve(NOW).await;
-    assert_eq!(link.expires, NOW + 180 * minute);
-    let late = resolve(NOW + 149 * minute).await;
+    assert_eq!(link.expires, NOW + lifetime);
+    let late = resolve(NOW + reused - minute).await;
     assert_eq!(late, link);
     assert_eq!(mock.count("requestdl"), 1);
-    let renewed = resolve(NOW + 151 * minute).await;
+    let renewed = resolve(NOW + reused + minute).await;
     assert_eq!(mock.count("requestdl"), 2);
-    assert_eq!(renewed.expires, NOW + 331 * minute);
+    assert_eq!(renewed.expires, NOW + reused + minute + lifetime);
 }
 
 #[tokio::test]
