@@ -63,8 +63,8 @@ pub async fn branding(headers: HeaderMap) -> Response {
         BROWSER_DISCLAIMER.to_owned()
     } else {
         format!(
-            "Log in with Quick Connect. Then open {}/web in a browser, choose Quick Connect in \
-             the user menu and enter the code.",
+            "Log in with Quick Connect. Then open {}/web in a browser, select Quick Connect in \
+             the user menu and type the code.",
             crabby_config::PUBLIC_URL
         )
     };

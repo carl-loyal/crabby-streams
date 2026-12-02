@@ -18,7 +18,7 @@ const PAGE: &str = include_str!("../helper/page.html");
 const STYLE: &str = include_str!("../helper/style.css");
 const TITLE: &str = "Devices";
 const QUICK_CONNECT_HINT: &str = "<p>To link a device with Quick Connect, open Jellyfin \
-     Web and choose Quick Connect in the user menu.</p>";
+     Web and select Quick Connect in the user menu.</p>";
 const SESSION_COOKIE: &str = "crabby_link_session";
 const LOGIN_COOKIE: &str = "crabby_link_login";
 const NEXT_COOKIE: &str = "crabby_link_next";

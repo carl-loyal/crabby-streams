@@ -208,13 +208,15 @@ Open ``<public-url>/web`` in a browser. The server sends you to the identity
 provider. After you log in, Jellyfin Web opens. After you log out, Jellyfin
 Web shows its login page. To log in again, select Log in.
 
-Other Jellyfin clients log in only with Quick Connect. The Jellyfin Android
-app is one of these clients.
+Other Jellyfin clients log in with Quick Connect. The Jellyfin Android app is
+one of these clients.
 
 1. In the client, select Quick Connect. The client shows a code.
-2. Open ``<public-url>/web`` in a browser and log in.
-3. In the user menu, select Quick Connect.
-4. Type the code and select Authorize.
+2. Open ``<public-url>/web`` in a browser.
+3. Log in.
+4. In the user menu, select Quick Connect.
+5. Type the code.
+6. Select Authorize.
 
 To see and revoke the devices that can log in, open ``<public-url>/link`` in a
 browser. If the identity provider revokes a user, the server revokes all
