@@ -391,6 +391,7 @@ async fn quick_connect_links_a_device_through_jellyfin_web() {
     assert!(page.contains("Pixel &lt;b&gt;8&lt;/b&gt;"), "{page}");
     assert!(!page.contains("<b>8"), "{page}");
     assert!(!page.contains("/link/authorize"), "{page}");
+    assert!(page.contains("Quick Connect in the user menu"), "{page}");
 
     let other_device = harness
         .send(
@@ -1165,6 +1166,19 @@ async fn an_android_web_view_keeps_the_quick_connect_login() {
                 .expect("a request"),
         )
         .await;
+    let token = harness.token("phone-web").await;
+    let logout = harness
+        .send(
+            Request::post("/Sessions/Logout")
+                .header(header::USER_AGENT, agent)
+                .header(header::COOKIE, "crabby_web=out")
+                .header(header::AUTHORIZATION, web_header(&token, "phone-web"))
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    assert!(set_cookies(&logout).is_empty());
     let stale = body_json(stale).await;
     assert!(
         stale["LoginDisclaimer"]

@@ -17,6 +17,8 @@ use crate::web::{self, escape, now, same_secret};
 const PAGE: &str = include_str!("../helper/page.html");
 const STYLE: &str = include_str!("../helper/style.css");
 const TITLE: &str = "Devices";
+const QUICK_CONNECT_HINT: &str = "<p>To link a device with Quick Connect, open Jellyfin \
+     Web and choose Quick Connect in the user menu.</p>";
 const SESSION_COOKIE: &str = "crabby_link_session";
 const LOGIN_COOKIE: &str = "crabby_link_login";
 const NEXT_COOKIE: &str = "crabby_link_next";
@@ -116,8 +118,8 @@ fn checked(
 
 fn signed_out(notice: &str) -> String {
     format!(
-        "<h1>{TITLE}</h1>{notice}<p>Log in to manage your devices. To link a device with \
-         Quick Connect, open Jellyfin Web and choose Quick Connect in the user menu.</p><p><a class=\"button\" href=\"/link/login\">Log in</a> <a class=\"button secondary\" \
+        "<h1>{TITLE}</h1>{notice}<p>Log in to manage your devices.</p>{QUICK_CONNECT_HINT}\
+         <p><a class=\"button\" href=\"/link/login\">Log in</a> <a class=\"button secondary\" \
          href=\"/web/\">Open Jellyfin Web</a></p>"
     )
 }
@@ -149,7 +151,7 @@ fn signed_in<T: Transport>(
     }
     Ok(format!(
         "<h1>{TITLE}</h1><p class=\"muted\">You are logged in as {}.</p>{notice}\
-         <h2>Devices</h2><ul class=\"devices\">{devices}</ul><form method=\"post\" \
+         {QUICK_CONNECT_HINT}<ul class=\"devices\">{devices}</ul><form method=\"post\" \
          action=\"/link/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <button class=\"secondary\">Log out</button></form>",
         escape(&user.name)
