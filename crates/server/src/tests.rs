@@ -897,6 +897,13 @@ async fn jellyfin_web_is_served_with_and_without_compression() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
+fn public_login() -> String {
+    format!(
+        "{}/link/login?to=web",
+        crabby_config::PUBLIC_URL.trim_end_matches('/')
+    )
+}
+
 fn location(response: &Response) -> &str {
     response.headers()[header::LOCATION]
         .to_str()
@@ -913,7 +920,7 @@ async fn jellyfin_web_without_a_web_login_goes_to_the_identity_provider() {
     ] {
         let response = harness.send(request).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(location(&response), crate::browser::login_url());
+        assert_eq!(location(&response), public_login());
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     }
     let config = harness.send(get("/web/config.json")).await;
@@ -1051,7 +1058,7 @@ async fn jellyfin_web_gets_a_token_for_its_own_device_once() {
         .await
         .expect("a revocation");
     let revoked = harness.send(with_cookie("/web/", &cookie)).await;
-    assert_eq!(location(&revoked), crate::browser::login_url());
+    assert_eq!(location(&revoked), public_login());
 }
 
 #[tokio::test]
@@ -1104,7 +1111,7 @@ async fn a_logout_keeps_jellyfin_web_on_its_login_page() {
     let page = harness.send(with_cookie("/web/", &out)).await;
     assert_eq!(page.status(), StatusCode::OK);
     let revoked = harness.send(with_cookie("/web/", &cookie)).await;
-    assert_eq!(location(&revoked), crate::browser::login_url());
+    assert_eq!(location(&revoked), public_login());
     let branding = body_json(
         harness
             .send(with_cookie("/Branding/Configuration", &out))
@@ -1149,6 +1156,22 @@ async fn an_android_web_view_keeps_the_quick_connect_login() {
         )
         .await;
     assert_eq!(browser.status(), StatusCode::SEE_OTHER);
+    let stale = harness
+        .send(
+            Request::get("/Branding/Configuration")
+                .header(header::USER_AGENT, agent)
+                .header(header::COOKIE, "crabby_web=out")
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    let stale = body_json(stale).await;
+    assert!(
+        stale["LoginDisclaimer"]
+            .as_str()
+            .is_some_and(|text| !text.contains('<')),
+        "{stale}"
+    );
 }
 
 #[tokio::test]

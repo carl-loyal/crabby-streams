@@ -78,7 +78,7 @@ pub fn linked<T: Transport>(auth: &Auth<T>, token: &DeviceToken) -> Option<Heade
 }
 
 pub fn known(headers: &HeaderMap) -> bool {
-    web::cookie(headers, COOKIE).is_some()
+    !android_webview(headers) && web::cookie(headers, COOKIE).is_some()
 }
 
 pub fn logged_out() -> HeaderValue {
