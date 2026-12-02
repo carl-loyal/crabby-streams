@@ -952,6 +952,40 @@ async fn a_torrent_is_added_waited_for_and_linked() {
 }
 
 #[tokio::test]
+async fn a_link_is_reused_until_half_an_hour_before_three_hours() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let mock = Mock::new(account(2));
+    let resolver =
+        Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_poll(Duration::from_millis(5));
+    let release = Found {
+        cached: true,
+        ..found("Show.S01.1080p", Identity::Torrent(hash()))
+    };
+    let resolve = |now| {
+        let resolver = &resolver;
+        let release = &release;
+        async move {
+            resolver
+                .resolve(release, episode(), now)
+                .await
+                .expect("a link")
+                .into_link()
+                .expect("a link")
+        }
+    };
+    let minute = 60;
+    let link = resolve(NOW).await;
+    assert_eq!(link.expires, NOW + 180 * minute);
+    let late = resolve(NOW + 149 * minute).await;
+    assert_eq!(late, link);
+    assert_eq!(mock.count("requestdl"), 1);
+    let renewed = resolve(NOW + 151 * minute).await;
+    assert_eq!(mock.count("requestdl"), 2);
+    assert_eq!(renewed.expires, NOW + 331 * minute);
+}
+
+#[tokio::test]
 async fn an_owned_torrent_is_reused_and_kept() {
     let directory = TestDirectory::new();
     let mock = Mock::new(|call| {

@@ -20,7 +20,7 @@ use crate::torbox::{Download, TorBox};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const CACHED_WAIT: Duration = Duration::from_secs(60);
-const LINK_LIFETIME_SECONDS: i64 = 50 * 60;
+const LINK_LIFETIME_SECONDS: i64 = 3 * 60 * 60;
 const LINK_RESERVE_SECONDS: i64 = 30 * 60;
 const MAX_NZB_BYTES: u64 = 64 * 1024 * 1024;
 const HTTP_OK: u16 = 200;
