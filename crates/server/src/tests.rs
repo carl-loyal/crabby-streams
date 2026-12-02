@@ -279,11 +279,32 @@ async fn the_public_endpoints_answer() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(text(response).await.contains("Quick Connect"));
+    let message = text(response).await;
+    assert!(message.contains("Quick Connect"), "{message}");
+    assert!(message.contains("/web"), "{message}");
+    let users = harness
+        .send(signed(
+            "GET",
+            "/Users",
+            &web_header(&harness.token("web-1").await, "web-1"),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(users.status(), StatusCode::OK);
+    assert!(body_json(users).await.is_array());
+    let removed = harness
+        .send(
+            Request::post("/link/authorize")
+                .header(header::COOKIE, harness.cookie())
+                .body(Body::from(format!("csrf={}&code=123456", harness.csrf)))
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn quick_connect_links_a_device_through_the_helper() {
+async fn quick_connect_links_a_device_through_jellyfin_web() {
     let harness = Harness::new().await;
     let response = harness
         .send(
@@ -305,21 +326,22 @@ async fn quick_connect_links_a_device_through_the_helper() {
         .await;
     assert_eq!(body_json(status).await["Authenticated"], json!(false));
 
-    let refused = harness
-        .link_form("/link/authorize", &format!("csrf=wrong&code={code}"))
-        .await;
-    assert_eq!(refused.status(), StatusCode::SEE_OTHER);
+    let web_token = harness.token("web-1").await;
+    let authorize = |header: Option<String>| {
+        let request = Request::post(format!("/QuickConnect/Authorize?code={code}"));
+        let request = match header {
+            Some(header) => request.header(header::AUTHORIZATION, header),
+            None => request,
+        };
+        request.body(Body::empty()).expect("a request")
+    };
+    let refused = harness.send(authorize(None)).await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     let authorized = harness
-        .link_form(
-            "/link/authorize",
-            &format!("csrf={}&code={code}", harness.csrf),
-        )
+        .send(authorize(Some(web_header(&web_token, "web-1"))))
         .await;
     assert_eq!(authorized.status(), StatusCode::OK);
-    let page = text(authorized).await;
-    assert!(page.contains("is authorized"), "{page}");
-    assert!(page.contains("Pixel &lt;b&gt;8&lt;/b&gt;"), "{page}");
-    assert!(!page.contains("<b>8"), "{page}");
+    assert_eq!(body_json(authorized).await, json!(true));
 
     let status = harness
         .send(get(&format!("/QuickConnect/Connect?Secret={secret}")))
@@ -366,6 +388,9 @@ async fn quick_connect_links_a_device_through_the_helper() {
     let page = text(home).await;
     assert!(page.contains("Alice &lt;i&gt;"), "{page}");
     assert!(page.contains("Jellyfin Android"), "{page}");
+    assert!(page.contains("Pixel &lt;b&gt;8&lt;/b&gt;"), "{page}");
+    assert!(!page.contains("<b>8"), "{page}");
+    assert!(!page.contains("/link/authorize"), "{page}");
 
     let other_device = harness
         .send(
@@ -389,14 +414,15 @@ async fn quick_connect_links_a_device_through_the_helper() {
         )
         .await;
     assert_eq!(logout.status(), StatusCode::NO_CONTENT);
-    assert!(
-        harness
-            .auth
-            .store()
-            .devices(harness.user.id)
-            .expect("a read")
-            .is_empty()
-    );
+    let left: Vec<String> = harness
+        .auth
+        .store()
+        .devices(harness.user.id)
+        .expect("a read")
+        .into_iter()
+        .map(|device| device.device_id)
+        .collect();
+    assert_eq!(left, ["web-1"]);
     let after = harness
         .send(
             Request::post("/Sessions/Logout")
@@ -613,7 +639,7 @@ async fn the_server_answers_jellyfin_web_before_login() {
     assert!(
         branding["LoginDisclaimer"]
             .as_str()
-            .is_some_and(|text| text.contains("/link"))
+            .is_some_and(|text| text.contains("/web") && text.contains("Quick Connect"))
     );
     let ping = harness.send(get("/System/Ping")).await;
     assert_eq!(body_json(ping).await, json!("Jellyfin Server"));

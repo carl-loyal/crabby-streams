@@ -253,7 +253,8 @@ pub async fn authenticate_with_quick_connect<T: Transport>(
 
 pub async fn authenticate_by_name() -> Response {
     let message = format!(
-        "This server accepts only Quick Connect. Open {}/link in a browser to authorize a code.",
+        "This server accepts only Quick Connect. Open {}/web in a browser, choose Quick Connect in \
+         the user menu and enter the code.",
         crabby_config::PUBLIC_URL.trim_end_matches('/')
     );
     (StatusCode::UNAUTHORIZED, message).into_response()

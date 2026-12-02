@@ -546,6 +546,8 @@ let
         BRIGHT = 180
         ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
         ACTIVE = ".page:not(.hide) "
+        EXTERNAL_CLIENT = 'MediaBrowser Client="VM Television", Device="Television", DeviceId="vm-tv-1", Version="1.0"'
+        FETCH = "const done = arguments[arguments.length - 1]; fetch(arguments[0], {method: arguments[1], headers: {Authorization: arguments[2]}}).then(r => r.text().then(t => done({status: r.status, text: t}))).catch(e => done({status: 0, text: String(e)}));"
         VISIBLE = "const e = document.querySelector(arguments[0]); return !!e && e.offsetParent !== null && !e.classList.contains('hide');"
         VIDEO_TIME = "const v = document.querySelector('video'); return v && !v.paused && v.readyState > 2 ? v.currentTime : null;"
         BOTTOM_BRIGHTNESS = """
@@ -665,6 +667,12 @@ let
                 answer = call("POST", self.session + "/execute/async", {"script": API, "args": [path]})
                 if answer["status"] != 200:
                     raise RuntimeError(path + ": " + str(answer["status"]) + " " + answer["text"][:500])
+                return json.loads(answer["text"])
+
+            def fetch(self, url, method, authorization):
+                answer = call("POST", self.session + "/execute/async", {"script": FETCH, "args": [url, method, authorization]})
+                if answer["status"] != 200:
+                    raise RuntimeError(url + ": " + str(answer["status"]) + " " + answer["text"][:500])
                 return json.loads(answer["text"])
 
             def go(self, url):
@@ -816,6 +824,15 @@ let
             deadline = time.time() + WAIT
             while not browser.api(BASE + "/UserItems/" + item + "/UserData").get("Played"):
                 assert time.time() < deadline, "not played"
+                time.sleep(POLL)
+
+            step("authorize a Quick Connect code in Jellyfin Web")
+            started = browser.fetch(BASE + "/QuickConnect/Initiate", "POST", EXTERNAL_CLIENT)
+            browser.go(BASE + "/web/#/quickconnect?code=" + started["Code"])
+            browser.click("#quickConnectPreferencesPage button[type=submit]")
+            deadline = time.time() + WAIT
+            while not browser.fetch(BASE + "/QuickConnect/Connect?secret=" + started["Secret"], "GET", EXTERNAL_CLIENT).get("Authenticated"):
+                assert time.time() < deadline, "the code was not authorized"
                 time.sleep(POLL)
 
             step("log out and stay logged out")

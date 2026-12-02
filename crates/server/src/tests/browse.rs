@@ -840,7 +840,7 @@ async fn each_route_that_reads_a_body_answers_a_slow_body_with_a_request_timeout
         "/Users/AuthenticateWithQuickConnect".to_owned(),
         format!("/Items/{arrival}/PlaybackInfo"),
         "/Sessions/Playing".to_owned(),
-        "/link/authorize".to_owned(),
+        "/link/web/token".to_owned(),
         "/link/revoke".to_owned(),
         "/link/logout".to_owned(),
     ] {

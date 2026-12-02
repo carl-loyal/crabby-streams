@@ -304,7 +304,6 @@ fn router<B: Backend>(app: App<B>) -> Router {
         .get("/link/web", link::web_login::<Transport<B>>)
         .get("/link/web.js", link::web_script)
         .post("/link/web/token", link::web_token::<Transport<B>>)
-        .post("/link/authorize", link::authorize::<Transport<B>>)
         .post("/link/revoke", link::revoke::<Transport<B>>)
         .post("/link/logout", link::logout::<Transport<B>>)
         .finish(app)
