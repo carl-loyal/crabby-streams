@@ -887,7 +887,7 @@ async fn jellyfin_web_without_a_web_login_goes_to_the_identity_provider() {
     ] {
         let response = harness.send(request).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(location(&response), "/link/login?to=web");
+        assert_eq!(location(&response), crate::browser::login_url());
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     }
     let config = harness.send(get("/web/config.json")).await;
@@ -1025,7 +1025,7 @@ async fn jellyfin_web_gets_a_token_for_its_own_device_once() {
         .await
         .expect("a revocation");
     let revoked = harness.send(with_cookie("/web/", &cookie)).await;
-    assert_eq!(location(&revoked), "/link/login?to=web");
+    assert_eq!(location(&revoked), crate::browser::login_url());
 }
 
 #[tokio::test]
@@ -1058,7 +1058,7 @@ async fn a_logout_keeps_jellyfin_web_on_its_login_page() {
     let page = harness.send(with_cookie("/web/", &out)).await;
     assert_eq!(page.status(), StatusCode::OK);
     let revoked = harness.send(with_cookie("/web/", &cookie)).await;
-    assert_eq!(location(&revoked), "/link/login?to=web");
+    assert_eq!(location(&revoked), crate::browser::login_url());
     let branding = body_json(
         harness
             .send(with_cookie("/Branding/Configuration", &out))
@@ -1078,6 +1078,68 @@ async fn a_logout_keeps_jellyfin_web_on_its_login_page() {
     let plain = body_json(harness.send(get("/Branding/Configuration")).await).await;
     let plain = plain["LoginDisclaimer"].as_str().expect("a disclaimer");
     assert!(!plain.contains('<'), "{plain}");
+}
+
+#[tokio::test]
+async fn an_android_web_view_keeps_the_quick_connect_login() {
+    let harness = Harness::new().await;
+    let agent = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A; wv) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36";
+    let page = harness
+        .send(
+            Request::get("/web/")
+                .header(header::USER_AGENT, agent)
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let browser = harness
+        .send(
+            Request::get("/web/")
+                .header(header::USER_AGENT, agent.replace("; wv)", ")"))
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(browser.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_web_device_id_matches_the_one_in_the_header() {
+    let harness = Harness::new().await;
+    let long = format!("TW96aWxsYS81LjAg+/{}", "QUJD".repeat(80));
+    let response = harness.web_login(&long).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let token = body_json(response).await["AccessToken"]
+        .as_str()
+        .expect("a token")
+        .to_owned();
+    let encoded: String = long
+        .chars()
+        .map(|letter| match letter {
+            '+' => "%2B".to_owned(),
+            '/' => "%2F".to_owned(),
+            other => other.to_string(),
+        })
+        .collect();
+    let info = harness
+        .send(signed(
+            "GET",
+            "/System/Info",
+            &web_header(&token, &encoded),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(info.status(), StatusCode::OK);
+    let device = harness
+        .auth
+        .device(&token, web::now())
+        .expect("the store")
+        .expect("the device")
+        .1;
+    assert_eq!(device.device_id.chars().count(), 256);
+    assert!(long.starts_with(&device.device_id));
 }
 
 #[test]

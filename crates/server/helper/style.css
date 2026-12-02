@@ -98,7 +98,8 @@ button,
   cursor: pointer;
 }
 
-button.secondary {
+button.secondary,
+.button.secondary {
   color: var(--text);
   background: transparent;
   border: 1px solid var(--border);

@@ -11,7 +11,7 @@ mod sessions;
 use std::fmt;
 
 pub use claims::{Category, Preferences, Warning, preferences};
-pub use client::{Authorization, Client};
+pub use client::{Authorization, Client, clean_field};
 pub use oidc::{Egress, Identity, Login, Oidc, Reply, Transport, login_timeout, redirect_uri};
 pub use quick_connect::{QuickConnect, Redeemed, Status};
 pub use service::{Auth, Authenticated, Linked, LoginStart, Refreshed};

@@ -54,8 +54,11 @@ fn decode(text: &str) -> String {
         }
         index += 1;
     }
-    String::from_utf8_lossy(&decoded)
-        .chars()
+    clean_field(&String::from_utf8_lossy(&decoded))
+}
+
+pub fn clean_field(text: &str) -> String {
+    text.chars()
         .filter(|letter| !letter.is_control())
         .take(MAX_FIELD_LETTERS)
         .collect()

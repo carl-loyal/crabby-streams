@@ -6,7 +6,8 @@ use crabby_store::TokenHash;
 use crate::web;
 
 pub const COOKIE: &str = "crabby_web";
-pub const LOGIN: &str = "/link/login?to=web";
+const LOGIN_PATH: &str = "/link/login?to=web";
+const ANDROID_WEBVIEW: &str = "; wv)";
 const PURPOSE: &str = "web";
 const LOGGED_OUT: &str = "out";
 const PATH: &str = "/";
@@ -41,11 +42,25 @@ pub fn state<T: Transport>(auth: &Auth<T>, headers: &HeaderMap) -> Browser {
     }
 }
 
+pub fn login_url() -> String {
+    format!(
+        "{}{LOGIN_PATH}",
+        crabby_config::PUBLIC_URL.trim_end_matches('/')
+    )
+}
+
+fn android_webview(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|agent| agent.to_str().ok())
+        .is_some_and(|agent| agent.contains(ANDROID_WEBVIEW))
+}
+
 pub fn gate<T: Transport>(auth: &Auth<T>, headers: &HeaderMap) -> Option<Response> {
-    if state(auth, headers) != Browser::Unknown {
+    if android_webview(headers) || state(auth, headers) != Browser::Unknown {
         return None;
     }
-    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, LOGIN)]).into_response();
+    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, login_url())]).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use crabby_auth::{Client, Error, HelperSession, Sessions, Transport, login_timeout};
+use crabby_auth::{Client, Error, HelperSession, Sessions, Transport, clean_field, login_timeout};
 use serde_json::{Value, json};
 
 use crate::browser;
@@ -25,8 +25,6 @@ const WEB_PAGE: &str = "/link/web";
 const WEB_SCRIPT: &str = include_str!("../helper/web.js");
 const WEB_CLIENT: &str = "Jellyfin Web";
 const UNKNOWN_BROWSER: &str = "Web Browser";
-const MAX_DEVICE_ID_BYTES: usize = 256;
-const MAX_DEVICE_NAME_BYTES: usize = 64;
 const COOKIE_PATH: &str = "/link";
 const HOME: &str = "/link";
 const MAX_FORM: usize = 16 * 1024;
@@ -315,12 +313,9 @@ fn web_client(fields: &Value) -> Option<Client> {
             .unwrap_or_default()
             .to_owned()
     };
-    let device_id = text("deviceId");
-    let device_name = text("deviceName");
-    if device_id.is_empty()
-        || device_id.len() > MAX_DEVICE_ID_BYTES
-        || device_name.len() > MAX_DEVICE_NAME_BYTES
-    {
+    let device_id = clean_field(&text("deviceId"));
+    let device_name = clean_field(&text("deviceName"));
+    if device_id.is_empty() {
         return None;
     }
     Some(Client {
@@ -370,6 +365,13 @@ pub async fn web_token<T: Transport>(
             return refused(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
+    let Some(linked) = browser::linked(&auth, &issued) else {
+        eprintln!("{}: the web login cookie cannot be sealed", crate::NAME);
+        if let Err(error) = auth.store().revoke_device(user.id, &client.device_id).await {
+            eprintln!("{}: {error}", crate::NAME);
+        }
+        return refused(StatusCode::INTERNAL_SERVER_ERROR);
+    };
     let mut response = Json(json!({
         "ServerId": ids::server(),
         "UserId": ids::user(&user),
@@ -379,9 +381,7 @@ pub async fn web_token<T: Transport>(
     protect(&mut response);
     let cookies = response.headers_mut();
     cookies.append(header::SET_COOKIE, set_cookie(SESSION_COOKIE, "", 0));
-    if let Some(linked) = browser::linked(&auth, &issued) {
-        cookies.append(header::SET_COOKIE, linked);
-    }
+    cookies.append(header::SET_COOKIE, linked);
     response
 }
 

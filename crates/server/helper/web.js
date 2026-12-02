@@ -36,11 +36,20 @@ function browserName() {
 }
 
 function serverAddress() {
-  return location.href.slice(0, location.href.lastIndexOf(LINK_PATH));
+  const path = location.pathname;
+  return location.origin + path.slice(0, path.lastIndexOf(LINK_PATH));
+}
+
+function storedCredentials() {
+  try {
+    return JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
 }
 
 function remember(login, address) {
-  const stored = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || "{}");
+  const stored = storedCredentials();
   const others = (stored.Servers || []).filter(
     (server) => server.Id !== login.ServerId,
   );
