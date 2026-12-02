@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, header};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use crabby_auth::{Auth, Client, Error, Reply, Transport};
 use crabby_config::credentials::Secret;
@@ -1132,6 +1132,38 @@ async fn a_logout_keeps_jellyfin_web_on_its_login_page() {
     let plain = body_json(harness.send(get("/Branding/Configuration")).await).await;
     let plain = plain["LoginDisclaimer"].as_str().expect("a disclaimer");
     assert!(!plain.contains('<'), "{plain}");
+}
+
+#[tokio::test]
+async fn jellyfin_desktop_finds_the_server_before_the_web_login() {
+    let harness = Harness::new().await;
+    let agent = "JellyfinDesktop/2.0.0 (Linux; x86_64) Chrome/130.0.0.0";
+    let request = |method: Method, path: &str| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::USER_AGENT, agent)
+            .body(Body::empty())
+            .expect("a request")
+    };
+    let root = harness.send(request(Method::HEAD, "/")).await;
+    assert!(root.status().is_redirection());
+    assert_eq!(location(&root), "web/");
+    for path in ["/web/", "/web/index.html"] {
+        let resolved = harness.send(request(Method::HEAD, path)).await;
+        assert_eq!(resolved.status(), StatusCode::OK, "{path}");
+    }
+    let info = harness
+        .send(request(Method::GET, "/System/Info/Public"))
+        .await;
+    let info = body_json(info).await;
+    assert!(
+        info["Id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{info}"
+    );
+    let page = harness.send(request(Method::GET, "/web/")).await;
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&page), public_login());
 }
 
 #[tokio::test]

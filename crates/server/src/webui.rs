@@ -3,7 +3,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use crabby_auth::Transport;
 
@@ -148,8 +148,14 @@ pub async fn root() -> Redirect {
     Redirect::to(WEB_ROOT)
 }
 
-fn page<T: Transport>(auth: &crabby_auth::Auth<T>, name: &str, headers: &HeaderMap) -> Response {
+fn page<T: Transport>(
+    auth: &crabby_auth::Auth<T>,
+    method: &Method,
+    name: &str,
+    headers: &HeaderMap,
+) -> Response {
     if name == INDEX
+        && method == Method::GET
         && let Some(login) = browser::gate(auth, headers)
     {
         return login;
@@ -160,15 +166,20 @@ fn page<T: Transport>(auth: &crabby_auth::Auth<T>, name: &str, headers: &HeaderM
     )
 }
 
-pub async fn index<T: Transport>(State(auth): Shared<T>, headers: HeaderMap) -> Response {
-    page(&auth, INDEX, &headers)
+pub async fn index<T: Transport>(
+    State(auth): Shared<T>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    page(&auth, &method, INDEX, &headers)
 }
 
 pub async fn file<T: Transport>(
     State(auth): Shared<T>,
+    method: Method,
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
     let name = if name.is_empty() { INDEX } else { &name };
-    page(&auth, name, &headers)
+    page(&auth, &method, name, &headers)
 }
