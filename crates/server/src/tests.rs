@@ -1050,6 +1050,26 @@ async fn a_logout_keeps_jellyfin_web_on_its_login_page() {
     assert_eq!(first.status(), StatusCode::NO_CONTENT);
     let out = web_cookie(&first).expect("a logged-out cookie");
     assert_eq!(out, "crabby_web=out");
+    let attributes = set_cookies(&first)
+        .into_iter()
+        .find(|set| set.starts_with("crabby_web="))
+        .expect("the logged-out cookie");
+    assert!(
+        attributes.contains("; Path=/;") && attributes.contains("HttpOnly"),
+        "{attributes}"
+    );
+    let linked = harness
+        .send(with_cookie("/Branding/Configuration", &cookie))
+        .await;
+    assert_eq!(linked.headers()[header::VARY], "cookie");
+    assert_eq!(linked.headers()[header::CACHE_CONTROL], "no-store");
+    let linked = body_json(linked).await;
+    assert!(
+        linked["LoginDisclaimer"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("<form")),
+        "{linked}"
+    );
     let second = harness.send(logout(Some(&cookie))).await;
     assert_eq!(second.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(web_cookie(&second).as_deref(), Some("crabby_web=out"));

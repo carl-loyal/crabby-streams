@@ -825,7 +825,7 @@ let
             browser.element(ACTIVE + ".loginDisclaimer button")
             assert browser.run("return location.href;").startswith(BASE + "/web/"), browser.run("return location.href;")
             assert browser.run("return location.hash;").startswith("#/login"), browser.run("return location.hash;")
-            assert browser.run("const f = document.querySelector(arguments[0]); return !f || f.offsetParent === null;", ACTIVE + ".manualLoginForm")
+            assert browser.run("const f = document.querySelector(arguments[0]); return !!f && f.offsetParent === null;", ACTIVE + ".manualLoginForm")
 
             step("log in again from the login page")
             browser.click(ACTIVE + ".loginDisclaimer button")

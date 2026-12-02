@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
@@ -58,7 +58,7 @@ const BROWSER_DISCLAIMER: &str = "<form action=\"/link/login\" method=\"get\"><i
      button-submit block emby-button\">Log in</button></form><style>.manualLoginForm, .btnManual, \
      .btnForgotPassword { display: none !important; }</style>";
 
-pub async fn branding(headers: HeaderMap) -> Json<Value> {
+pub async fn branding(headers: HeaderMap) -> Response {
     let disclaimer = if crate::browser::known(&headers) {
         BROWSER_DISCLAIMER.to_owned()
     } else {
@@ -67,11 +67,16 @@ pub async fn branding(headers: HeaderMap) -> Json<Value> {
             crabby_config::PUBLIC_URL
         )
     };
-    Json(json!({
+    let mut response = Json(json!({
         "LoginDisclaimer": disclaimer,
         "CustomCss": "",
         "SplashscreenEnabled": false,
     }))
+    .into_response();
+    let answer = response.headers_mut();
+    answer.insert(header::VARY, HeaderValue::from_static("cookie"));
+    answer.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 pub async fn branding_css() -> Response {
