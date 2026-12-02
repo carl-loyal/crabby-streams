@@ -249,12 +249,28 @@ impl<T: Transport> Auth<T> {
         if !linked {
             return Err(Error::NotAuthorized);
         }
+        let token = self.issue(user.id, &redeemed.client, now).await?;
+        Ok(Authenticated {
+            user,
+            device_id: redeemed.client.device_id,
+            token,
+        })
+    }
+
+    pub async fn issue(
+        &self,
+        user: UserId,
+        client: &Client,
+        now: i64,
+    ) -> Result<DeviceToken, Error> {
+        if client.device_id.is_empty() {
+            return Err(Error::NotAuthorized);
+        }
         let token = DeviceToken::generate()?;
-        let client = &redeemed.client;
         self.store
             .put_device(
                 NewDevice {
-                    user: user.id,
+                    user,
                     device_id: &client.device_id,
                     name: &client.device_name,
                     client: &client.app_name,
@@ -264,11 +280,7 @@ impl<T: Transport> Auth<T> {
                 now,
             )
             .await?;
-        Ok(Authenticated {
-            user,
-            device_id: redeemed.client.device_id,
-            token,
-        })
+        Ok(token)
     }
 
     pub fn device(&self, token: &str, now: i64) -> Result<Option<(User, Device)>, Error> {

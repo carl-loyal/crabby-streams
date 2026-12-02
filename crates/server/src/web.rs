@@ -1,13 +1,26 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, HeaderValue, Uri};
 use crabby_auth::Authorization;
 pub use crabby_meta::iso8601;
 
 const AUTHORIZATION_HEADERS: [&str; 2] = ["authorization", "x-emby-authorization"];
 const TOKEN_HEADERS: [&str; 2] = ["x-emby-token", "x-mediabrowser-token"];
 const TOKEN_PARAMETERS: [&str; 2] = ["api_key", "apikey"];
+const SECURE_SCHEME: &str = "https://";
+
+fn secure() -> bool {
+    crabby_config::PUBLIC_URL.starts_with(SECURE_SCHEME)
+}
+
+pub fn set_cookie(name: &str, value: &str, path: &str, max_age: i64) -> HeaderValue {
+    let secure = if secure() { "; Secure" } else { "" };
+    let text =
+        format!("{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}");
+    HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

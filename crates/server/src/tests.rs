@@ -183,6 +183,28 @@ impl Harness {
         format!("crabby_link_session={}", self.session)
     }
 
+    async fn web_login(&self, device_id: &str) -> Response {
+        let fields = json!({
+            "csrf": self.csrf,
+            "deviceId": device_id,
+            "deviceName": "Firefox",
+        });
+        self.send(
+            Request::post("/link/web/token")
+                .header(header::COOKIE, self.cookie())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(fields.to_string()))
+                .expect("a request"),
+        )
+        .await
+    }
+
+    async fn web_cookie(&self, device_id: &str) -> String {
+        let response = self.web_login(device_id).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        web_cookie(&response).expect("a web cookie")
+    }
+
     async fn link_form(&self, path: &str, fields: &str) -> Response {
         self.send(
             Request::post(path)
@@ -193,6 +215,30 @@ impl Harness {
         )
         .await
     }
+}
+
+fn set_cookies(response: &Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn web_cookie(response: &Response) -> Option<String> {
+    set_cookies(response)
+        .into_iter()
+        .find(|cookie| cookie.starts_with("crabby_web="))
+        .and_then(|cookie| cookie.split(';').next().map(str::to_owned))
+}
+
+fn with_cookie(path: &str, cookie: &str) -> Request<Body> {
+    Request::get(path)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("a request")
 }
 
 async fn text(response: Response) -> String {
@@ -768,12 +814,14 @@ async fn display_preferences_are_stored_for_the_user() {
 #[tokio::test]
 async fn jellyfin_web_is_served_with_and_without_compression() {
     let harness = Harness::new().await;
+    let cookie = harness.web_cookie("web-1").await;
     let root = harness.send(get("/")).await;
     assert!(root.status().is_redirection());
     assert_eq!(root.headers()[header::LOCATION], "web/");
     let compressed = harness
         .send(
             Request::get("/web/")
+                .header(header::COOKIE, &cookie)
                 .header(header::ACCEPT_ENCODING, "br, gzip;q=0.8")
                 .body(Body::empty())
                 .expect("a request"),
@@ -785,6 +833,7 @@ async fn jellyfin_web_is_served_with_and_without_compression() {
     let plain = harness
         .send(
             Request::get("/web/index.html")
+                .header(header::COOKIE, &cookie)
                 .header(header::ACCEPT_ENCODING, "gzip;q=0")
                 .body(Body::empty())
                 .expect("a request"),
@@ -803,6 +852,7 @@ async fn jellyfin_web_is_served_with_and_without_compression() {
     );
     let revalidate = |tag: String, encoding: &'static str| {
         Request::get("/web/index.html")
+            .header(header::COOKIE, &cookie)
             .header(header::IF_NONE_MATCH, tag)
             .header(header::ACCEPT_ENCODING, encoding)
             .body(Body::empty())
@@ -819,6 +869,163 @@ async fn jellyfin_web_is_served_with_and_without_compression() {
     assert!(body_json(config).await["themes"].is_array());
     let missing = harness.send(get("/web/no-such-file.js")).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+fn location(response: &Response) -> &str {
+    response.headers()[header::LOCATION]
+        .to_str()
+        .expect("a location")
+}
+
+#[tokio::test]
+async fn jellyfin_web_without_a_web_login_goes_to_the_identity_provider() {
+    let harness = Harness::new().await;
+    for request in [
+        get("/web/"),
+        get("/web/index.html"),
+        with_cookie("/web/", "crabby_web=not-sealed"),
+    ] {
+        let response = harness.send(request).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), "/link/login?to=web");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+    let config = harness.send(get("/web/config.json")).await;
+    assert_eq!(config.status(), StatusCode::OK);
+    let login = harness.send(get("/link/login?to=web")).await;
+    assert_eq!(location(&login), "/link?done=unavailable");
+    assert!(
+        set_cookies(&login)
+            .iter()
+            .any(|cookie| cookie.starts_with("crabby_link_next=web;")),
+        "{:?}",
+        set_cookies(&login)
+    );
+    let failed = harness
+        .send(with_cookie(
+            "/link/callback?state=abc&code=def",
+            "crabby_link_next=web",
+        ))
+        .await;
+    assert_eq!(location(&failed), "/link?done=login-failed");
+    assert!(
+        set_cookies(&failed)
+            .iter()
+            .any(|cookie| cookie.starts_with("crabby_link_next=;")),
+        "{:?}",
+        set_cookies(&failed)
+    );
+    let page = text(harness.send(get("/link?done=web-failed")).await).await;
+    assert!(page.contains("Jellyfin Web cannot log in"), "{page}");
+    assert!(page.contains("href=\"/web/\""), "{page}");
+}
+
+#[tokio::test]
+async fn the_web_login_page_runs_only_its_own_script() {
+    let harness = Harness::new().await;
+    let expired = harness.send(get("/link/web")).await;
+    assert_eq!(location(&expired), "/link?done=expired");
+    let page = harness
+        .send(with_cookie("/link/web", &harness.cookie()))
+        .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let policy = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("a policy")
+        .to_owned();
+    assert!(policy.contains("script-src 'self'"), "{policy}");
+    assert!(!policy.contains("unsafe"), "{policy}");
+    let page = text(page).await;
+    assert!(
+        page.contains(&format!("data-csrf=\"{}\"", harness.csrf)),
+        "{page}"
+    );
+    assert!(page.contains("src=\"/link/web.js\""), "{page}");
+    let script = harness.send(get("/link/web.js")).await;
+    assert!(
+        script.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .is_ok_and(|kind| kind.starts_with("text/javascript"))
+    );
+    let script = text(script).await;
+    assert!(script.contains("jellyfin_credentials"), "{script}");
+    assert!(script.contains("_deviceId2"), "{script}");
+}
+
+#[tokio::test]
+async fn jellyfin_web_gets_a_token_for_its_own_device_once() {
+    let harness = Harness::new().await;
+    let wrong = json!({"csrf": "wrong", "deviceId": "web-1"}).to_string();
+    let refused = harness
+        .send(
+            Request::post("/link/web/token")
+                .header(header::COOKIE, harness.cookie())
+                .body(Body::from(wrong))
+                .expect("a request"),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let unnamed = harness.web_login("").await;
+    assert_eq!(unnamed.status(), StatusCode::BAD_REQUEST);
+    let response = harness.web_login("web-1").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookies = set_cookies(&response);
+    assert!(
+        cookies
+            .iter()
+            .any(|cookie| cookie.starts_with("crabby_link_session=;")),
+        "{cookies:?}"
+    );
+    let cookie = web_cookie(&response).expect("a web cookie");
+    assert!(
+        cookies.iter().any(|set| set.starts_with(&cookie)
+            && set.contains("Path=/;")
+            && set.contains("HttpOnly")),
+        "{cookies:?}"
+    );
+    let login = body_json(response).await;
+    assert_eq!(login["ServerId"], json!(crate::ids::server()));
+    assert_eq!(login["UserId"], json!(crate::ids::user(&harness.user)));
+    let token = login["AccessToken"].as_str().expect("a token");
+    assert!(!cookie.contains(token), "the cookie holds the token");
+    let info = harness
+        .send(signed(
+            "GET",
+            "/System/Info",
+            &web_header(token, "web-1"),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(info.status(), StatusCode::OK);
+    let other = harness
+        .send(signed(
+            "GET",
+            "/System/Info",
+            &web_header(token, "web-2"),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+    let device = harness
+        .auth
+        .device(token, web::now())
+        .expect("the store")
+        .expect("the device")
+        .1;
+    assert_eq!(device.client, "Jellyfin Web");
+    assert_eq!(device.name, "Firefox");
+    let served = harness.send(with_cookie("/web/", &cookie)).await;
+    assert_eq!(served.status(), StatusCode::OK);
+    let again = harness.web_login("web-1").await;
+    assert_eq!(again.status(), StatusCode::FORBIDDEN);
+    harness
+        .auth
+        .store()
+        .revoke_device(harness.user.id, "web-1")
+        .await
+        .expect("a revocation");
+    let revoked = harness.send(with_cookie("/web/", &cookie)).await;
+    assert_eq!(location(&revoked), "/link/login?to=web");
 }
 
 #[test]

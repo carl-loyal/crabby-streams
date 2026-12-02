@@ -2,9 +2,13 @@ use std::io::Read as _;
 use std::sync::{LazyLock, OnceLock};
 
 use axum::body::Bytes;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
+use crabby_auth::Transport;
+
+use crate::browser;
+use crate::jellyfin::Shared;
 
 pub struct File {
     pub name: &'static str,
@@ -144,17 +148,27 @@ pub async fn root() -> Redirect {
     Redirect::to(WEB_ROOT)
 }
 
-pub async fn index(headers: HeaderMap) -> Response {
-    find(INDEX).map_or_else(
+fn page<T: Transport>(auth: &crabby_auth::Auth<T>, name: &str, headers: &HeaderMap) -> Response {
+    if name == INDEX
+        && let Some(login) = browser::gate(auth, headers)
+    {
+        return login;
+    }
+    find(name).map_or_else(
         || StatusCode::NOT_FOUND.into_response(),
-        |file| serve(file, &headers),
+        |file| serve(file, headers),
     )
 }
 
-pub async fn file(Path(name): Path<String>, headers: HeaderMap) -> Response {
+pub async fn index<T: Transport>(State(auth): Shared<T>, headers: HeaderMap) -> Response {
+    page(&auth, INDEX, &headers)
+}
+
+pub async fn file<T: Transport>(
+    State(auth): Shared<T>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let name = if name.is_empty() { INDEX } else { &name };
-    find(name).map_or_else(
-        || StatusCode::NOT_FOUND.into_response(),
-        |file| serve(file, &headers),
-    )
+    page(&auth, name, &headers)
 }

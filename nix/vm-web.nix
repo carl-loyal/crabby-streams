@@ -737,19 +737,8 @@ let
 
 
         def check(browser):
-            step("log in with Quick Connect")
+            step("log in through the identity provider")
             browser.go(BASE + "/web/")
-            browser.click(ACTIVE + ".btnQuick")
-            code = browser.until("a Quick Connect code", "const d = document.getElementById('quickConnectAlert'); const m = d && d.innerText.match(/\\b[0-9]{6}\\b/); return m && m[0];")
-            main_window = call("GET", browser.session + "/window")
-            link_window = call("POST", browser.session + "/window/new", {"type": "tab"})["handle"]
-            call("POST", browser.session + "/window", {"handle": link_window})
-            browser.go(BASE + "/link/login")
-            browser.type("#code", code)
-            browser.click("form[action='/link/authorize'] button")
-            browser.shows("is authorized")
-            call("DELETE", browser.session + "/window")
-            call("POST", browser.session + "/window", {"handle": main_window})
             browser.until("the home page", "return location.hash.includes('home');")
 
             step("browse")

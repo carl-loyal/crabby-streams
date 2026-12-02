@@ -2,6 +2,7 @@
 
 mod app;
 mod browse;
+mod browser;
 mod external;
 mod ids;
 mod images;
@@ -210,8 +211,8 @@ fn router<B: Backend>(app: App<B>) -> Router {
         .get("/health", health::<B>)
         .get("/", webui::root)
         .get("/web", webui::root)
-        .get("/web/", webui::index)
-        .get("/web/{*path}", webui::file)
+        .get("/web/", webui::index::<Transport<B>>)
+        .get("/web/{*path}", webui::file::<Transport<B>>)
         .get("/socket", socket::socket::<B>)
         .get("/System/Info/Public", system::info_public)
         .get("/System/Info", system::info)
@@ -300,6 +301,9 @@ fn router<B: Backend>(app: App<B>) -> Router {
         .get("/link/style.css", link::style)
         .get("/link/login", link::login::<Transport<B>>)
         .get("/link/callback", link::callback::<Transport<B>>)
+        .get("/link/web", link::web_login::<Transport<B>>)
+        .get("/link/web.js", link::web_script)
+        .post("/link/web/token", link::web_token::<Transport<B>>)
         .post("/link/authorize", link::authorize::<Transport<B>>)
         .post("/link/revoke", link::revoke::<Transport<B>>)
         .post("/link/logout", link::logout::<Transport<B>>)
