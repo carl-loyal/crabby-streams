@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
 use crate::Error;
+use crate::answers::{Answer, Answers};
 use crate::decode::{LONGEST_TEXT_BYTES, Subtitle, is_xz};
 use crate::guess::Release;
 use crate::limits::Limits;
@@ -44,6 +45,8 @@ const VIDEO_EXTENSIONS: [&str; 8] = [
     ".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv",
 ];
 const LONGEST_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
+const ANSWER_LIFETIME: Duration = Duration::from_secs(3600);
+const MOST_KEPT_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
 const FAILED_PAUSE: Duration = Duration::from_secs(10 * 60);
 const MOVIE_MATCHES: [Match; 1] = [Match::Title];
 const SPECIALS_SEASON: u32 = 0;
@@ -65,6 +68,7 @@ pub struct TsukiHime {
     base: &'static str,
     storage_base: &'static str,
     limits: Limits,
+    answers: Answers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,9 +202,9 @@ fn lists_no_language(entry: &Value) -> bool {
         .is_none_or(Vec::is_empty)
 }
 
-fn torrents(language: Language, entries: Vec<Value>) -> Vec<Torrent> {
-    let (mut listed, mut unlisted): (Vec<Value>, Vec<Value>) = entries
-        .into_iter()
+fn torrents(language: Language, entries: &[Value]) -> Vec<Torrent> {
+    let (mut listed, mut unlisted): (Vec<&Value>, Vec<&Value>) = entries
+        .iter()
         .filter(|entry| {
             entry.get("state").and_then(Value::as_str) == Some(COMPLETED)
                 && (has_language(entry, language) || lists_no_language(entry))
@@ -534,6 +538,7 @@ impl TsukiHime {
                 .storage_url
                 .ok_or(Error::Response(NO_STORAGE_ADDRESS))?,
             limits: Limits::new(settings.limits),
+            answers: Answers::new(ANSWER_LIFETIME, MOST_KEPT_ANSWER_BYTES),
         })
     }
 
@@ -566,11 +571,17 @@ impl TsukiHime {
         Ok(response)
     }
 
-    async fn json(&self, path: &str) -> Result<Option<Value>, Error> {
+    async fn json(&self, path: &str) -> Result<Answer, Error> {
+        self.answers
+            .get_or_fetch(path, || self.fetch_json(path))
+            .await
+    }
+
+    async fn fetch_json(&self, path: &str) -> Result<(Option<Value>, u64), Error> {
         let url = format!("{}{path}", self.base);
         let response = self.send(false, &url).await?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok((None, 0));
         }
         let bytes = self.noticed(
             response
@@ -579,7 +590,7 @@ impl TsukiHime {
                 .map_err(Error::from),
         )?;
         match serde_json::from_slice(&bytes) {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => Ok((Some(value), bytes.len() as u64)),
             Err(_) => {
                 self.limits.pause(FAILED_PAUSE);
                 Err(Error::Response(INVALID_ANSWER))
@@ -603,7 +614,12 @@ impl TsukiHime {
         let Some(lookup) = lookup else {
             return Ok(Vec::new());
         };
-        let Some(anime) = self.json(&lookup).await?.filter(|anime| !is_falsy(anime)) else {
+        let found_anime = self.json(&lookup).await?;
+        let Some(anime) = found_anime
+            .as_ref()
+            .as_ref()
+            .filter(|anime| !is_falsy(anime))
+        else {
             return Ok(Vec::new());
         };
         let id = text(anime.get("id"));
@@ -619,12 +635,13 @@ impl TsukiHime {
             }
             Kind::Movie => format!("/animes/{id}"),
         };
-        let entries = match self.json(&path).await? {
-            Some(Value::Object(mut map)) => match map.remove("results") {
-                Some(Value::Array(entries)) => entries,
-                _ => Vec::new(),
+        let listing = self.json(&path).await?;
+        let entries = match listing.as_ref() {
+            Some(Value::Object(map)) => match map.get("results") {
+                Some(Value::Array(entries)) => entries.as_slice(),
+                _ => &[],
             },
-            _ => Vec::new(),
+            _ => &[],
         };
         let torrents = torrents(query.language, entries);
         let ends = started + SEARCH_DEADLINE.mul_f64(DETAILS_SHARE_OF_DEADLINE);
@@ -633,28 +650,29 @@ impl TsukiHime {
                 .iter()
                 .map(|torrent| {
                     let path = format!("/torrents/{}", torrent.id);
-                    let detail: BoxFuture<'_, Option<Result<Option<Value>, Error>>> =
+                    let detail: BoxFuture<'_, Option<Result<Answer, Error>>> =
                         Box::pin(async move { timeout_at(ends, self.json(&path)).await.ok() });
                     detail
                 })
                 .collect(),
         )
         .await;
-        let entry = anime_entry(video, &anime);
+        let entry = anime_entry(video, anime);
         let mut seen = HashSet::new();
         let mut found = Vec::new();
         let mut failure = None;
         let mut cut = false;
         for (torrent, detail) in torrents.iter().zip(details) {
             match detail {
-                Some(Ok(Some(detail))) => {
-                    found.extend(candidates_of(query, torrent, &detail, entry, &mut seen));
+                Some(Ok(answer)) => {
+                    if let Some(detail) = answer.as_ref() {
+                        found.extend(candidates_of(query, torrent, detail, entry, &mut seen));
+                    }
                 }
                 Some(Err(error)) => {
                     failure.get_or_insert(error);
                 }
                 None => cut = true,
-                Some(Ok(None)) => {}
             }
         }
         match failure {
@@ -786,7 +804,7 @@ mod tests {
                 "name": "[New] A - 15", "source_date": "20", "animetosho": true}),
             json!({"id": "../5", "state": "completed", "sublangs": ["en"]}),
         ];
-        let kept = torrents(Language::En, entries);
+        let kept = torrents(Language::En, &entries);
         assert_eq!(
             kept,
             [
@@ -805,14 +823,14 @@ mod tests {
         let many: Vec<Value> = (1..30)
             .map(|id| json!({"id": id, "state": "completed", "sublangs": ["en"]}))
             .collect();
-        assert_eq!(torrents(Language::En, many.clone()).len(), MOST_TORRENTS);
+        assert_eq!(torrents(Language::En, &many).len(), MOST_TORRENTS);
         let unnamed_first = [
             vec![json!({"id": 0, "state": "completed", "sublangs": ["en"]})],
             many,
         ]
         .concat();
         assert_eq!(
-            torrents(Language::En, unnamed_first).len(),
+            torrents(Language::En, &unnamed_first).len(),
             MOST_TORRENTS - 1
         );
     }
@@ -832,7 +850,7 @@ mod tests {
                 "source_date": 10}),
         ];
         let ids = |language| -> Vec<String> {
-            torrents(language, entries.clone())
+            torrents(language, &entries)
                 .into_iter()
                 .map(|torrent| torrent.id)
                 .collect()
@@ -842,7 +860,7 @@ mod tests {
         let listed: Vec<Value> = (100..130)
             .map(|id| json!({"id": id, "state": "completed", "sublangs": ["de"]}))
             .collect();
-        let crowded = torrents(Language::De, [entries.clone(), listed].concat());
+        let crowded = torrents(Language::De, &[entries.clone(), listed].concat());
         assert_eq!(crowded.len(), MOST_TORRENTS);
         assert!(
             crowded
