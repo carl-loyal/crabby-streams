@@ -3266,6 +3266,30 @@ async fn a_subtitle_that_cannot_be_read_by_index_is_read_from_the_whole_file() {
 }
 
 #[test]
+fn the_ends_of_the_intro_and_the_recap_are_kept_for_a_skip() {
+    use crate::play::skip_targets;
+    use crabby_media::{MediaSegment, SegmentType};
+    use std::time::Duration;
+    let segment = |kind, start, end| MediaSegment {
+        kind,
+        start: Duration::from_secs(start),
+        end: Duration::from_secs(end),
+    };
+    let segments = [
+        segment(SegmentType::Recap, 0, 60),
+        segment(SegmentType::Intro, 90, 180),
+        segment(SegmentType::Outro, 1300, 1440),
+        segment(SegmentType::Intro, 1400, 1440),
+    ];
+    let runtime = Some(Duration::from_secs(1440));
+    assert_eq!(
+        skip_targets(&segments, runtime),
+        [Duration::from_secs(60), Duration::from_secs(180)]
+    );
+    assert_eq!(skip_targets(&segments, None).len(), 3);
+}
+
+#[test]
 fn a_resume_prefetch_starts_at_the_keyframe_before_the_position() {
     use crate::play::resume_range;
     use std::time::Duration;

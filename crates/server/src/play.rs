@@ -11,8 +11,9 @@ use crabby_config::{AnimeAudio, Language};
 use crabby_config::{media, torbox};
 use crabby_egress::{Lanes, Priority};
 use crabby_media::{
-    Allow, AudioPlan, Burn, Decision, Demuxer, DeviceProfile, Kind, MediaInfo, Output, Plan,
-    Preference, Script, VideoPlan, boundaries, copy_boundaries, decide, default_tracks,
+    Allow, AudioPlan, Burn, Decision, Demuxer, DeviceProfile, Kind, MediaInfo, MediaSegment,
+    Output, Plan, Preference, Script, SegmentType, VideoPlan, boundaries, copy_boundaries, decide,
+    default_tracks,
 };
 use crabby_meta::{Details, ItemKey, Mapping, Meta, Numbering, SeasonSummary, Source};
 use crabby_parse::Date;
@@ -30,7 +31,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
 
-use crate::media_cache::MediaCache;
+use crate::media_cache::{Claim, MediaCache};
 use crate::picked;
 use crate::probes::{Probed, Probes};
 use crate::upstream::Later;
@@ -111,6 +112,7 @@ const DISK_PART_BYTES: u64 = 8 * 1024 * 1024;
 const DISK_SECONDS: u64 = 20;
 const MAX_DISK_BYTES: u64 = 192 * 1024 * 1024;
 const PICK_LIFETIME_SECONDS: i64 = 14 * 24 * 60 * 60;
+const CLAIM_RETRY: Duration = Duration::from_secs(1);
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -1650,13 +1652,35 @@ async fn write_part(
     }
 }
 
+async fn claimed(stored: &(Arc<MediaCache>, String)) -> Option<Claim> {
+    let waited = async {
+        loop {
+            if let Some(claim) = stored.0.claim(&stored.1) {
+                return claim;
+            }
+            tokio::time::sleep(CLAIM_RETRY).await;
+        }
+    };
+    tokio::time::timeout(SPARE_LIMIT, waited).await.ok()
+}
+
+pub(crate) fn skip_targets(segments: &[MediaSegment], duration: Option<Duration>) -> Vec<Duration> {
+    segments
+        .iter()
+        .filter(|segment| matches!(segment.kind, SegmentType::Intro | SegmentType::Recap))
+        .map(|segment| segment.end)
+        .filter(|end| duration.is_none_or(|duration| *end < duration))
+        .collect()
+}
+
 async fn keep_on_disk<M: Upstream>(
     opened: &Arc<Opened<M>>,
     stored: (Arc<MediaCache>, String),
-    position: Duration,
+    positions: &[Duration],
+    fonts: bool,
 ) -> Option<crabby_pipeline::Error> {
-    let _claim = stored.0.claim(&stored.1)?;
-    if font_pack(&opened.info) && ass_tracks(&opened.info).next().is_some() {
+    let _claim = claimed(&stored).await?;
+    if fonts && font_pack(&opened.info) && ass_tracks(&opened.info).next().is_some() {
         let read = blocking(
             Arc::clone(opened),
             (crabby_media::open_header, SPARE_LIMIT, Lane::Spare),
@@ -1679,10 +1703,26 @@ async fn keep_on_disk<M: Upstream>(
             write_part(&stored, size, start, chunks).await;
         }
     }
-    let range = disk_range(size, opened.info.duration, &opened.points, position)?;
-    if stored.0.covered(&stored.1, range.start, range.end) {
-        return None;
+    for position in positions {
+        let Some(range) = disk_range(size, opened.info.duration, &opened.points, *position) else {
+            continue;
+        };
+        if stored.0.covered(&stored.1, range.start, range.end) {
+            continue;
+        }
+        if let Some(error) = store_range(opened, &stored, size, range).await {
+            return Some(error);
+        }
     }
+    None
+}
+
+async fn store_range<M: Upstream>(
+    opened: &Opened<M>,
+    stored: &(Arc<MediaCache>, String),
+    size: u64,
+    range: Range<u64>,
+) -> Option<crabby_pipeline::Error> {
     let mut feed = Feed::start_with_priority(
         Arc::clone(&opened.upstream),
         Some(Arc::clone(&opened.spans)),
@@ -1705,12 +1745,12 @@ async fn keep_on_disk<M: Upstream>(
             chunks.push(chunk.data);
             let length = chunks_length(&chunks);
             if length >= DISK_PART_BYTES {
-                write_part(&stored, size, start, std::mem::take(&mut chunks)).await;
+                write_part(stored, size, start, std::mem::take(&mut chunks)).await;
                 start += length;
             }
         }
         if !chunks.is_empty() {
-            write_part(&stored, size, start, chunks).await;
+            write_part(stored, size, start, chunks).await;
         }
         failure
     };
@@ -2170,7 +2210,9 @@ impl<R: Releases> Playback<R> {
                             prefetch_resume(&opened, resume).await;
                         }
                         (Keep::Disk(position), Some(cache)) => {
-                            if let Some(error) = keep_on_disk(&opened, cache, position).await {
+                            if let Some(error) =
+                                keep_on_disk(&opened, cache, &[position], true).await
+                            {
                                 playback.note(&opened, &error);
                             }
                         }
@@ -2443,6 +2485,33 @@ impl<R: Releases> Playback<R> {
             && let Ok(runtime) = Handle::try_current()
         {
             drop(runtime.spawn_blocking(move || cache.remove(&name)));
+        }
+    }
+
+    pub async fn keep_targets(&self, opened: &Arc<Opened<R::Media>>, segments: &[MediaSegment]) {
+        let targets = skip_targets(segments, opened.info.duration);
+        if targets.is_empty() {
+            return;
+        }
+        let Some(stored) = self.releases.cache(&opened.release, opened.wanted) else {
+            for target in targets {
+                prefetch_resume(opened, target).await;
+            }
+            return;
+        };
+        let size = opened.upstream.size();
+        let missing: Vec<Duration> = targets
+            .into_iter()
+            .filter(|target| {
+                disk_range(size, opened.info.duration, &opened.points, *target)
+                    .is_some_and(|range| !stored.0.covered(&stored.1, range.start, range.end))
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        if let Some(error) = keep_on_disk(opened, stored, &missing, false).await {
+            self.note(opened, &error);
         }
     }
 

@@ -319,8 +319,8 @@ impl Wish {
     }
 }
 
-async fn extras<B: Backend>(app: &App<B>, wish: Wish, opened: &Opened<Media<B>>) {
-    crate::marks::warm(app, opened).await;
+async fn extras<B: Backend>(app: &App<B>, wish: Wish, opened: &Arc<Opened<Media<B>>>) {
+    let segments = crate::marks::warm(app, opened).await;
     if app.subtitles.has_sources()
         && crate::playback::wants_external(opened, wish.language, wish.anime_audio)
     {
@@ -330,6 +330,7 @@ async fn extras<B: Backend>(app: &App<B>, wish: Wish, opened: &Opened<Media<B>>)
                 .await,
         );
     }
+    app.play.keep_targets(opened, &segments).await;
 }
 
 fn warmed<B: Backend>(app: &App<B>, wish: Wish, key: ItemKey, position: Duration) -> bool {

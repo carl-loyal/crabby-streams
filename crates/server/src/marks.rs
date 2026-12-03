@@ -190,8 +190,8 @@ async fn looked_up<B: Backend>(
         .flatten()
 }
 
-pub async fn warm<B: Backend>(app: &App<B>, opened: &Opened<Media<B>>) {
-    drop(found_for(app, opened.key, Some(opened)).await);
+pub async fn warm<B: Backend>(app: &App<B>, opened: &Opened<Media<B>>) -> Vec<MediaSegment> {
+    found_for(app, opened.key, Some(opened)).await
 }
 
 async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<MediaSegment> {
@@ -200,7 +200,15 @@ async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<M
         .latest(viewer.user.id, key)
         .map(|play| Arc::clone(&play.opened))
         .or_else(|| app.play.known(key, viewer.taste()));
-    found_for(app, key, opened.as_deref()).await
+    let segments = found_for(app, key, opened.as_deref()).await;
+    if let Some(opened) = opened {
+        let play = Arc::clone(&app.play);
+        let targets = segments.clone();
+        drop(tokio::spawn(async move {
+            play.keep_targets(&opened, &targets).await;
+        }));
+    }
+    segments
 }
 
 async fn found_for<B: Backend>(
