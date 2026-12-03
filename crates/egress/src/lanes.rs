@@ -412,12 +412,13 @@ impl Lanes {
                 let _ = tokio::time::timeout(PAUSE_CHECK_INTERVAL, playback_changed).await;
             } else {
                 tokio::select! {
+                    biased;
+                    () = playback_changed => {}
                     granted = tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters)) => {
                         if granted.is_ok() {
                             return Ok(());
                         }
                     }
-                    () = playback_changed => {}
                 }
             }
             self.refuse_a_long_pause()?;

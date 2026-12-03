@@ -1767,7 +1767,9 @@ async fn waiting_playback_requests_get_the_freed_request_starts_before_backgroun
     let background = take(Priority::Background);
     tokio::time::sleep(START_STAGGER).await;
     let playback: Vec<_> = (0..idle_starts).map(|_| take(Priority::Playback)).collect();
-    tokio::time::sleep(LIMITER_WINDOW - START_STAGGER * 2 + START_STAGGER / 2).await;
+    let since_the_burst = START_STAGGER * 2;
+    let before_the_playback_starts_expire = START_STAGGER / 2;
+    tokio::time::sleep(LIMITER_WINDOW - since_the_burst + before_the_playback_starts_expire).await;
     for request in playback {
         assert!(
             request.is_finished(),
