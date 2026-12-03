@@ -1554,10 +1554,17 @@ pub(crate) fn disk_range_for(
     (position, seconds): (Duration, u64),
 ) -> Option<Range<u64>> {
     let lead = Duration::from_secs(u64::from(media::SEGMENT_SECONDS));
+    let begin = position.saturating_sub(lead);
+    let keyframes_before = points.partition_point(|(time, _)| *time <= begin);
+    let (keyframe, _) = *points.get(keyframes_before.checked_sub(1)?)?;
+    let before_position = position
+        .saturating_sub(keyframe)
+        .as_secs()
+        .saturating_add(1);
     byte_range(
         (size, duration, points),
-        position.saturating_sub(lead),
-        (seconds, MIN_RESUME_BYTES, MAX_DISK_BYTES),
+        begin,
+        (before_position + seconds, MIN_RESUME_BYTES, MAX_DISK_BYTES),
     )
 }
 

@@ -3333,6 +3333,21 @@ fn the_ends_of_the_intro_and_the_recap_are_kept_for_a_skip() {
 }
 
 #[test]
+fn a_stored_range_reaches_past_the_position_by_the_wanted_seconds() {
+    use crate::play::disk_range_for;
+    use std::time::Duration;
+    let megabyte_a_second = 1_440_000_000;
+    let runtime = Some(Duration::from_secs(1440));
+    let points = [(Duration::ZERO, 0), (Duration::from_secs(600), 600_000_000)];
+    let position = Duration::from_secs(615);
+    let after = 12;
+    let range =
+        disk_range_for(megabyte_a_second, runtime, &points, (position, after)).expect("a range");
+    assert_eq!(range.start, 600_000_000);
+    assert!(range.end >= (615 + after) * 1_000_000);
+}
+
+#[test]
 fn a_resume_prefetch_starts_at_the_keyframe_before_the_position() {
     use crate::play::resume_range;
     use std::time::Duration;

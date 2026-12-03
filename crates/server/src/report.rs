@@ -327,14 +327,19 @@ async fn extras<B: Backend>(
 ) {
     let segments = crate::marks::warm(app, opened).await;
     let subtitle = async {
-        if app.subtitles.has_sources()
-            && crate::playback::wants_external(opened, wish.language, wish.anime_audio)
-        {
+        if !app.subtitles.has_sources() {
+            return;
+        }
+        if crate::playback::wants_external(opened, wish.language, wish.anime_audio) {
             drop(
                 app.subtitles
                     .script(&app.meta, opened, wish.language, web::now())
                     .await,
             );
+        } else {
+            app.subtitles
+                .survey(&app.meta, opened, wish.language, web::now())
+                .await;
         }
     };
     tokio::join!(

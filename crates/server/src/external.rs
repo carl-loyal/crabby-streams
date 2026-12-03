@@ -273,11 +273,7 @@ async fn fetch(
         return Fetch::Failed;
     };
     let (video, ranked, weak) = ranked(&service, &searched, &release, language, below);
-    let paused = searched
-        .candidates
-        .iter()
-        .any(|prepared| service.is_paused(prepared.candidate.source));
-    if ranked.is_empty() && searched.complete && !paused {
+    if nothing_found(&service, &searched, &ranked) {
         return Fetch::Missing(searched.at);
     }
     let downloaded = match service.download(ranked, &video).await {
@@ -304,6 +300,15 @@ async fn fetch(
         Some(script) => Fetch::Found(script, track, text, weak),
         None => Fetch::Failed,
     }
+}
+
+fn nothing_found(service: &Service, searched: &Searched, ranked: &[Scored]) -> bool {
+    ranked.is_empty()
+        && searched.complete
+        && !searched
+            .candidates
+            .iter()
+            .any(|prepared| service.is_paused(prepared.candidate.source))
 }
 
 enum Fetch {
@@ -511,6 +516,32 @@ impl External {
 
     pub fn has_sources(&self) -> bool {
         !self.service.is_empty()
+    }
+
+    pub async fn survey<S: Source + 'static, M>(
+        &self,
+        meta: &Arc<Meta<S>>,
+        opened: &Opened<M>,
+        language: Language,
+        now: i64,
+    ) {
+        let Some(store) = self.store.as_deref() else {
+            return;
+        };
+        let identity = &opened.release.identity;
+        let flight_key = (opened.key, language, identity.clone());
+        if self.saved_track(&flight_key, 0).is_some() {
+            return;
+        }
+        let search = self.begin(meta, opened.key, language, now);
+        let Some(searched) = searched(search, Wait::Search.duration()).await else {
+            return;
+        };
+        let below = below_minimum(&opened.info, language);
+        let (_, ranked, _) = ranked(&self.service, &searched, &opened.release, language, below);
+        if nothing_found(&self.service, &searched, &ranked) {
+            saved::save_missing(store, (opened.key, language, identity), searched.at);
+        }
     }
 
     pub fn has_saved(&self, key: ItemKey, language: Language, identity: &Identity) -> bool {
