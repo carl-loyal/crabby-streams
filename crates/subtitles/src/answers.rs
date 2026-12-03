@@ -116,6 +116,16 @@ impl Answers {
         cell
     }
 
+    fn forget_if_stale(&self, path: &str, cell: &Cell) {
+        let now = Instant::now();
+        let mut cells = self.cells();
+        if cells.get(path).is_some_and(|kept| Arc::ptr_eq(kept, cell))
+            && cell.known.get().is_some_and(|known| !known.is_fresh(now))
+        {
+            cells.remove(path);
+        }
+    }
+
     pub(crate) async fn get_or_fetch<Fetch, E>(
         &self,
         path: &str,
@@ -131,6 +141,7 @@ impl Answers {
             return Ok(Arc::clone(&known.answer));
         }
         let caller = Caller::new(Arc::clone(&cell));
+        let kept = Arc::clone(&cell);
         let most_bytes = self.most_bytes;
         let task = tokio::spawn(async move {
             cell.known
@@ -153,6 +164,7 @@ impl Answers {
         caller.0.waiting().fetches.push(task.abort_handle());
         let finished = task.await;
         drop(caller);
+        self.forget_if_stale(path, &kept);
         match finished {
             Ok(answer) => answer,
             Err(error) if error.is_panic() => resume_unwind(error.into_panic()),
@@ -301,6 +313,7 @@ mod tests {
             .get_sized(PATH, LIFETIME, ROOM_FOR_TWO + 1)
             .await
             .expect("an answer");
+        assert!(!counted.answers.cells().contains_key(PATH));
         counted.get("/animes/1").await.expect("an answer");
         counted
             .get_sized(PATH, LIFETIME, ROOM_FOR_TWO + 1)
@@ -321,6 +334,19 @@ mod tests {
         waited.expect("an answer");
         assert_eq!(Instant::now() - started, FETCH_TIME);
         assert_eq!(counted.fetches(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lookup_after_a_stopped_one_asks_again() {
+        let counted = Counted::new(ROOM_FOR_TWO);
+        assert!(
+            tokio::time::timeout(FETCH_TIME / 2, counted.get(PATH))
+                .await
+                .is_err()
+        );
+        counted.get(PATH).await.expect("an answer");
+        assert_eq!(counted.fetches(), 2);
+        assert_eq!(counted.finished(), 1);
     }
 
     #[tokio::test(start_paused = true)]

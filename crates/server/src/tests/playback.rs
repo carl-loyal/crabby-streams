@@ -1506,7 +1506,7 @@ async fn opening_the_details_starts_the_subtitle_search_that_playback_uses() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn browsing_runs_one_subtitle_search_at_a_time() {
-    let (client, searches, _) = subtitle_client(Failing::Slow).await;
+    let (client, searches, _, gate) = gated_client(Failing::Slow, SourceName::Gestdown, None).await;
     let details = |movie| {
         let client = &client;
         async move {
@@ -1521,12 +1521,19 @@ async fn browsing_runs_one_subtitle_search_at_a_time() {
         }
     };
     details(ARRIVAL).await;
-    details(BRAVE).await;
     assert!(eventually(|| searches.load(Ordering::Relaxed) == 1).await);
-    tokio::time::sleep(SLOW_SUBTITLE_SEARCH * 2).await;
-    assert_eq!(searches.load(Ordering::Relaxed), 1);
     details(BRAVE).await;
-    assert!(eventually(|| searches.load(Ordering::Relaxed) == 2).await);
+    tokio::time::sleep(POLL_PAUSE).await;
+    assert_eq!(searches.load(Ordering::Relaxed), 1);
+    gate.add_permits(1);
+    for _ in 0..POLL_ROUNDS {
+        details(BRAVE).await;
+        if searches.load(Ordering::Relaxed) == 2 {
+            break;
+        }
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
+    assert_eq!(searches.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2311,7 +2318,6 @@ const MILLISECONDS_PER_SECOND: u64 = 1_000;
 const CLOCK_SECONDS_PER_MINUTE: u64 = 60;
 const MINUTES_PER_HOUR: u64 = 60;
 const UNUSED_EXTERNAL_INDEX: usize = EXTERNAL_INDEX + 1;
-const SLOW_SUBTITLE_SEARCH: std::time::Duration = std::time::Duration::from_millis(500);
 
 struct Subtitles {
     searches: Arc<AtomicUsize>,
@@ -2319,6 +2325,7 @@ struct Subtitles {
     failing: Failing,
     source: SourceName,
     text: Option<String>,
+    gate: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2362,9 +2369,10 @@ impl Provider for Subtitles {
         };
         let broken = self.failing == Failing::Search;
         let slow = self.failing == Failing::Slow;
+        let gate = Arc::clone(&self.gate);
         Box::pin(async move {
             if slow {
-                tokio::time::sleep(SLOW_SUBTITLE_SEARCH).await;
+                let _ = gate.acquire().await;
             }
             if broken {
                 return Err(crabby_subtitles::Error::Status(StatusCode::BAD_GATEWAY));
@@ -2408,7 +2416,22 @@ async fn text_client(
     source: SourceName,
     text: Option<String>,
 ) -> (Client, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let (client, searches, downloads, _) = gated_client(failing, source, text).await;
+    (client, searches, downloads)
+}
+
+async fn gated_client(
+    failing: Failing,
+    source: SourceName,
+    text: Option<String>,
+) -> (
+    Client,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    Arc<tokio::sync::Semaphore>,
+) {
     let mut client = Client::new().await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let searches = Arc::new(AtomicUsize::new(0));
     let downloads = Arc::new(AtomicUsize::new(0));
     client.harness.subtitles = Arc::new(subtitle_service(
@@ -2419,9 +2442,10 @@ async fn text_client(
             failing,
             source,
             text,
+            gate: Arc::clone(&gate),
         },
     ));
-    (client, searches, downloads)
+    (client, searches, downloads, gate)
 }
 
 fn subtitle_service(client: &Client, provider: Subtitles) -> External {
@@ -2474,6 +2498,7 @@ async fn a_downloaded_subtitle_is_used_again_after_a_restart() {
             failing: Failing::Search,
             source: SourceName::Gestdown,
             text: None,
+            gate: Arc::new(tokio::sync::Semaphore::new(0)),
         },
     ));
     let (_, again) = client.session(movie, &segment_profile("ts")).await;
