@@ -12,6 +12,7 @@ use crabby_egress::{Lanes, Priority};
 use crabby_usenet::{Connect, Media, Pool};
 
 use crate::Error;
+use crate::inflight::{Inflight, Owner, Part};
 use crate::stop::Task;
 use crate::window::{Parts, Sink, Upstream};
 
@@ -67,6 +68,7 @@ pub struct Cdn {
     url: Arc<str>,
     size: u64,
     rate: Arc<Rate>,
+    inflight: Arc<Inflight>,
 }
 
 impl Cdn {
@@ -76,12 +78,13 @@ impl Cdn {
             url: Arc::from(url),
             size,
             rate: Arc::default(),
+            inflight: Arc::default(),
         }
     }
 
     async fn range(
         &self,
-        pieces: &Pieces,
+        (pieces, owner): (&Pieces, Option<&Owner>),
         at: &mut u64,
         end: u64,
         priority: Priority,
@@ -96,6 +99,9 @@ impl Cdn {
             first.get_or_insert_with(Instant::now);
             bytes += data.len() as u64;
             *at += data.len() as u64;
+            if let Some(owner) = owner {
+                owner.publish(&data);
+            }
             pieces.send(data).map_err(|_| Error::Stopped)?;
         }
         if let Some(first) = first {
@@ -113,10 +119,24 @@ impl Cdn {
     ) -> Result<(), Error> {
         let end = start.saturating_add(length as u64);
         let mut at = start;
+        let mut owner = match self.inflight.part(start, end, priority) {
+            Part::Follow(shared) => {
+                at = shared.follow(start, end, &pieces).await?;
+                None
+            }
+            Part::Own(owner) => Some(owner),
+            Part::Alone => None,
+        };
         let mut failures = 0;
         while at < end {
             let before = at;
-            let error = match self.range(&pieces, &mut at, end, priority).await {
+            let result = self
+                .range((&pieces, owner.as_ref()), &mut at, end, priority)
+                .await;
+            if at < end {
+                owner = None;
+            }
+            let error = match result {
                 Ok(()) if at > before => continue,
                 Ok(()) => Error::Truncated,
                 Err(Error::Stopped) => return Err(Error::Stopped),
