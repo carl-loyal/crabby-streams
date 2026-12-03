@@ -405,7 +405,9 @@ impl Lanes {
             let watches_starts = !starting_time.is_zero();
             let playback_waits = watches_starts && self.playback_waits_for_a_start();
             let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
-            let limiters = if playing {
+            let limiters = if playing && watches_starts {
+                [(&self.background_limiter, 0), left_for_playback]
+            } else if playing {
                 [(&self.background_limiter, 0), (&self.limiter, 0)]
             } else {
                 [left_for_playback, left_for_playback]
@@ -420,14 +422,19 @@ impl Lanes {
                 }
                 std::future::pending::<()>().await;
             };
+            let check = if watches_starts {
+                PAUSE_CHECK_INTERVAL.min(starting_time)
+            } else {
+                PAUSE_CHECK_INTERVAL
+            };
             if playback_waits {
-                let wait = PAUSE_CHECK_INTERVAL.min(starting_time);
+                let wait = check;
                 let _ = tokio::time::timeout(wait, playback_changed).await;
             } else {
                 tokio::select! {
                     biased;
                     () = playback_changed => {}
-                    granted = tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters)) => {
+                    granted = tokio::time::timeout(check, acquire_leaving(&limiters)) => {
                         if granted.is_ok() {
                             return Ok(());
                         }

@@ -1817,6 +1817,46 @@ async fn just_after_playback_begins_waiting_playback_requests_get_the_freed_star
 }
 
 #[tokio::test(start_paused = true)]
+async fn just_after_playback_begins_shared_requests_leave_the_kept_starts_to_playback() {
+    let pace = (SHARED_PACE, LIMITER_WINDOW);
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
+            .expect("make the lanes"),
+    );
+    let url = UNUSED_LANE_URL;
+    let _playing = lanes.playing();
+    let used_by_playback = SHARED_PACE.get() as usize - PLAYBACK_RESERVED_REQUESTS;
+    for _ in 0..used_by_playback {
+        lanes
+            .take(url, Priority::Playback)
+            .await
+            .map(drop)
+            .expect("a lane");
+    }
+    for priority in [Priority::Background, Priority::Spare] {
+        assert!(
+            tokio::time::timeout(START_STAGGER, lanes.take(url, priority))
+                .await
+                .is_err(),
+            "a shared request took a start kept for a playback that just began"
+        );
+    }
+    tokio::time::sleep(LIMITER_WINDOW * PLAYBACK_START_WINDOWS).await;
+    for _ in 0..used_by_playback {
+        lanes
+            .take(url, Priority::Playback)
+            .await
+            .map(drop)
+            .expect("a lane");
+    }
+    tokio::time::timeout(START_STAGGER, lanes.take(url, Priority::Background))
+        .await
+        .expect("a shared start in steady playback")
+        .map(drop)
+        .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
 async fn in_steady_playback_shared_requests_do_not_wait_behind_waiting_playback_requests() {
     let pace = (SHARED_PACE, LIMITER_WINDOW);
     let lanes = Arc::new(
