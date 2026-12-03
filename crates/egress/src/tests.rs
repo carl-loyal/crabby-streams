@@ -64,6 +64,7 @@ const EARLY_PIECES_READ: u64 = 1;
 const YIELDING_RANGE_BYTES: u64 = 2 * SMALLEST_YIELDED_REST;
 const LANES_BESIDE_ONE_SPARE: usize = PRIORITY_LANES - 1;
 const PAUSES_TO_YIELD: u32 = 3;
+const SPARE_LANES_IN_USE: usize = 2;
 const SHORTEST_REFUSAL_PAUSE: Duration = Duration::from_secs(1);
 const LONG_ANSWER_BYTES: u64 = 4 * crate::lanes::LONGEST_DRAINED_REST;
 const LONG_FILE_BYTES: u64 = 2 * LONG_ANSWER_BYTES;
@@ -1796,6 +1797,40 @@ async fn a_spare_range_gives_its_lane_to_a_waiting_playback_request() {
         received < YIELDING_RANGE_BYTES,
         "the spare range was read to its end"
     );
+}
+
+#[tokio::test]
+async fn one_waiting_playback_request_makes_only_one_spare_range_give_way() {
+    let (sockets, url, lanes, (first_spare, first_bytes)) = yielding_range().await;
+    let range = (0, YIELDING_RANGE_BYTES);
+    let mut second_spare = lanes.stream(&url, range, YIELDING_RANGE_BYTES, Priority::Spare);
+    let second_first = second_spare
+        .recv()
+        .await
+        .expect("a chunk")
+        .expect("the bytes");
+    let mut playback = Vec::new();
+    for _ in 0..PRIORITY_LANES - SPARE_LANES_IN_USE {
+        playback.push(lanes.take(&url, Priority::Playback).await.expect("a lane"));
+    }
+    let waiting = tokio::time::timeout(
+        BODY_PAUSE * PAUSES_TO_YIELD,
+        lanes.take(&url, Priority::Playback),
+    )
+    .await
+    .expect("no spare range gave its lane to the playback request")
+    .expect("a lane");
+    let (first, second) = tokio::join!(
+        bytes_until_the_end(first_spare),
+        bytes_until_the_end(second_spare)
+    );
+    let whole = [first + first_bytes, second + second_first.len() as u64]
+        .into_iter()
+        .filter(|bytes| *bytes == YIELDING_RANGE_BYTES)
+        .count();
+    assert_eq!(whole, 1, "not exactly one spare range gave way");
+    assert_eq!(sockets.requests.load(Ordering::SeqCst), SPARE_LANES_IN_USE);
+    drop(waiting);
 }
 
 #[tokio::test]

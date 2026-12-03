@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::sync::{Semaphore, SemaphorePermit, mpsc, watch};
+use tokio::sync::{Semaphore, SemaphorePermit, TryAcquireError, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
@@ -52,6 +52,7 @@ pub struct Lanes {
     busy: watch::Sender<usize>,
     spares: AtomicUsize,
     waiting: AtomicUsize,
+    owed: AtomicUsize,
 }
 
 struct Waiting<'a>(&'a Lanes);
@@ -59,6 +60,7 @@ struct Waiting<'a>(&'a Lanes);
 impl<'a> Waiting<'a> {
     fn new(lanes: &'a Lanes) -> Self {
         lanes.waiting.fetch_add(1, Ordering::SeqCst);
+        lanes.owed.fetch_add(1, Ordering::SeqCst);
         lanes.busy.send_modify(|_| {});
         Self(lanes)
     }
@@ -66,7 +68,17 @@ impl<'a> Waiting<'a> {
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+        let left = self
+            .0
+            .waiting
+            .fetch_sub(1, Ordering::SeqCst)
+            .saturating_sub(1);
+        let _ = self
+            .0
+            .owed
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |owed| {
+                (owed > left).then_some(left)
+            });
     }
 }
 
@@ -185,6 +197,7 @@ impl Lanes {
             busy: watch::Sender::new(0),
             spares: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
+            owed: AtomicUsize::new(0),
         })
     }
 
@@ -214,13 +227,17 @@ impl Lanes {
         self.room_beside(self.spares.load(Ordering::SeqCst))
     }
 
-    fn playback_waits(&self) -> bool {
-        self.waiting.load(Ordering::SeqCst) > 0
+    fn claim_an_owed_lane(&self) -> bool {
+        self.owed
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |owed| {
+                owed.checked_sub(1)
+            })
+            .is_ok()
     }
 
     async fn until_playback_waits(&self) {
         let mut changed = self.busy.subscribe();
-        while !self.playback_waits() {
+        while !self.claim_an_owed_lane() {
             if changed.changed().await.is_err() {
                 std::future::pending::<()>().await;
             }
@@ -244,9 +261,16 @@ impl Lanes {
             }
             Priority::Spare => Some(self.spare.acquire().await.map_err(|_| Error::Closed)?),
         };
-        let waiting = (!spare).then(|| Waiting::new(self));
-        let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
-        drop(waiting);
+        let permit = match self.permits.try_acquire() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) => return Err(Error::Closed),
+            Err(TryAcquireError::NoPermits) => {
+                let waiting = (!spare).then(|| Waiting::new(self));
+                let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
+                drop(waiting);
+                permit
+            }
+        };
         let claimed = if spare {
             let Some(claimed) = Spare::claim(self) else {
                 return Ok(None);
