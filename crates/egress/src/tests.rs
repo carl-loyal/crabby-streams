@@ -13,7 +13,7 @@ use wreq::Method;
 use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::lanes::SPARE_QUIET;
+use crate::lanes::SPARE_RESERVE_LANES;
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
     RateLimiter, Received, SubtitleHeaders, send_limited,
@@ -1682,30 +1682,31 @@ async fn background_requests_leave_lanes_for_playback() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn spare_requests_wait_until_other_requests_are_quiet() {
+async fn spare_requests_run_beside_playback_only_with_lanes_to_spare() {
     let lanes = test_lanes(PRIORITY_LANES);
     let url = UNUSED_LANE_URL;
-    let spare = lanes.take(url, Priority::Spare).await.expect("a lane");
-    drop(spare);
     for priority in [Priority::Playback, Priority::Background] {
-        let busy = lanes.take(url, priority).await.expect("a lane");
-        assert!(
-            tokio::time::timeout(SPARE_QUIET * 2, lanes.take(url, Priority::Spare))
-                .await
-                .is_err(),
-            "a spare request ran next to a {priority:?} request"
-        );
-        drop(busy);
-        assert!(
-            tokio::time::timeout(SPARE_QUIET / 2, lanes.take(url, Priority::Spare))
-                .await
-                .is_err(),
-            "a spare request ran right after a {priority:?} request"
-        );
-        tokio::time::timeout(SPARE_QUIET, lanes.take(url, Priority::Spare))
+        let first = lanes.take(url, priority).await.expect("a lane");
+        let beside = tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
             .await
-            .expect("a spare lane after a quiet time")
+            .unwrap_or_else(|_| panic!("no spare lane next to one {priority:?} request"))
             .expect("a lane");
+        assert!(
+            tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
+                .await
+                .is_err(),
+            "a spare request took one of the last {SPARE_RESERVE_LANES} lanes"
+        );
+        drop(beside);
+        let second = lanes.take(url, Priority::Playback).await.expect("a lane");
+        assert!(
+            tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
+                .await
+                .is_err(),
+            "a spare request ran while only {SPARE_RESERVE_LANES} lanes were free"
+        );
+        drop(first);
+        drop(second);
     }
 }
 
@@ -1722,15 +1723,15 @@ async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
     tokio::time::sleep(LANE_WAIT).await;
     let playback = lanes.take(url, Priority::Playback).await.expect("a lane");
     drop(first);
-    tokio::time::sleep(SPARE_QUIET * 2).await;
+    tokio::time::sleep(LANE_WAIT).await;
     assert!(
         !queued.is_finished(),
-        "a queued spare request ran while a playback request was busy"
+        "a queued spare request took a lane that playback may need"
     );
     drop(playback);
-    tokio::time::timeout(SPARE_QUIET * 2, queued)
+    tokio::time::timeout(LANE_WAIT, queued)
         .await
-        .expect("the spare request after a quiet time")
+        .expect("the spare request after the playback request")
         .expect("the task")
         .expect("a lane");
 }

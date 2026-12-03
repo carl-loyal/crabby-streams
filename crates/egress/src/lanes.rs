@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ pub(crate) const LONGEST_DRAIN_TIME: Duration = Duration::from_secs(4);
 const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
 pub(crate) const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const SHORTEST_RATE_SAMPLE: Duration = Duration::from_millis(500);
-pub(crate) const SPARE_QUIET: Duration = Duration::from_secs(1);
+pub(crate) const SPARE_RESERVE_LANES: usize = 2;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -48,7 +49,7 @@ pub struct Lanes {
     limiter: RateLimiter,
     background_limiter: RateLimiter,
     busy: watch::Sender<usize>,
-    quiet_since: Mutex<Option<Instant>>,
+    spares: AtomicUsize,
 }
 
 struct Busy<'a>(&'a Lanes);
@@ -62,10 +63,25 @@ impl<'a> Busy<'a> {
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.quiet_since) = Some(Instant::now());
         self.0
             .busy
             .send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+struct Spare<'a>(&'a Lanes);
+
+impl<'a> Spare<'a> {
+    fn new(lanes: &'a Lanes) -> Self {
+        lanes.spares.fetch_add(1, Ordering::SeqCst);
+        Self(lanes)
+    }
+}
+
+impl Drop for Spare<'_> {
+    fn drop(&mut self) {
+        self.0.spares.fetch_sub(1, Ordering::SeqCst);
+        self.0.busy.send_modify(|_| {});
     }
 }
 
@@ -75,6 +91,7 @@ pub struct Lane<'a> {
     _permit: SemaphorePermit<'a>,
     background: Option<SemaphorePermit<'a>>,
     _busy: Option<Busy<'a>>,
+    _spare: Option<Spare<'a>>,
 }
 
 impl std::fmt::Debug for Lanes {
@@ -143,7 +160,7 @@ impl Lanes {
             limiter: RateLimiter::new(requests, window),
             background_limiter: RateLimiter::new(background_requests, window),
             busy: watch::Sender::new(0),
-            quiet_since: Mutex::new(None),
+            spares: AtomicUsize::new(0),
         })
     }
 
@@ -164,8 +181,10 @@ impl Lanes {
         }
     }
 
-    fn busy(&self) -> bool {
-        *self.busy.borrow() > 0
+    fn room_for_spare(&self) -> bool {
+        let busy = *self.busy.borrow();
+        let spares = self.spares.load(Ordering::SeqCst);
+        busy == 0 || busy + spares + SPARE_RESERVE_LANES < self.count
     }
 
     async fn take_once(&self, origin: &str, priority: Priority) -> Result<Option<Lane<'_>>, Error> {
@@ -174,7 +193,7 @@ impl Lanes {
         let busy = match priority {
             Priority::Playback | Priority::Background => Some(Busy::new(self)),
             Priority::Spare => {
-                self.until_quiet().await;
+                self.until_room().await;
                 None
             }
         };
@@ -186,7 +205,7 @@ impl Lanes {
             Priority::Spare => Some(self.spare.acquire().await.map_err(|_| Error::Closed)?),
         };
         let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
-        if spare && self.busy() {
+        if spare && !self.room_for_spare() {
             return Ok(None);
         }
         self.refuse_a_long_pause()?;
@@ -206,6 +225,7 @@ impl Lanes {
             _permit: permit,
             background,
             _busy: busy,
+            _spare: None,
         };
         if let Some(slot) = lane.slot.as_mut()
             && slot.origin.as_deref() != Some(origin)
@@ -224,26 +244,21 @@ impl Lanes {
         {
             self.refuse_a_long_pause()?;
         }
-        if spare && self.busy() {
-            return Ok(None);
+        if spare {
+            if !self.room_for_spare() {
+                return Ok(None);
+            }
+            lane._spare = Some(Spare::new(self));
         }
         Ok(Some(lane))
     }
 
-    async fn until_quiet(&self) {
-        let mut busy = self.busy.subscribe();
-        loop {
-            if busy.wait_for(|count| *count == 0).await.is_err() {
+    async fn until_room(&self) {
+        let mut changed = self.busy.subscribe();
+        while !self.room_for_spare() {
+            if changed.changed().await.is_err() {
                 return;
             }
-            let Some(since) = *lock(&self.quiet_since) else {
-                return;
-            };
-            let quiet = since.elapsed();
-            if quiet >= SPARE_QUIET && *busy.borrow() == 0 {
-                return;
-            }
-            tokio::time::sleep(SPARE_QUIET.saturating_sub(quiet)).await;
         }
     }
 
