@@ -13,7 +13,10 @@ use wreq::Method;
 use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::lanes::{PLAYBACK_RESERVED_REQUESTS, SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES};
+use crate::lanes::{
+    LONGEST_GIVE_WAY_WINDOWS, PLAYBACK_RESERVED_REQUESTS, SMALLEST_YIELDED_REST,
+    SPARE_RESERVE_LANES,
+};
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
     RateLimiter, Received, SubtitleHeaders, send_limited,
@@ -1782,6 +1785,37 @@ async fn waiting_playback_requests_get_the_freed_request_starts_before_backgroun
         .expect("the background request after the playback requests")
         .expect("the task")
         .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_background_request_gives_way_to_waiting_playback_for_a_limited_time_only() {
+    let pace = (SHARED_PACE, LIMITER_WINDOW);
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
+            .expect("make the lanes"),
+    );
+    let url = UNUSED_LANE_URL;
+    let _playing = lanes.playing();
+    let busy_playback: Vec<_> = (0..PLAYBACK_RESERVED_REQUESTS)
+        .map(|_| {
+            let lanes = Arc::clone(&lanes);
+            tokio::spawn(async move {
+                loop {
+                    let _ = lanes.take(url, Priority::Playback).await;
+                }
+            })
+        })
+        .collect();
+    tokio::time::sleep(START_STAGGER).await;
+    let longest_wait = LIMITER_WINDOW * (LONGEST_GIVE_WAY_WINDOWS + 2);
+    tokio::time::timeout(longest_wait, lanes.take(url, Priority::Background))
+        .await
+        .expect("a background start while playback always waits")
+        .map(drop)
+        .expect("a lane");
+    for task in busy_playback {
+        task.abort();
+    }
 }
 
 #[tokio::test(start_paused = true)]

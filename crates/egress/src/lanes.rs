@@ -23,6 +23,7 @@ const SHORTEST_RATE_SAMPLE: Duration = Duration::from_millis(500);
 pub(crate) const SPARE_RESERVE_LANES: usize = 2;
 pub(crate) const SMALLEST_YIELDED_REST: u64 = 512 * 1024;
 pub(crate) const PLAYBACK_RESERVED_REQUESTS: usize = 2;
+pub(crate) const LONGEST_GIVE_WAY_WINDOWS: u32 = 2;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -394,10 +395,12 @@ impl Lanes {
     }
 
     async fn until_a_shared_start(&self) -> Result<(), Error> {
+        let gives_way_until = Instant::now() + self.pace.1 * LONGEST_GIVE_WAY_WINDOWS;
         loop {
             let mut changed = self.busy.subscribe();
             let playing = self.is_playing();
             let playback_waits = self.playback_waits_for_a_start();
+            let left_to_give_way = gives_way_until.saturating_duration_since(Instant::now());
             let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
             let limiters = if playing {
                 [(&self.background_limiter, 0), left_for_playback]
@@ -414,8 +417,9 @@ impl Lanes {
                 }
                 std::future::pending::<()>().await;
             };
-            if playback_waits {
-                let _ = tokio::time::timeout(PAUSE_CHECK_INTERVAL, playback_changed).await;
+            if playback_waits && !left_to_give_way.is_zero() {
+                let wait = PAUSE_CHECK_INTERVAL.min(left_to_give_way);
+                let _ = tokio::time::timeout(wait, playback_changed).await;
             } else {
                 tokio::select! {
                     biased;
