@@ -224,12 +224,37 @@ fn of_two_parts_with_the_same_start_the_longer_one_is_kept_after_a_restart() {
             .write(&name, FILE_SIZE, 0, &bytes(1))
             .expect("a write");
     }
-    let shorter = root.join(&name).join("0000000000000000-a");
-    std::fs::write(&shorter, [1; 10]).expect("a file");
+    let short_length = 10;
+    let shorter = root
+        .join(&name)
+        .join(format!("{:016x}-{short_length:x}", 0));
+    std::fs::write(&shorter, vec![1; short_length]).expect("a file");
     let cache = MediaCache::open(root.clone(), BUDGET).expect("a cache");
     assert_eq!(cache.usage().bytes, PART as u64);
     assert_eq!(cache.covering(&name, 10), Some((0, PART as u64)));
     assert!(!shorter.exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn only_the_missing_bytes_of_a_range_are_fetched() {
+    let root = root();
+    let cache = Arc::new(MediaCache::open(root.clone(), BUDGET).expect("a cache"));
+    let name = MediaCache::name(&release(HASH), episode());
+    cache
+        .write(&name, FILE_SIZE, 0, &bytes(1))
+        .expect("a write");
+    cache
+        .write(&name, FILE_SIZE, SECOND_START, &bytes(2))
+        .expect("a write");
+    let stored = (Arc::clone(&cache), name);
+    let part = PART as u64;
+    let end = SECOND_START + 2 * part;
+    assert_eq!(
+        crate::play::gaps(&stored, &(10..end)),
+        [part..SECOND_START, SECOND_START + part..end]
+    );
+    assert!(crate::play::gaps(&stored, &(10..part)).is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
 

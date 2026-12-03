@@ -115,6 +115,8 @@ const FIRST_DISK_SECONDS: u64 = 2 * media::SEGMENT_SECONDS as u64;
 const MAX_DISK_BYTES: u64 = 192 * 1024 * 1024;
 const CLAIM_RETRY: Duration = Duration::from_secs(1);
 const DISK_FILL_TURNS: usize = 1;
+const CLAIM_WAIT: Duration = Duration::from_secs(30);
+const FILL_WINDOW_BYTES: u64 = 2 * DISK_PART_BYTES;
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -1559,17 +1561,6 @@ pub(crate) fn disk_range_for(
     )
 }
 
-fn uncovered_start(stored: &(Arc<MediaCache>, String), range: &Range<u64>) -> Option<u64> {
-    let mut at = range.start;
-    while let Some((start, length)) = stored.0.covering(&stored.1, at) {
-        at = start + length;
-        if at >= range.end {
-            return None;
-        }
-    }
-    Some(at)
-}
-
 fn byte_range(
     (size, duration, points): (u64, Option<Duration>, &[(Duration, u64)]),
     resume: Duration,
@@ -1687,16 +1678,38 @@ async fn claimed(stored: &(Arc<MediaCache>, String)) -> Option<Claim> {
             tokio::time::sleep(CLAIM_RETRY).await;
         }
     };
-    tokio::time::timeout(SPARE_LIMIT, waited).await.ok()
+    tokio::time::timeout(CLAIM_WAIT, waited).await.ok()
 }
 
-pub(crate) fn skip_targets(segments: &[MediaSegment], duration: Option<Duration>) -> Vec<Duration> {
+pub(crate) fn skip_targets(
+    segments: &[MediaSegment],
+    duration: Option<Duration>,
+    after: Duration,
+) -> Vec<Duration> {
     segments
         .iter()
         .filter(|segment| matches!(segment.kind, SegmentType::Intro | SegmentType::Recap))
         .map(|segment| segment.end)
-        .filter(|end| duration.is_none_or(|duration| *end < duration))
+        .filter(|end| *end > after && duration.is_none_or(|duration| *end < duration))
         .collect()
+}
+
+pub(crate) fn gaps(stored: &(Arc<MediaCache>, String), range: &Range<u64>) -> Vec<Range<u64>> {
+    let mut gaps = Vec::new();
+    let mut at = range.start;
+    while at < range.end {
+        if let Some((start, length)) = stored.0.covering(&stored.1, at) {
+            at = start + length;
+            continue;
+        }
+        let end = stored
+            .0
+            .next_start(&stored.1, at)
+            .map_or(range.end, |next| next.min(range.end));
+        gaps.push(at..end);
+        at = end;
+    }
+    gaps
 }
 
 async fn store_fonts<M: Upstream>(opened: &Arc<Opened<M>>) -> Result<(), String> {
@@ -1719,49 +1732,62 @@ async fn keep_on_disk<M: Upstream>(
     positions: &[Duration],
     fonts: bool,
 ) -> Option<crabby_pipeline::Error> {
-    let _fill = tokio::time::timeout(SPARE_LIMIT, DISK_FILLS.acquire())
-        .await
-        .ok()?
-        .ok()?;
-    let _claim = claimed(&stored).await?;
-    if fonts
-        && font_pack(&opened.info)
-        && ass_tracks(&opened.info).next().is_some()
-        && let Err(error) = store_fonts(opened).await
-    {
-        eprintln!(
-            "{}: the fonts of a title were not stored: {error}",
-            crate::NAME
-        );
-    }
-    let size = opened.upstream.size();
-    for (start, chunks) in span_runs(&opened.spans) {
-        if !stored
-            .0
-            .covered(&stored.1, start, start + chunks_length(&chunks))
-        {
-            write_part(&stored, size, start, chunks).await;
+    let with_fonts = fonts && font_pack(&opened.info) && ass_tracks(&opened.info).next().is_some();
+    let Some(_claim) = claimed(&stored).await else {
+        if with_fonts {
+            warm_fonts(opened);
         }
-    }
-    for seconds in [FIRST_DISK_SECONDS, DISK_SECONDS] {
-        for position in positions {
-            let Some(range) = disk_range_for(
-                size,
-                opened.info.duration,
-                &opened.points,
-                (*position, seconds),
-            ) else {
-                continue;
-            };
-            let Some(start) = uncovered_start(&stored, &range) else {
-                continue;
-            };
-            if let Some(error) = store_range(opened, &stored, size, start..range.end).await {
-                return Some(error);
+        return None;
+    };
+    let Ok(Ok(_fill)) = tokio::time::timeout(SPARE_LIMIT, DISK_FILLS.acquire()).await else {
+        eprintln!("{}: a title had no turn to be stored", crate::NAME);
+        if with_fonts {
+            warm_fonts(opened);
+        }
+        return None;
+    };
+    let work = async {
+        if with_fonts && let Err(error) = store_fonts(opened).await {
+            eprintln!(
+                "{}: the fonts of a title were not stored: {error}",
+                crate::NAME
+            );
+        }
+        let size = opened.upstream.size();
+        for (start, chunks) in span_runs(&opened.spans) {
+            if !stored
+                .0
+                .covered(&stored.1, start, start + chunks_length(&chunks))
+            {
+                write_part(&stored, size, start, chunks).await;
             }
         }
+        for seconds in [FIRST_DISK_SECONDS, DISK_SECONDS] {
+            for position in positions {
+                let Some(range) = disk_range_for(
+                    size,
+                    opened.info.duration,
+                    &opened.points,
+                    (*position, seconds),
+                ) else {
+                    continue;
+                };
+                for gap in gaps(&stored, &range) {
+                    if let Some(error) = store_range(opened, &stored, size, gap).await {
+                        return Some(error);
+                    }
+                }
+            }
+        }
+        None
+    };
+    match tokio::time::timeout(SPARE_LIMIT, work).await {
+        Ok(failure) => failure,
+        Err(_) => {
+            eprintln!("{}: a title was not stored in time", crate::NAME);
+            None
+        }
     }
-    None
 }
 
 async fn store_range<M: Upstream>(
@@ -1774,43 +1800,31 @@ async fn store_range<M: Upstream>(
         Arc::clone(&opened.upstream),
         Some(Arc::clone(&opened.spans)),
         (range.start, range.end),
-        DISK_PART_BYTES,
+        FILL_WINDOW_BYTES,
         Priority::Spare,
     );
-    let fill = async {
-        let mut start = range.start;
-        let mut chunks = Vec::new();
-        let mut failure = None;
-        while let Some(item) = feed.recv().await {
-            let chunk = match item {
-                Ok(chunk) => chunk,
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
-            };
-            chunks.push(chunk.data);
-            let length = chunks_length(&chunks);
-            if length >= DISK_PART_BYTES {
-                write_part(stored, size, start, std::mem::take(&mut chunks)).await;
-                start += length;
+    let mut start = range.start;
+    let mut chunks = Vec::new();
+    let mut failure = None;
+    while let Some(item) = feed.recv().await {
+        let chunk = match item {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                failure = Some(error);
+                break;
             }
-        }
-        if !chunks.is_empty() {
-            write_part(stored, size, start, chunks).await;
-        }
-        failure
-    };
-    match tokio::time::timeout(SPARE_LIMIT, fill).await {
-        Ok(failure) => failure,
-        Err(_) => {
-            eprintln!(
-                "{}: the start of a title was not stored in time",
-                crate::NAME
-            );
-            None
+        };
+        chunks.push(chunk.data);
+        let length = chunks_length(&chunks);
+        if length >= DISK_PART_BYTES {
+            write_part(stored, size, start, std::mem::take(&mut chunks)).await;
+            start += length;
         }
     }
+    if !chunks.is_empty() {
+        write_part(stored, size, start, chunks).await;
+    }
+    failure
 }
 
 fn chunks_length(chunks: &[Bytes]) -> u64 {
@@ -2260,13 +2274,7 @@ impl<R: Releases> Playback<R> {
                         (Keep::Memory(Some(resume)), _) | (Keep::Disk(resume), None) => {
                             prefetch_resume(&opened, resume).await;
                         }
-                        (Keep::Disk(position), Some(cache)) => {
-                            if let Some(error) =
-                                keep_on_disk(&opened, cache, &[position], true).await
-                            {
-                                playback.note(&opened, &error);
-                            }
-                        }
+                        (Keep::Disk(_), Some(_)) => {}
                     }
                     None
                 }
@@ -2541,11 +2549,13 @@ impl<R: Releases> Playback<R> {
         }
     }
 
-    pub async fn keep_targets(&self, opened: &Arc<Opened<R::Media>>, segments: &[MediaSegment]) {
-        let targets = skip_targets(segments, opened.info.duration);
-        if targets.is_empty() {
-            return;
-        }
+    pub async fn keep_title(
+        &self,
+        opened: &Arc<Opened<R::Media>>,
+        (from, with_start): (Duration, bool),
+        segments: &[MediaSegment],
+    ) {
+        let targets = skip_targets(segments, opened.info.duration, from);
         let Some(stored) = self.releases.cache(&opened.release, opened.wanted) else {
             for target in targets {
                 prefetch_resume(opened, target).await;
@@ -2553,17 +2563,22 @@ impl<R: Releases> Playback<R> {
             return;
         };
         let size = opened.upstream.size();
-        let missing: Vec<Duration> = targets
+        let positions: Vec<Duration> = with_start
+            .then_some(from)
             .into_iter()
-            .filter(|target| {
-                disk_range(size, opened.info.duration, &opened.points, *target)
+            .chain(targets)
+            .filter(|position| {
+                disk_range(size, opened.info.duration, &opened.points, *position)
                     .is_some_and(|range| !stored.0.covered(&stored.1, range.start, range.end))
             })
             .collect();
-        if missing.is_empty() {
+        if positions.is_empty() {
+            if with_start && !opened.is_claimed() {
+                warm_fonts(opened);
+            }
             return;
         }
-        if let Some(error) = keep_on_disk(opened, stored, &missing, false).await {
+        if let Some(error) = keep_on_disk(opened, stored, &positions, with_start).await {
             self.note(opened, &error);
         }
     }

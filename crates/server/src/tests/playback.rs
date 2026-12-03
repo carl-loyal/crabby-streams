@@ -3313,10 +3313,15 @@ fn the_ends_of_the_intro_and_the_recap_are_kept_for_a_skip() {
     ];
     let runtime = Some(Duration::from_secs(1440));
     assert_eq!(
-        skip_targets(&segments, runtime),
+        skip_targets(&segments, runtime, Duration::ZERO),
         [Duration::from_secs(60), Duration::from_secs(180)]
     );
-    assert_eq!(skip_targets(&segments, None).len(), 3);
+    let after_the_recap = Duration::from_secs(100);
+    assert_eq!(
+        skip_targets(&segments, runtime, after_the_recap),
+        [Duration::from_secs(180)]
+    );
+    assert_eq!(skip_targets(&segments, None, Duration::ZERO).len(), 3);
 }
 
 #[test]

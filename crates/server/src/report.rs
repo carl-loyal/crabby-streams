@@ -319,18 +319,28 @@ impl Wish {
     }
 }
 
-async fn extras<B: Backend>(app: &App<B>, wish: Wish, opened: &Arc<Opened<Media<B>>>) {
+async fn extras<B: Backend>(
+    app: &App<B>,
+    wish: Wish,
+    opened: &Arc<Opened<Media<B>>>,
+    position: Duration,
+) {
     let segments = crate::marks::warm(app, opened).await;
-    if app.subtitles.has_sources()
-        && crate::playback::wants_external(opened, wish.language, wish.anime_audio)
-    {
-        drop(
-            app.subtitles
-                .script(&app.meta, opened, wish.language, web::now())
-                .await,
-        );
-    }
-    app.play.keep_targets(opened, &segments).await;
+    let subtitle = async {
+        if app.subtitles.has_sources()
+            && crate::playback::wants_external(opened, wish.language, wish.anime_audio)
+        {
+            drop(
+                app.subtitles
+                    .script(&app.meta, opened, wish.language, web::now())
+                    .await,
+            );
+        }
+    };
+    tokio::join!(
+        subtitle,
+        app.play.keep_title(opened, (position, true), &segments)
+    );
 }
 
 fn warmed<B: Backend>(app: &App<B>, wish: Wish, key: ItemKey, position: Duration) -> bool {
@@ -343,7 +353,7 @@ fn warmed<B: Backend>(app: &App<B>, wish: Wish, key: ItemKey, position: Duration
     let app = app.clone();
     tokio::spawn(async move {
         if let Ok(opened) = task.await {
-            extras(&app, wish, &opened).await;
+            extras(&app, wish, &opened, position).await;
         }
     });
     true
