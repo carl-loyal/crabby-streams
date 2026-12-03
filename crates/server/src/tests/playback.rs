@@ -1491,6 +1491,20 @@ async fn opening_the_details_preloads_the_release() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn opening_the_details_starts_the_subtitle_search_that_playback_uses() {
+    let (client, searches, _) = external_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    assert!(eventually(|| searches.load(Ordering::Relaxed) == 1).await);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_some());
+    assert_eq!(searches.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_preloaded_release_starts_without_a_round_trip() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);

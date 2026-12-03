@@ -788,6 +788,14 @@ pub async fn item<B: Backend>(
                     viewer.taste(),
                     Keep::Memory(resume_position(&item)),
                 ));
+                let now = crate::web::now();
+                let saved = app
+                    .play
+                    .saved_release(key, viewer.taste(), now)
+                    .filter(|identity| app.subtitles.has_saved(key, viewer.language, identity));
+                if saved.is_none() {
+                    drop(app.subtitles.begin(&app.meta, key, viewer.language, now));
+                }
             }
             Json(item).into_response()
         }
