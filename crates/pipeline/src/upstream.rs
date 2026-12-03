@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use bytes::Bytes;
 use crabby_config::media;
@@ -20,12 +22,51 @@ const FIRST_PART_BYTES: u64 = 1024 * 1024;
 const RAMP_UNREAD_DIVISOR: u64 = 2;
 const SHORT_PART_BYTES: u64 = 2 * 1024 * 1024;
 const FIRST_PART_LANES: usize = 1;
+const TARGET_PART_TIME: Duration = Duration::from_secs(2);
+const RATE_RISE_DIVISOR: u64 = 4;
+const PART_SIZE_STEP: u64 = 1024 * 1024;
+pub(crate) const LARGEST_PART_BYTES: u64 = 6 * PART_SIZE_STEP;
+const SLOW_START_DIVISOR: u64 = 2;
+const NANOS_PER_SECOND: u128 = 1_000_000_000;
+
+#[derive(Debug, Default)]
+pub(crate) struct Rate(AtomicU64);
+
+impl Rate {
+    pub(crate) fn record(&self, bytes: u64, elapsed: Duration) {
+        if bytes < media::UPSTREAM_RANGE_BYTES {
+            return;
+        }
+        let nanos = elapsed.as_nanos().max(1);
+        let sample =
+            u64::try_from(u128::from(bytes) * NANOS_PER_SECOND / nanos).unwrap_or(u64::MAX);
+        let _ = self
+            .0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |known| {
+                Some(if known == 0 || sample <= known {
+                    sample
+                } else {
+                    known.saturating_add(((sample - known) / RATE_RISE_DIVISOR).min(known))
+                })
+            });
+    }
+
+    pub(crate) fn part_bytes(&self) -> u64 {
+        let rate = self.0.load(Ordering::SeqCst);
+        let wanted =
+            u64::try_from(u128::from(rate) * TARGET_PART_TIME.as_nanos() / NANOS_PER_SECOND)
+                .unwrap_or(u64::MAX);
+        let base = media::UPSTREAM_RANGE_BYTES;
+        (wanted / PART_SIZE_STEP * PART_SIZE_STEP).clamp(base, LARGEST_PART_BYTES.max(base))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Cdn {
     lanes: Arc<Lanes>,
     url: Arc<str>,
     size: u64,
+    rate: Arc<Rate>,
 }
 
 impl Cdn {
@@ -34,6 +75,7 @@ impl Cdn {
             lanes,
             url: Arc::from(url),
             size,
+            rate: Arc::default(),
         }
     }
 
@@ -47,10 +89,17 @@ impl Cdn {
         let mut received = self
             .lanes
             .stream(&self.url, (*at, end), self.size, priority);
+        let mut first = None;
+        let mut bytes = 0;
         while let Some(data) = received.recv().await {
             let data = data?;
+            first.get_or_insert_with(Instant::now);
+            bytes += data.len() as u64;
             *at += data.len() as u64;
             pieces.send(data).map_err(|_| Error::Stopped)?;
+        }
+        if let Some(first) = first {
+            self.rate.record(bytes, first.elapsed());
         }
         Ok(())
     }
@@ -92,13 +141,31 @@ impl Cdn {
     }
 }
 
-pub(crate) fn part_end(start: u64, at: u64, window: u64, parts: Parts) -> u64 {
+pub(crate) fn part_end(
+    start: u64,
+    (at, delivered): (u64, u64),
+    window: u64,
+    (parts, largest): (Parts, u64),
+) -> u64 {
+    let base = media::UPSTREAM_RANGE_BYTES;
     let length = if parts == Parts::ShortFirst && at.saturating_sub(start) < media::PROBE_BYTES {
-        SHORT_PART_BYTES.min(media::UPSTREAM_RANGE_BYTES)
+        SHORT_PART_BYTES.min(base)
     } else {
-        media::UPSTREAM_RANGE_BYTES
+        let read = delivered.saturating_sub(start);
+        let grown = read / SLOW_START_DIVISOR / PART_SIZE_STEP * PART_SIZE_STEP;
+        largest.min(grown).max(base)
     };
     at.saturating_add(length.min(window))
+}
+
+pub(crate) fn largest_part(known: u64, window: u64, parallel: usize, held_back: bool) -> u64 {
+    let base = media::UPSTREAM_RANGE_BYTES;
+    if held_back {
+        return base;
+    }
+    let parallel = u64::try_from(parallel.max(1)).unwrap_or(u64::MAX);
+    let share = window / parallel / PART_SIZE_STEP * PART_SIZE_STEP;
+    known.min(share).max(base)
 }
 
 fn parallel_parts(lanes: usize, parts: Parts) -> usize {
@@ -121,11 +188,17 @@ impl Upstream for Cdn {
         let start = sink.offset();
         let parts = sink.parts();
         let first_end = start.saturating_add(FIRST_PART_BYTES.min(window)).min(end);
+        let parallel = parallel_parts(self.lanes.len(), parts);
+        let beside_playback = priority != Priority::Playback;
+        let largest = || {
+            let held_back = beside_playback && self.lanes.is_playing();
+            largest_part(self.rate.part_bytes(), window, parallel, held_back)
+        };
         ramped(
             sink,
             (first_end, end),
-            parallel_parts(self.lanes.len(), parts),
-            |at| Ok(part_end(start, at, window, parts)),
+            parallel,
+            |at, delivered| Ok(part_end(start, (at, delivered), window, (parts, largest()))),
             |at, length, pieces| self.clone().part(at, length, pieces, priority),
         )
         .await
@@ -157,7 +230,7 @@ impl<C: Connect> Upstream for Nntp<C> {
             sink,
             end,
             self.pool.size(),
-            |at| Ok(media.span_end(at)?),
+            |at, _| Ok(media.span_end(at)?),
             |at, length, pieces| {
                 let pool = Arc::clone(&self.pool);
                 let media = Arc::clone(&self.media);
@@ -181,13 +254,13 @@ pub(crate) async fn ramped<B, R, F>(
     read: R,
 ) -> Result<(), Error>
 where
-    B: Fn(u64) -> Result<u64, Error>,
+    B: Fn(u64, u64) -> Result<u64, Error>,
     R: Fn(u64, usize, Pieces) -> F,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
     let start = sink.offset();
     let unread_before = sink.unread();
-    ordered(sink, first_end, 1, |_| Ok(first_end), &read).await?;
+    ordered(sink, first_end, 1, |_, _| Ok(first_end), &read).await?;
     if sink.offset() >= end {
         return Ok(());
     }
@@ -205,7 +278,7 @@ pub(crate) async fn ordered<B, R, F>(
     read: R,
 ) -> Result<(), Error>
 where
-    B: Fn(u64) -> Result<u64, Error>,
+    B: Fn(u64, u64) -> Result<u64, Error>,
     R: Fn(u64, usize, Pieces) -> F,
     F: Future<Output = Result<(), Error>> + Send + 'static,
 {
@@ -214,7 +287,7 @@ where
     let mut next = sink.offset();
     loop {
         while pending.len() < parallel && next < end {
-            let stop = boundary(next)?.min(end);
+            let stop = boundary(next, sink.offset())?.min(end);
             if stop <= next {
                 return Err(Error::Layout);
             }

@@ -9,7 +9,7 @@ use tokio::runtime::Handle;
 
 use crabby_config::media;
 
-use crate::upstream::{ordered, part_end, ramped};
+use crate::upstream::{LARGEST_PART_BYTES, Rate, largest_part, ordered, part_end, ramped};
 use crate::window::Parts;
 use crate::{
     Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
@@ -27,6 +27,8 @@ const STALLED_TAIL: Duration = Duration::from_secs(20);
 const RAMP_FIRST_BYTES: u64 = 1_000;
 const RAMP_PART_BYTES: u64 = 1_000;
 const RAMP_PARALLEL: usize = 4;
+const MEBIBYTE: u64 = 1024 * 1024;
+const LARGEST_PART: u64 = LARGEST_PART_BYTES;
 
 fn pattern(length: usize) -> Bytes {
     (0..length)
@@ -303,7 +305,7 @@ impl Upstream for Articles {
             sink,
             end,
             self.parallel,
-            |at| Ok((at / span + 1) * span),
+            |at, _| Ok((at / span + 1) * span),
             |at, length, sender| {
                 let active = Arc::clone(&self.active);
                 let most = Arc::clone(&self.most);
@@ -370,7 +372,7 @@ impl Upstream for Ramp {
             sink,
             (first_end, end),
             RAMP_PARALLEL,
-            |at| Ok(at + RAMP_PART_BYTES),
+            |at, _| Ok(at + RAMP_PART_BYTES),
             |at, length, sender| {
                 self.started.fetch_add(1, Ordering::SeqCst);
                 let active = Arc::clone(&self.active);
@@ -403,24 +405,27 @@ fn ramp() -> Arc<Ramp> {
 fn the_parts_of_a_probe_are_short_until_the_probe_size() {
     let start = 5 * media::UPSTREAM_RANGE_BYTES;
     let window = media::READ_AHEAD_BYTES;
-    let probe = Parts::ShortFirst;
-    let short = part_end(start, start, window, probe) - start;
+    let probe = (Parts::ShortFirst, media::UPSTREAM_RANGE_BYTES);
+    let short = part_end(start, (start, start), window, probe) - start;
     assert!(short < media::UPSTREAM_RANGE_BYTES);
     let mut at = start;
     let mut short_parts = 0;
     while at - start < media::PROBE_BYTES {
-        let end = part_end(start, at, window, probe);
+        let end = part_end(start, (at, at), window, probe);
         assert_eq!(end - at, short);
         short_parts += 1;
         at = end;
     }
     assert!(short_parts > 1);
     assert_eq!(
-        part_end(start, at, window, probe) - at,
+        part_end(start, (at, at), window, probe) - at,
         media::UPSTREAM_RANGE_BYTES
     );
-    assert_eq!(part_end(start, at, short / 2, probe) - at, short / 2);
-    assert_eq!(part_end(start, start, short / 2, probe) - start, short / 2);
+    assert_eq!(part_end(start, (at, at), short / 2, probe) - at, short / 2);
+    assert_eq!(
+        part_end(start, (start, start), short / 2, probe) - start,
+        short / 2
+    );
 }
 
 #[test]
@@ -428,9 +433,94 @@ fn other_reads_keep_long_parts_after_a_start() {
     let start = 5 * media::UPSTREAM_RANGE_BYTES;
     let window = media::READ_AHEAD_BYTES;
     assert_eq!(
-        part_end(start, start, window, Parts::Long) - start,
+        part_end(start, (start, start), window, (Parts::Long, LARGEST_PART)) - start,
         media::UPSTREAM_RANGE_BYTES
     );
+}
+
+#[test]
+fn parts_grow_only_after_twice_their_size_was_delivered() {
+    let start = 5 * media::UPSTREAM_RANGE_BYTES;
+    let window = media::READ_AHEAD_BYTES;
+    let long = (Parts::Long, LARGEST_PART);
+    let length = |read| {
+        let at = start + read;
+        part_end(start, (at, at), window, long) - at
+    };
+    assert_eq!(length(0), media::UPSTREAM_RANGE_BYTES);
+    assert_eq!(
+        length(2 * media::UPSTREAM_RANGE_BYTES),
+        media::UPSTREAM_RANGE_BYTES
+    );
+    assert_eq!(length(2 * MEBIBYTE * 5 + MEBIBYTE), 5 * MEBIBYTE);
+    assert_eq!(length(2 * LARGEST_PART), LARGEST_PART);
+    assert_eq!(length(100 * LARGEST_PART), LARGEST_PART);
+    let ahead = start + 100 * LARGEST_PART;
+    assert_eq!(
+        part_end(start, (ahead, start), window, long) - ahead,
+        media::UPSTREAM_RANGE_BYTES
+    );
+    assert_eq!(
+        part_end(start, (ahead, ahead), 4 * MEBIBYTE, long) - ahead,
+        4 * MEBIBYTE
+    );
+    let slow = (Parts::Long, media::UPSTREAM_RANGE_BYTES);
+    assert_eq!(
+        part_end(start, (ahead, ahead), window, slow) - ahead,
+        media::UPSTREAM_RANGE_BYTES
+    );
+}
+
+#[test]
+fn a_part_takes_no_more_than_its_share_of_the_window() {
+    let lanes = 6;
+    assert_eq!(
+        largest_part(LARGEST_PART, media::READ_AHEAD_BYTES, lanes, false),
+        media::READ_AHEAD_BYTES / lanes as u64 / MEBIBYTE * MEBIBYTE
+    );
+    assert_eq!(
+        largest_part(LARGEST_PART, 16 * MEBIBYTE, lanes, false),
+        media::UPSTREAM_RANGE_BYTES
+    );
+    assert_eq!(
+        largest_part(4 * MEBIBYTE, 64 * MEBIBYTE, lanes, false),
+        4 * MEBIBYTE
+    );
+    assert_eq!(
+        largest_part(LARGEST_PART, 64 * MEBIBYTE, lanes, true),
+        media::UPSTREAM_RANGE_BYTES
+    );
+}
+
+#[test]
+fn a_slow_or_unknown_connection_keeps_the_usual_part_size() {
+    let rate = Rate::default();
+    assert_eq!(rate.part_bytes(), media::UPSTREAM_RANGE_BYTES);
+    rate.record(media::UPSTREAM_RANGE_BYTES, Duration::from_secs(2));
+    assert_eq!(rate.part_bytes(), media::UPSTREAM_RANGE_BYTES);
+}
+
+#[test]
+fn a_fast_connection_gets_larger_parts_up_to_the_largest_size() {
+    let rate = Rate::default();
+    rate.record(100 * MEBIBYTE, Duration::from_secs(1));
+    assert_eq!(rate.part_bytes(), LARGEST_PART);
+    rate.record(MEBIBYTE, Duration::from_secs(10));
+    assert_eq!(rate.part_bytes(), LARGEST_PART);
+}
+
+#[test]
+fn the_rate_falls_at_once_and_rises_at_most_twice_per_sample() {
+    let rate = Rate::default();
+    rate.record(100 * MEBIBYTE, Duration::from_secs(1));
+    rate.record(4 * MEBIBYTE, Duration::from_secs(2));
+    assert_eq!(rate.part_bytes(), 4 * MEBIBYTE);
+    rate.record(100 * MEBIBYTE, Duration::from_secs(1));
+    assert_eq!(rate.part_bytes(), LARGEST_PART);
+    rate.record(3 * MEBIBYTE, Duration::from_secs(3));
+    assert_eq!(rate.part_bytes(), media::UPSTREAM_RANGE_BYTES);
+    rate.record(100 * MEBIBYTE, Duration::from_secs(1));
+    assert_eq!(rate.part_bytes(), 4 * MEBIBYTE);
 }
 
 #[tokio::test]
@@ -503,7 +593,7 @@ impl Upstream for Trickle {
             sink,
             end,
             1,
-            |_| Ok(end),
+            |_, _| Ok(end),
             |at, length, sender| async move {
                 let data = pattern(FILE_BYTES).slice(usize::try_from(at).expect("an offset")..);
                 sender

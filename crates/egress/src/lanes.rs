@@ -238,7 +238,7 @@ impl Lanes {
         Playing(self)
     }
 
-    fn is_playing(&self) -> bool {
+    pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::SeqCst) > 0
     }
 
