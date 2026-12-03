@@ -109,18 +109,22 @@ impl Inflight {
 
     pub(crate) fn part(self: &Arc<Self>, start: u64, end: u64, priority: Priority) -> Part {
         let mut parts = self.parts();
-        if let Some(shared) = parts.get(&start)
-            && shared.may_lead(end, priority)
-        {
-            return Part::Follow(Arc::clone(shared));
-        }
+        let takes_the_start = match parts.get(&start) {
+            Some(shared) if shared.may_lead(end, priority) => {
+                return Part::Follow(Arc::clone(shared));
+            }
+            Some(shared) => rank(priority) >= rank(shared.priority) || shared.received().ended,
+            None => true,
+        };
         let shared = Arc::new(Shared {
             end,
             priority,
             received: Mutex::new(Received::default()),
             changed: watch::Sender::new(()),
         });
-        parts.insert(start, Arc::clone(&shared));
+        if takes_the_start {
+            parts.insert(start, Arc::clone(&shared));
+        }
         Part::Own(Owner {
             inflight: Arc::clone(self),
             start,
@@ -255,6 +259,17 @@ mod tests {
             START + PIECE as u64
         );
         assert_eq!(receiver.try_recv().expect("a piece"), piece(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lower_read_that_cannot_follow_leaves_the_higher_owner_in_place() {
+        let inflight = Arc::new(Inflight::default());
+        let _playback = owned(inflight.part(START, END, Priority::Playback));
+        let _spare = owned(inflight.part(START, END + 1, Priority::Spare));
+        assert!(matches!(
+            inflight.part(START, END, Priority::Playback),
+            Part::Follow(_)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
