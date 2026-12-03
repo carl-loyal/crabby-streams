@@ -31,6 +31,7 @@ const LONG_RETRY_AFTER: Duration = Duration::from_secs(3600);
 const LANE_COUNT: usize = 2;
 const PRIORITY_LANES: usize = 4;
 const SHARE_TEST_LANES: usize = 8;
+const START_STAGGER: Duration = Duration::from_millis(10);
 const SOCKETS_PER_LANE: usize = 2;
 const SINGLE_LANE: usize = 1;
 const UNUSED_LANE_URL: &str = "http://127.0.0.1:9/file";
@@ -1738,6 +1739,45 @@ async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
     tokio::time::timeout(LANE_WAIT, queued)
         .await
         .expect("the spare request after the playback request")
+        .expect("the task")
+        .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_playback_requests_get_the_freed_request_starts_before_background() {
+    let pace = (SHARED_PACE, LIMITER_WINDOW);
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
+            .expect("make the lanes"),
+    );
+    let url = UNUSED_LANE_URL;
+    let take = |priority| {
+        let lanes = Arc::clone(&lanes);
+        tokio::spawn(async move { lanes.take(url, priority).await.map(drop) })
+    };
+    let idle_starts = SHARED_PACE.get() as usize - PLAYBACK_RESERVED_REQUESTS;
+    for priority in std::iter::repeat_n(Priority::Background, idle_starts).chain(
+        std::iter::repeat_n(Priority::Playback, PLAYBACK_RESERVED_REQUESTS),
+    ) {
+        if priority == Priority::Playback {
+            tokio::time::sleep(START_STAGGER).await;
+        }
+        take(priority).await.expect("the task").expect("a lane");
+    }
+    let background = take(Priority::Background);
+    tokio::time::sleep(START_STAGGER).await;
+    let playback: Vec<_> = (0..idle_starts).map(|_| take(Priority::Playback)).collect();
+    tokio::time::sleep(LIMITER_WINDOW - START_STAGGER * 2 + START_STAGGER / 2).await;
+    for request in playback {
+        assert!(
+            request.is_finished(),
+            "a playback request waited while a background request took a freed start"
+        );
+    }
+    assert!(!background.is_finished());
+    tokio::time::timeout(LIMITER_WINDOW * 2, background)
+        .await
+        .expect("the background request after the playback requests")
         .expect("the task")
         .expect("a lane");
 }

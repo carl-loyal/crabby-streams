@@ -56,6 +56,24 @@ pub struct Lanes {
     waiting: AtomicUsize,
     owed: AtomicUsize,
     playing: AtomicUsize,
+    starting: AtomicUsize,
+}
+
+struct Starting<'a>(&'a Lanes);
+
+impl<'a> Starting<'a> {
+    fn new(lanes: &'a Lanes) -> Self {
+        lanes.starting.fetch_add(1, Ordering::SeqCst);
+        lanes.busy.send_modify(|_| {});
+        Self(lanes)
+    }
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.0.starting.fetch_sub(1, Ordering::SeqCst);
+        self.0.busy.send_modify(|_| {});
+    }
 }
 
 pub struct Playing<'a>(&'a Lanes);
@@ -210,6 +228,7 @@ impl Lanes {
             waiting: AtomicUsize::new(0),
             owed: AtomicUsize::new(0),
             playing: AtomicUsize::new(0),
+            starting: AtomicUsize::new(0),
         })
     }
 
@@ -357,6 +376,7 @@ impl Lanes {
     }
 
     async fn until_a_playback_start(&self) -> Result<(), Error> {
+        let _starting = Starting::new(self);
         let limiters = [(&self.limiter, 0)];
         while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters))
             .await
@@ -371,6 +391,7 @@ impl Lanes {
         loop {
             let mut changed = self.busy.subscribe();
             let playing = self.is_playing();
+            let playback_waits = self.playback_waits_for_a_start();
             let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
             let limiters = if playing {
                 [(&self.background_limiter, 0), left_for_playback]
@@ -379,22 +400,32 @@ impl Lanes {
             };
             let playback_changed = async {
                 while changed.changed().await.is_ok() {
-                    if self.is_playing() != playing {
+                    if self.is_playing() != playing
+                        || self.playback_waits_for_a_start() != playback_waits
+                    {
                         return;
                     }
                 }
                 std::future::pending::<()>().await;
             };
-            tokio::select! {
-                granted = tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters)) => {
-                    if granted.is_ok() {
-                        return Ok(());
+            if playback_waits {
+                let _ = tokio::time::timeout(PAUSE_CHECK_INTERVAL, playback_changed).await;
+            } else {
+                tokio::select! {
+                    granted = tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters)) => {
+                        if granted.is_ok() {
+                            return Ok(());
+                        }
                     }
+                    () = playback_changed => {}
                 }
-                () = playback_changed => {}
             }
             self.refuse_a_long_pause()?;
         }
+    }
+
+    fn playback_waits_for_a_start(&self) -> bool {
+        self.starting.load(Ordering::SeqCst) > 0
     }
 
     async fn until_room(&self) {
