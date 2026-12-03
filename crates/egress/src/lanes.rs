@@ -68,15 +68,12 @@ impl<'a> Waiting<'a> {
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        let left = self
-            .0
-            .waiting
-            .fetch_sub(1, Ordering::SeqCst)
-            .saturating_sub(1);
-        let _ = self
-            .0
+        let lanes = self.0;
+        lanes.waiting.fetch_sub(1, Ordering::SeqCst);
+        let _ = lanes
             .owed
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |owed| {
+                let left = lanes.waiting.load(Ordering::SeqCst);
                 (owed > left).then_some(left)
             });
     }
@@ -127,6 +124,7 @@ pub struct Lane<'a> {
     background: Option<SemaphorePermit<'a>>,
     _busy: Option<Busy<'a>>,
     spare: Option<Spare<'a>>,
+    gave_way: bool,
 }
 
 impl std::fmt::Debug for Lanes {
@@ -235,7 +233,7 @@ impl Lanes {
             .is_ok()
     }
 
-    async fn until_playback_waits(&self) {
+    async fn until_a_lane_is_owed(&self) {
         let mut changed = self.busy.subscribe();
         while !self.claim_an_owed_lane() {
             if changed.changed().await.is_err() {
@@ -297,6 +295,7 @@ impl Lanes {
             background,
             _busy: busy,
             spare: claimed,
+            gave_way: false,
         };
         if let Some(slot) = lane.slot.as_mut()
             && slot.origin.as_deref() != Some(origin)
@@ -321,7 +320,10 @@ impl Lanes {
         if spare {
             tokio::select! {
                 biased;
-                () = self.until_playback_waits() => return Ok(None),
+                () = self.until_a_lane_is_owed() => {
+                    lane.gave_way = true;
+                    return Ok(None);
+                }
                 granted = granted => granted?,
             }
         } else {
@@ -375,7 +377,7 @@ impl Lanes {
         sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
     ) -> Result<(), Error> {
         loop {
-            let lane = tokio::select! {
+            let mut lane = tokio::select! {
                 biased;
                 () = sender.closed() => return Ok(()),
                 lane = self.take(url, priority) => lane?,
@@ -384,16 +386,25 @@ impl Lanes {
                 return Ok(());
             }
             let body = if lane.spare.is_some() {
-                tokio::select! {
+                let answered = tokio::select! {
                     biased;
-                    () = self.until_playback_waits() => continue,
-                    body = lane.range(url, start, end, size) => body?,
-                }
+                    () = self.until_a_lane_is_owed() => None,
+                    body = lane.range(url, start, end, size) => Some(body?),
+                };
+                let Some(body) = answered else {
+                    lane.gave_way = true;
+                    continue;
+                };
+                body
             } else {
                 lane.range(url, start, end, size).await?
             };
             match self.send(body, lane.spare.is_some(), sender).await? {
-                Sent::YieldedBeforeAnyByte => {}
+                Sent::YieldedBeforeAnyByte => lane.gave_way = true,
+                Sent::GaveWay => {
+                    lane.gave_way = true;
+                    return Ok(());
+                }
                 Sent::Done => return Ok(()),
             }
         }
@@ -421,11 +432,11 @@ impl Lanes {
                 let may_yield = spare && body.remaining() > SMALLEST_YIELDED_REST;
                 tokio::select! {
                     biased;
-                    () = self.until_playback_waits(), if may_yield => {
+                    () = self.until_a_lane_is_owed(), if may_yield => {
                         if received == 0 {
                             return Ok(Sent::YieldedBeforeAnyByte);
                         }
-                        return Ok(Sent::Done);
+                        return Ok(Sent::GaveWay);
                     }
                     chunk = body.next() => chunk,
                     () = sender.closed() => {
@@ -461,6 +472,7 @@ impl Lanes {
 enum Sent {
     Done,
     YieldedBeforeAnyByte,
+    GaveWay,
 }
 
 fn too_slow_to_drain(received: u64, elapsed: Duration, remaining: u64) -> bool {
@@ -494,6 +506,9 @@ impl Drop for Lane<'_> {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
             lock(&self.lanes.free).push(slot);
+        }
+        if !self.gave_way {
+            self.lanes.claim_an_owed_lane();
         }
     }
 }
