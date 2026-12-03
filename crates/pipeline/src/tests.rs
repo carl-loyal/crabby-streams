@@ -9,7 +9,9 @@ use tokio::runtime::Handle;
 
 use crabby_config::media;
 
-use crate::upstream::{LARGEST_PART_BYTES, Rate, largest_part, ordered, part_end, ramped};
+use crate::upstream::{
+    LARGEST_PART_BYTES, Rate, WINDOW_SLACK_BYTES, largest_part, ordered, part_end, ramped,
+};
 use crate::window::Parts;
 use crate::{
     Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
@@ -29,6 +31,14 @@ const RAMP_PART_BYTES: u64 = 1_000;
 const RAMP_PARALLEL: usize = 4;
 const MEBIBYTE: u64 = 1024 * 1024;
 const LARGEST_PART: u64 = LARGEST_PART_BYTES;
+const CDN_LANES: usize = 6;
+const CDN_PACE: (std::num::NonZeroU32, Duration) = (
+    std::num::NonZeroU32::new(6).unwrap(),
+    Duration::from_secs(1),
+);
+const BOUNDARY_FILE_BYTES: u64 = 1_000;
+const BOUNDARY_PART_BYTES: u64 = 100;
+const BOUNDARY_PARALLEL: usize = 4;
 
 fn pattern(length: usize) -> Bytes {
     (0..length)
@@ -471,56 +481,113 @@ fn parts_grow_only_after_twice_their_size_was_delivered() {
     );
 }
 
+fn largest(bytes_per_second: u64, window: u64) -> u64 {
+    largest_part(bytes_per_second, (window, CDN_LANES), CDN_PACE, false)
+}
+
 #[test]
-fn a_part_takes_no_more_than_its_share_of_the_window() {
-    let lanes = 6;
+fn a_connection_that_the_request_pace_does_not_limit_keeps_the_usual_part_size() {
+    let window = media::READ_AHEAD_BYTES;
+    for bytes_per_second in [0, MEBIBYTE, 2_500_000, 3 * MEBIBYTE, 3_200_000] {
+        assert_eq!(
+            largest(bytes_per_second, window),
+            media::UPSTREAM_RANGE_BYTES,
+            "{bytes_per_second} bytes per second"
+        );
+    }
+}
+
+#[test]
+fn a_connection_faster_than_the_request_pace_gets_parts_that_keep_its_lanes_busy() {
+    let fast = 100 * MEBIBYTE;
+    let lanes = CDN_LANES as u64;
+    assert_eq!(largest(4 * MEBIBYTE, 64 * MEBIBYTE), 4 * MEBIBYTE);
     assert_eq!(
-        largest_part(LARGEST_PART, media::READ_AHEAD_BYTES, lanes, false),
-        media::READ_AHEAD_BYTES / lanes as u64 / MEBIBYTE * MEBIBYTE
+        largest(fast, media::READ_AHEAD_BYTES),
+        (media::READ_AHEAD_BYTES - WINDOW_SLACK_BYTES) / lanes / MEBIBYTE * MEBIBYTE
     );
+    assert_eq!(largest(fast, 64 * MEBIBYTE), LARGEST_PART);
+    assert_eq!(largest(fast, 16 * MEBIBYTE), media::UPSTREAM_RANGE_BYTES);
     assert_eq!(
-        largest_part(LARGEST_PART, 16 * MEBIBYTE, lanes, false),
+        largest_part(fast, (64 * MEBIBYTE, CDN_LANES), CDN_PACE, true),
         media::UPSTREAM_RANGE_BYTES
     );
-    assert_eq!(
-        largest_part(4 * MEBIBYTE, 64 * MEBIBYTE, lanes, false),
-        4 * MEBIBYTE
-    );
-    assert_eq!(
-        largest_part(LARGEST_PART, 64 * MEBIBYTE, lanes, true),
-        media::UPSTREAM_RANGE_BYTES
-    );
 }
 
 #[test]
-fn a_slow_or_unknown_connection_keeps_the_usual_part_size() {
+fn the_rate_ignores_short_bodies_falls_at_once_and_rises_at_most_twice_per_sample() {
     let rate = Rate::default();
-    assert_eq!(rate.part_bytes(), media::UPSTREAM_RANGE_BYTES);
-    rate.record(media::UPSTREAM_RANGE_BYTES, Duration::from_secs(2));
-    assert_eq!(rate.part_bytes(), media::UPSTREAM_RANGE_BYTES);
-}
-
-#[test]
-fn a_fast_connection_gets_larger_parts_up_to_the_largest_size() {
-    let rate = Rate::default();
-    rate.record(100 * MEBIBYTE, Duration::from_secs(1));
-    assert_eq!(rate.part_bytes(), LARGEST_PART);
-    rate.record(MEBIBYTE, Duration::from_secs(10));
-    assert_eq!(rate.part_bytes(), LARGEST_PART);
-}
-
-#[test]
-fn the_rate_falls_at_once_and_rises_at_most_twice_per_sample() {
-    let rate = Rate::default();
-    rate.record(100 * MEBIBYTE, Duration::from_secs(1));
+    rate.record(MEBIBYTE, Duration::from_millis(1));
+    assert_eq!(rate.bytes_per_second(), 0);
+    rate.record(8 * MEBIBYTE, Duration::from_secs(1));
+    assert_eq!(rate.bytes_per_second(), 8 * MEBIBYTE);
     rate.record(4 * MEBIBYTE, Duration::from_secs(2));
-    assert_eq!(rate.part_bytes(), 4 * MEBIBYTE);
+    assert_eq!(rate.bytes_per_second(), 2 * MEBIBYTE);
     rate.record(100 * MEBIBYTE, Duration::from_secs(1));
-    assert_eq!(rate.part_bytes(), LARGEST_PART);
-    rate.record(3 * MEBIBYTE, Duration::from_secs(3));
-    assert_eq!(rate.part_bytes(), media::UPSTREAM_RANGE_BYTES);
-    rate.record(100 * MEBIBYTE, Duration::from_secs(1));
-    assert_eq!(rate.part_bytes(), 4 * MEBIBYTE);
+    assert_eq!(rate.bytes_per_second(), 4 * MEBIBYTE);
+    rate.record(5 * MEBIBYTE, Duration::from_secs(1));
+    assert_eq!(rate.bytes_per_second(), 4 * MEBIBYTE + MEBIBYTE / 4);
+}
+
+struct Boundaries {
+    seen: Mutex<Vec<(u64, u64)>>,
+}
+
+impl Upstream for Boundaries {
+    fn size(&self) -> u64 {
+        BOUNDARY_FILE_BYTES
+    }
+
+    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
+        ordered(
+            sink,
+            end,
+            BOUNDARY_PARALLEL,
+            |at, delivered| {
+                self.seen
+                    .lock()
+                    .expect("the boundaries")
+                    .push((at, delivered));
+                Ok(at + BOUNDARY_PART_BYTES)
+            },
+            |at, length, sender| async move {
+                let part = pattern(usize::try_from(BOUNDARY_FILE_BYTES).expect("a size"))
+                    .slice(usize::try_from(at).expect("an offset")..)
+                    .slice(..length);
+                sender.send(part).map_err(|_| Error::Stopped)
+            },
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_part_boundary_sees_the_bytes_delivered_and_not_only_the_bytes_asked_for() {
+    let upstream = Arc::new(Boundaries {
+        seen: Mutex::new(Vec::new()),
+    });
+    let mut feed = Feed::start(
+        Arc::clone(&upstream),
+        None,
+        0,
+        BOUNDARY_FILE_BYTES,
+        BOUNDARY_FILE_BYTES,
+    );
+    while let Some(chunk) = feed.recv().await {
+        chunk.expect("a chunk");
+    }
+    let seen = upstream.seen.lock().expect("the boundaries").clone();
+    let first_batch: Vec<(u64, u64)> = (0..BOUNDARY_PARALLEL as u64)
+        .map(|part| (part * BOUNDARY_PART_BYTES, 0))
+        .collect();
+    assert_eq!(seen[..BOUNDARY_PARALLEL], first_batch[..]);
+    assert_eq!(
+        seen[BOUNDARY_PARALLEL],
+        (
+            BOUNDARY_PARALLEL as u64 * BOUNDARY_PART_BYTES,
+            BOUNDARY_PART_BYTES
+        )
+    );
 }
 
 #[tokio::test]

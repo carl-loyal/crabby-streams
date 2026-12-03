@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -23,10 +24,10 @@ const FIRST_PART_BYTES: u64 = 1024 * 1024;
 const RAMP_UNREAD_DIVISOR: u64 = 2;
 const SHORT_PART_BYTES: u64 = 2 * 1024 * 1024;
 const FIRST_PART_LANES: usize = 1;
-const TARGET_PART_TIME: Duration = Duration::from_secs(2);
 const RATE_RISE_DIVISOR: u64 = 4;
 const PART_SIZE_STEP: u64 = 1024 * 1024;
 pub(crate) const LARGEST_PART_BYTES: u64 = 6 * PART_SIZE_STEP;
+pub(crate) const WINDOW_SLACK_BYTES: u64 = 8 * PART_SIZE_STEP;
 const SLOW_START_DIVISOR: u64 = 2;
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
@@ -52,13 +53,8 @@ impl Rate {
             });
     }
 
-    pub(crate) fn part_bytes(&self) -> u64 {
-        let rate = self.0.load(Ordering::SeqCst);
-        let wanted =
-            u64::try_from(u128::from(rate) * TARGET_PART_TIME.as_nanos() / NANOS_PER_SECOND)
-                .unwrap_or(u64::MAX);
-        let base = media::UPSTREAM_RANGE_BYTES;
-        (wanted / PART_SIZE_STEP * PART_SIZE_STEP).clamp(base, LARGEST_PART_BYTES.max(base))
+    pub(crate) fn bytes_per_second(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -178,14 +174,22 @@ pub(crate) fn part_end(
     at.saturating_add(length.min(window))
 }
 
-pub(crate) fn largest_part(known: u64, window: u64, parallel: usize, held_back: bool) -> u64 {
+pub(crate) fn largest_part(
+    bytes_per_second: u64,
+    (window, parallel): (u64, usize),
+    (requests, period): (NonZeroU32, Duration),
+    held_back: bool,
+) -> u64 {
     let base = media::UPSTREAM_RANGE_BYTES;
     if held_back {
         return base;
     }
     let parallel = u64::try_from(parallel.max(1)).unwrap_or(u64::MAX);
-    let share = window / parallel / PART_SIZE_STEP * PART_SIZE_STEP;
-    known.min(share).max(base)
+    let paced = u128::from(bytes_per_second) * u128::from(parallel) * period.as_nanos()
+        / (u128::from(requests.get()) * NANOS_PER_SECOND);
+    let paced = u64::try_from(paced).unwrap_or(u64::MAX);
+    let room = window.saturating_sub(WINDOW_SLACK_BYTES) / parallel;
+    (paced.min(room).min(LARGEST_PART_BYTES) / PART_SIZE_STEP * PART_SIZE_STEP).max(base)
 }
 
 fn parallel_parts(lanes: usize, parts: Parts) -> usize {
@@ -212,7 +216,12 @@ impl Upstream for Cdn {
         let beside_playback = priority != Priority::Playback;
         let largest = || {
             let held_back = beside_playback && self.lanes.is_playing();
-            largest_part(self.rate.part_bytes(), window, parallel, held_back)
+            largest_part(
+                self.rate.bytes_per_second(),
+                (window, parallel),
+                self.lanes.pace(),
+                held_back,
+            )
         };
         ramped(
             sink,

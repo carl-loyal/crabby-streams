@@ -44,6 +44,7 @@ pub struct Lanes {
     persona: Persona,
     make: Make,
     count: usize,
+    pace: (NonZeroU32, Duration),
     free: Mutex<Vec<Slot>>,
     permits: Semaphore,
     background: Semaphore,
@@ -216,6 +217,7 @@ impl Lanes {
             persona,
             make,
             count,
+            pace: (requests, window),
             free: Mutex::new(free),
             permits: Semaphore::new(count),
             background: Semaphore::new(background),
@@ -240,6 +242,10 @@ impl Lanes {
 
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::SeqCst) > 0
+    }
+
+    pub fn pace(&self) -> (NonZeroU32, Duration) {
+        self.pace
     }
 
     pub fn len(&self) -> usize {
