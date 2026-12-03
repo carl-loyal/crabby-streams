@@ -1561,10 +1561,13 @@ pub(crate) fn disk_range_for(
         .saturating_sub(keyframe)
         .as_secs()
         .saturating_add(1);
+    let runtime = duration?.as_secs().max(1);
+    let bytes_before = u128::from(size) * u128::from(before_position) / u128::from(runtime);
+    let most = MAX_DISK_BYTES.saturating_add(u64::try_from(bytes_before).unwrap_or(u64::MAX));
     byte_range(
         (size, duration, points),
         begin,
-        (before_position + seconds, MIN_RESUME_BYTES, MAX_DISK_BYTES),
+        (before_position + seconds, MIN_RESUME_BYTES, most),
     )
 }
 
@@ -1746,19 +1749,16 @@ async fn keep_on_disk<M: Upstream>(
         }
         return None;
     };
-    let Ok(Ok(_fill)) = tokio::time::timeout(SPARE_LIMIT, DISK_FILLS.acquire()).await else {
-        eprintln!("{}: a title had no turn to be stored", crate::NAME);
-        if with_fonts {
-            warm_fonts(opened);
-        }
-        return None;
-    };
     if with_fonts && let Err(error) = store_fonts(opened).await {
         eprintln!(
             "{}: the fonts of a title were not stored: {error}",
             crate::NAME
         );
     }
+    let Ok(Ok(_fill)) = tokio::time::timeout(SPARE_LIMIT, DISK_FILLS.acquire()).await else {
+        eprintln!("{}: a title had no turn to be stored", crate::NAME);
+        return None;
+    };
     let work = async {
         let size = opened.upstream.size();
         for (start, chunks) in span_runs(&opened.spans) {
