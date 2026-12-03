@@ -214,6 +214,25 @@ fn one_writer_at_a_time_and_a_new_part_at_the_same_start_replaces_the_old_one() 
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn of_two_parts_with_the_same_start_the_longer_one_is_kept_after_a_restart() {
+    let root = root();
+    let name = MediaCache::name(&release(HASH), episode());
+    {
+        let cache = MediaCache::open(root.clone(), BUDGET).expect("a cache");
+        cache
+            .write(&name, FILE_SIZE, 0, &bytes(1))
+            .expect("a write");
+    }
+    let shorter = root.join(&name).join("0000000000000000-a");
+    std::fs::write(&shorter, [1; 10]).expect("a file");
+    let cache = MediaCache::open(root.clone(), BUDGET).expect("a cache");
+    assert_eq!(cache.usage().bytes, PART as u64);
+    assert_eq!(cache.covering(&name, 10), Some((0, PART as u64)));
+    assert!(!shorter.exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn stored_media_is_read_before_the_link_is_known() {
     let root = root();

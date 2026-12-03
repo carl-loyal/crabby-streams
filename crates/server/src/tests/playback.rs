@@ -2452,13 +2452,43 @@ async fn a_failed_release_is_not_opened_again_from_the_saved_choice() {
         .await
         .expect("an open");
     assert_eq!(releases.searched().len(), 1);
+    let store = &client.harness.store;
+    assert!(crate::picked::load(store, movie, taste).is_some());
     first.fail(&opened, "the download is gone");
-    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    assert!(crate::picked::load(store, movie, taste).is_none());
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(store));
     restarted
         .open(&client.harness.meta, movie, taste, crate::web::now())
         .await
         .expect("an open");
     assert_eq!(releases.searched().len(), 2);
+}
+
+#[tokio::test]
+async fn a_weak_subtitle_is_used_again_only_for_a_while() {
+    use crate::saved;
+    let harness = Harness::new().await;
+    let store = &harness.store;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let identity = Identity::Torrent(InfoHash::parse(WORKING_HASH).expect("a hash"));
+    let lifetime = 3600;
+    let saved_at = 1_000_000;
+    let later = saved_at + lifetime;
+    for (language, weak) in [
+        (crabby_config::Language::De, true),
+        (crabby_config::Language::En, false),
+    ] {
+        let subtitle = saved::Subtitle {
+            text: Bytes::from_static(b"1\n00:00:01,000 --> 00:00:02,000\nLine\n"),
+            source: SourceName::OpenSubtitles,
+            hearing_impaired: false,
+            weak,
+        };
+        saved::save(store, (movie, language, &identity), &subtitle, saved_at);
+        let key = (movie, language, &identity);
+        assert!(saved::load(store, key, lifetime, later - 1).is_some());
+        assert_eq!(saved::load(store, key, lifetime, later).is_some(), !weak);
+    }
 }
 
 fn external_index(source: &Value) -> usize {

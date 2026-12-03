@@ -175,8 +175,20 @@ fn scanned(path: &Path) -> Option<Folder> {
                 if actual == Some(length)
                     && start.checked_add(length).is_some_and(|end| end <= size) =>
             {
-                folder.parts.insert(start, length);
-                folder.bytes += length;
+                match folder.parts.get(&start).copied() {
+                    Some(kept) if kept >= length => {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                    Some(kept) => {
+                        let _ = fs::remove_file(path.join(part_name(start, kept)));
+                        folder.parts.insert(start, length);
+                        folder.bytes = folder.bytes - kept + length;
+                    }
+                    None => {
+                        folder.parts.insert(start, length);
+                        folder.bytes += length;
+                    }
+                }
             }
             _ => {
                 let _ = fs::remove_file(entry.path());
@@ -289,7 +301,7 @@ impl MediaCache {
         match read_range(&path, at - start, stop - at) {
             Ok(data) => Some(data),
             Err(_) => {
-                self.forget_part(name, start);
+                self.forget_part(name, start, length);
                 None
             }
         }
@@ -316,15 +328,43 @@ impl MediaCache {
         }
     }
 
-    fn forget_part(&self, name: &str, start: u64) {
+    fn forget_part(&self, name: &str, start: u64, length: u64) {
         let mut index = self.index();
         let Some(folder) = index.folders.get_mut(name) else {
             return;
         };
-        if let Some(length) = folder.parts.remove(&start) {
+        if folder.parts.get(&start) == Some(&length) {
+            folder.parts.remove(&start);
             folder.bytes -= length;
             index.total -= length;
         }
+    }
+
+    fn forget_empty(&self, name: &str) {
+        let mut index = self.index();
+        if index
+            .folders
+            .get(name)
+            .is_some_and(|folder| folder.parts.is_empty())
+        {
+            index.folders.remove(name);
+        }
+    }
+
+    fn stored(
+        &self,
+        folder_path: &Path,
+        size: u64,
+        part_path: &Path,
+        chunks: &[Bytes],
+    ) -> io::Result<()> {
+        private_directory(folder_path)?;
+        let size_path = folder_path.join(SIZE_FILE);
+        let partial = self.partials.fetch_add(1, Ordering::Relaxed);
+        if !size_path.exists() {
+            written(&size_path, partial, &[Bytes::from(size.to_string())])?;
+        }
+        written(part_path, partial, chunks)
     }
 
     pub fn write(&self, name: &str, size: u64, start: u64, chunks: &[Bytes]) -> io::Result<bool> {
@@ -383,22 +423,24 @@ impl MediaCache {
         if reset {
             let _ = fs::remove_dir_all(&folder_path);
         }
-        private_directory(&folder_path)?;
-        let size_path = folder_path.join(SIZE_FILE);
-        let partial = self.partials.fetch_add(1, Ordering::Relaxed);
-        if !size_path.exists() {
-            written(&size_path, partial, &[Bytes::from(size.to_string())])?;
-        }
         let part_path = folder_path.join(part_name(start, length));
-        written(&part_path, partial, chunks)?;
+        if let Err(error) = self.stored(&folder_path, size, &part_path, chunks) {
+            self.forget_empty(name);
+            return Err(error);
+        }
         let mut index = self.index();
         let Some(folder) = index
             .folders
             .get_mut(name)
             .filter(|folder| folder.size == size)
         else {
+            let gone = !index.folders.contains_key(name);
             drop(index);
-            let _ = fs::remove_file(part_path);
+            if gone {
+                let _ = fs::remove_dir_all(&folder_path);
+            } else {
+                let _ = fs::remove_file(part_path);
+            }
             return Ok(false);
         };
         let previous = folder.parts.insert(start, length).unwrap_or_default();

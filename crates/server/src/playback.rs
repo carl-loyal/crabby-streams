@@ -682,15 +682,16 @@ pub async fn playback_info<B: Backend>(
                 .iter()
                 .any(|profile| profile.kind == ProfileType::Video));
     let external_formats = external::formats(&asked.profile, asked.profiled);
-    let saved = app
-        .play
-        .saved_release(key, viewer.taste())
-        .is_some_and(|identity| app.subtitles.has_saved(key, viewer.language, &identity));
-    let search = external_formats
+    let saved = external_formats
         .as_ref()
-        .filter(|_| !saved)
-        .and_then(|_| app.subtitles.begin(&app.meta, key, viewer.language, now));
-    let external = external_formats.is_some() && (search.is_some() || saved);
+        .and_then(|_| app.play.saved_release(key, viewer.taste(), now))
+        .filter(|identity| app.subtitles.has_saved(key, viewer.language, identity));
+    let begin = || {
+        external_formats
+            .as_ref()
+            .and_then(|_| app.subtitles.begin(&app.meta, key, viewer.language, now))
+    };
+    let mut search = saved.is_none().then(begin).flatten();
     let opened = match app.play.open(&app.meta, key, viewer.taste(), now).await {
         Ok(opened) => opened,
         Err(error) => {
@@ -698,6 +699,11 @@ pub async fn playback_info<B: Backend>(
             return failure(NO_COMPATIBLE_STREAM);
         }
     };
+    let saved_used = saved.as_ref() == Some(&opened.release.identity);
+    if saved.is_some() && !saved_used {
+        search = begin();
+    }
+    let external = external_formats.is_some() && (search.is_some() || saved_used);
     let defaults = default_tracks(&opened.info, &preference(&opened, &viewer));
     let mut request = Request::new(&asked.profile);
     request.audio = asked.audio.unwrap_or(defaults.audio);

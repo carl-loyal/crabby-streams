@@ -15,6 +15,7 @@ const CACHED: &str = "cached";
 const IMMEDIATE: &str = "immediate";
 const SCORE: &str = "score";
 const SAVED: &str = "saved";
+const LIFETIME_SECONDS: i64 = 14 * 24 * 60 * 60;
 
 fn key(item: ItemKey, taste: Taste) -> String {
     crate::ids::media(&[
@@ -69,8 +70,19 @@ fn decoded(data: &[u8]) -> Option<(Found, i64)> {
     Some((found, value.get(SAVED)?.as_i64()?))
 }
 
+pub fn fresh(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Found> {
+    load(store, item, taste)
+        .filter(|(found, saved)| found.cached && now.saturating_sub(*saved) < LIFETIME_SECONDS)
+        .map(|(found, _)| found)
+}
+
 pub fn save(store: &Store, item: ItemKey, taste: Taste, found: &Found, now: i64) {
-    let Some(data) = encoded(found, now) else {
+    let saved = load(store, item, taste)
+        .filter(|(kept, saved)| {
+            kept.identity == found.identity && now.saturating_sub(*saved) < LIFETIME_SECONDS
+        })
+        .map_or(now, |(_, saved)| saved);
+    let Some(data) = encoded(found, saved) else {
         return;
     };
     if let Err(error) = store.put_probe(&key(item, taste), data.into(), now) {

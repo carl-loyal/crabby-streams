@@ -86,6 +86,7 @@ const OPEN_STOPPED: &str = "the open stopped";
 const SPARE_ATTACHMENT_TURNS: usize = 1;
 const SLOW_ATTACHMENTS: &str = "the fonts were not read in time";
 static SPARE_ATTACHMENT_READS: Semaphore = Semaphore::const_new(SPARE_ATTACHMENT_TURNS);
+static DISK_FILLS: Semaphore = Semaphore::const_new(DISK_FILL_TURNS);
 const UNEXPECTED_DIRECT: &str = "a stored release has no download link";
 const PRELOAD_RETRY_SECONDS: i64 = 10 * 60;
 const MAX_PRELOAD_FAILURES: usize = 256;
@@ -111,8 +112,8 @@ const RESUME_FETCH_LIMIT: Duration = Duration::from_secs(60);
 const DISK_PART_BYTES: u64 = 8 * 1024 * 1024;
 const DISK_SECONDS: u64 = 20;
 const MAX_DISK_BYTES: u64 = 192 * 1024 * 1024;
-const PICK_LIFETIME_SECONDS: i64 = 14 * 24 * 60 * 60;
 const CLAIM_RETRY: Duration = Duration::from_secs(1);
+const DISK_FILL_TURNS: usize = 1;
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -1455,7 +1456,7 @@ async fn probed<M: Upstream>(
                 read.bytes() / KIBIBYTE
             );
             match lane {
-                Lane::Spare => Err(ProbeFailure::passing(&reason)),
+                Lane::Spare | Lane::Kept => Err(ProbeFailure::passing(&reason)),
                 Lane::Open | Lane::Warm => Err(ProbeFailure::unfinished(
                     &reason,
                     SLOW_PROBE_HOLD_SECONDS,
@@ -1673,26 +1674,40 @@ pub(crate) fn skip_targets(segments: &[MediaSegment], duration: Option<Duration>
         .collect()
 }
 
+async fn store_fonts<M: Upstream>(opened: &Arc<Opened<M>>) -> Result<(), String> {
+    let _turn = tokio::time::timeout(SPARE_LIMIT, SPARE_ATTACHMENT_READS.acquire())
+        .await
+        .map_err(|_| SLOW_ATTACHMENTS.to_owned())?
+        .map_err(|error| error.to_string())?;
+    blocking(
+        Arc::clone(opened),
+        (crabby_media::open_header, SPARE_LIMIT, Lane::Kept),
+        |demuxer, _| Ok(demuxer.attachments().len()),
+    )
+    .await
+    .map(drop)
+}
+
 async fn keep_on_disk<M: Upstream>(
     opened: &Arc<Opened<M>>,
     stored: (Arc<MediaCache>, String),
     positions: &[Duration],
     fonts: bool,
 ) -> Option<crabby_pipeline::Error> {
+    let _fill = tokio::time::timeout(SPARE_LIMIT, DISK_FILLS.acquire())
+        .await
+        .ok()?
+        .ok()?;
     let _claim = claimed(&stored).await?;
-    if fonts && font_pack(&opened.info) && ass_tracks(&opened.info).next().is_some() {
-        let read = blocking(
-            Arc::clone(opened),
-            (crabby_media::open_header, SPARE_LIMIT, Lane::Spare),
-            |demuxer, _| Ok(demuxer.attachments().len()),
-        )
-        .await;
-        if let Err(error) = read {
-            eprintln!(
-                "{}: the fonts of a title were not stored: {error}",
-                crate::NAME
-            );
-        }
+    if fonts
+        && font_pack(&opened.info)
+        && ass_tracks(&opened.info).next().is_some()
+        && let Err(error) = store_fonts(opened).await
+    {
+        eprintln!(
+            "{}: the fonts of a title were not stored: {error}",
+            crate::NAME
+        );
     }
     let size = opened.upstream.size();
     for (start, chunks) in span_runs(&opened.spans) {
@@ -1775,13 +1790,14 @@ enum Lane {
     Open,
     Warm,
     Spare,
+    Kept,
 }
 
 impl Lane {
     const fn limit(self) -> Duration {
         match self {
             Self::Open | Self::Warm => PROBE_LIMIT,
-            Self::Spare => SPARE_LIMIT,
+            Self::Spare | Self::Kept => SPARE_LIMIT,
         }
     }
 
@@ -1789,7 +1805,7 @@ impl Lane {
         match self {
             Self::Open => Priority::Playback,
             Self::Warm => Priority::Background,
-            Self::Spare => Priority::Spare,
+            Self::Spare | Self::Kept => Priority::Spare,
         }
     }
 
@@ -1797,6 +1813,7 @@ impl Lane {
         match self {
             Self::Open | Self::Warm => Self::Warm,
             Self::Spare => Self::Spare,
+            Self::Kept => Self::Kept,
         }
     }
 
@@ -1804,7 +1821,8 @@ impl Lane {
         match self {
             Self::Open => reader,
             Self::Warm => reader.background(),
-            Self::Spare => reader.spare().recording(),
+            Self::Spare => reader.spare(),
+            Self::Kept => reader.spare().recording(),
         }
     }
 }
@@ -2193,17 +2211,18 @@ impl<R: Releases> Playback<R> {
         let meta = Arc::clone(meta);
         let (opened_now, receiver) = oneshot::channel();
         drop(tokio::spawn(async move {
-            let _permit = permit;
             let opened =
                 tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
                     .await;
+            drop(permit);
             let failed = match opened {
                 Ok(Ok(opened)) => {
-                    if !opened.is_claimed() {
+                    let cache = playback.releases.cache(&opened.release, opened.wanted);
+                    let to_disk = matches!(keep, Keep::Disk(_)) && cache.is_some();
+                    if !to_disk && !opened.is_claimed() {
                         warm_fonts(&opened);
                     }
                     drop(opened_now.send(Arc::clone(&opened)));
-                    let cache = playback.releases.cache(&opened.release, opened.wanted);
                     match (keep, cache) {
                         (Keep::Memory(None), _) => {}
                         (Keep::Memory(Some(resume)), _) | (Keep::Disk(resume), None) => {
@@ -2272,8 +2291,14 @@ impl<R: Releases> Playback<R> {
         }
     }
 
-    pub fn saved_release(&self, key: ItemKey, taste: Taste) -> Option<Identity> {
-        picked::load(&self.store, key, taste).map(|(found, _)| found.identity)
+    fn usable_pick(&self, key: ItemKey, taste: Taste, now: i64) -> Option<Found> {
+        picked::fresh(&self.store, key, taste, now)
+            .filter(|found| !self.marks.marked(key, found, now))
+    }
+
+    pub fn saved_release(&self, key: ItemKey, taste: Taste, now: i64) -> Option<Identity> {
+        self.usable_pick(key, taste, now)
+            .map(|found| found.identity)
     }
 
     pub fn known(&self, key: ItemKey, taste: Taste) -> Option<Arc<Opened<R::Media>>> {
@@ -2400,11 +2425,7 @@ impl<R: Releases> Playback<R> {
             original_language: Some(target.original_language).filter(|code| !code.is_empty()),
             preload,
         };
-        if let Some((found, saved)) = picked::load(&self.store, key, taste)
-            && found.cached
-            && now.saturating_sub(saved) < PICK_LIFETIME_SECONDS
-            && !self.marks.marked(key, &found, now)
-        {
+        if let Some(found) = self.usable_pick(key, taste, now) {
             match self
                 .start_open(lineup.clone(), Pick::Known(vec![found]), now)
                 .await
