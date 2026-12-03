@@ -30,6 +30,7 @@ const REQUEST_HEAD_LIMIT: usize = 16 * 1024;
 const LONG_RETRY_AFTER: Duration = Duration::from_secs(3600);
 const LANE_COUNT: usize = 2;
 const PRIORITY_LANES: usize = 4;
+const SHARE_TEST_LANES: usize = 8;
 const SOCKETS_PER_LANE: usize = 2;
 const SINGLE_LANE: usize = 1;
 const UNUSED_LANE_URL: &str = "http://127.0.0.1:9/file";
@@ -1742,17 +1743,56 @@ async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_waiting_background_request_starts_at_once_when_playback_ends() {
+    let pace = (SHARED_PACE, LIMITER_WINDOW);
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
+            .expect("make the lanes"),
+    );
+    let url = UNUSED_LANE_URL;
+    let playing = lanes.playing();
+    for _ in 0..BACKGROUND_STARTS {
+        tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Background))
+            .await
+            .expect("a background start while playback runs")
+            .map(drop)
+            .expect("a lane");
+    }
+    let waiting = {
+        let lanes = Arc::clone(&lanes);
+        tokio::spawn(async move { lanes.take(url, Priority::Background).await.map(drop) })
+    };
+    tokio::time::sleep(LANE_WAIT).await;
+    assert!(
+        !waiting.is_finished(),
+        "a background request went past its share while playback runs"
+    );
+    drop(playing);
+    tokio::time::timeout(LANE_WAIT, waiting)
+        .await
+        .expect("the background request as soon as playback ended")
+        .expect("the task")
+        .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
 async fn spare_requests_keep_to_their_share_of_the_lanes_only_while_playback_runs() {
-    let lanes = test_lanes(PRIORITY_LANES);
+    let lanes = test_lanes(SHARE_TEST_LANES);
     let url = UNUSED_LANE_URL;
     let mut spares = Vec::new();
-    for _ in 0..PRIORITY_LANES - 1 {
+    for _ in 0..SHARE_TEST_LANES - SPARE_RESERVE_LANES {
         let spare = tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
             .await
             .expect("a spare lane while nothing plays")
             .expect("a lane");
         spares.push(spare);
     }
+    assert!(
+        tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
+            .await
+            .is_err(),
+        "spare requests took the lanes kept free while nothing plays"
+    );
     drop(spares.pop());
     let playing = lanes.playing();
     assert!(

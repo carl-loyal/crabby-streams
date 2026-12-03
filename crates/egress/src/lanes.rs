@@ -215,6 +215,7 @@ impl Lanes {
 
     pub fn playing(&self) -> Playing<'_> {
         self.playing.fetch_add(1, Ordering::SeqCst);
+        self.busy.send_modify(|_| {});
         Playing(self)
     }
 
@@ -242,7 +243,12 @@ impl Lanes {
     fn room_beside(&self, spares: usize) -> bool {
         let busy = *self.busy.borrow();
         let within_share = spares < self.share || !self.is_playing();
-        within_share && (busy == 0 || busy + spares + SPARE_RESERVE_LANES < self.count)
+        let beside = if busy == 0 {
+            spares == 0 || spares + SPARE_RESERVE_LANES < self.count
+        } else {
+            busy + spares + SPARE_RESERVE_LANES < self.count
+        };
+        within_share && beside
     }
 
     fn room_for_spare(&self) -> bool {
@@ -329,15 +335,10 @@ impl Lanes {
         }
         let shared = lane.background.is_some();
         let granted = async {
-            loop {
-                let limiters = self.limiters(shared);
-                if tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters))
-                    .await
-                    .is_ok()
-                {
-                    return Ok::<(), Error>(());
-                }
-                self.refuse_a_long_pause()?;
+            if shared {
+                self.until_a_shared_start().await
+            } else {
+                self.until_a_playback_start().await
             }
         };
         if spare {
@@ -355,15 +356,44 @@ impl Lanes {
         Ok(Some(lane))
     }
 
-    fn limiters(&self, shared: bool) -> Vec<(&RateLimiter, usize)> {
-        if !shared {
-            return vec![(&self.limiter, 0)];
+    async fn until_a_playback_start(&self) -> Result<(), Error> {
+        let limiters = [(&self.limiter, 0)];
+        while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters))
+            .await
+            .is_err()
+        {
+            self.refuse_a_long_pause()?;
         }
-        let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
-        if self.is_playing() {
-            vec![(&self.background_limiter, 0), left_for_playback]
-        } else {
-            vec![left_for_playback]
+        Ok(())
+    }
+
+    async fn until_a_shared_start(&self) -> Result<(), Error> {
+        loop {
+            let mut changed = self.busy.subscribe();
+            let playing = self.is_playing();
+            let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
+            let limiters = if playing {
+                [(&self.background_limiter, 0), left_for_playback]
+            } else {
+                [left_for_playback, left_for_playback]
+            };
+            let playback_changed = async {
+                while changed.changed().await.is_ok() {
+                    if self.is_playing() != playing {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await;
+            };
+            tokio::select! {
+                granted = tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters)) => {
+                    if granted.is_ok() {
+                        return Ok(());
+                    }
+                }
+                () = playback_changed => {}
+            }
+            self.refuse_a_long_pause()?;
         }
     }
 
