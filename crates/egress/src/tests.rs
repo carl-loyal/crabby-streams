@@ -1736,6 +1736,48 @@ async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
         .expect("a lane");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_spare_request_waiting_for_another_spare_runs_when_that_one_ends() {
+    let lanes = test_lanes(PRIORITY_LANES);
+    let url = UNUSED_LANE_URL;
+    let _playback = lanes.take(url, Priority::Playback).await.expect("a lane");
+    let first = lanes.take(url, Priority::Spare).await.expect("a lane");
+    let second = lanes.take(url, Priority::Spare);
+    tokio::pin!(second);
+    assert!(
+        tokio::time::timeout(LANE_WAIT, &mut second).await.is_err(),
+        "a second spare request took one of the last {SPARE_RESERVE_LANES} lanes"
+    );
+    drop(first);
+    tokio::time::timeout(LANE_WAIT, second)
+        .await
+        .expect("the second spare request after the first one")
+        .expect("a lane");
+}
+
+#[tokio::test]
+async fn a_spare_range_gives_its_lane_to_a_waiting_playback_request() {
+    let (_sockets, url) = paced_server(SLOW_PIECES).await;
+    let lanes = Arc::new(test_lanes(PRIORITY_LANES));
+    let length = SLOW_PIECE_BYTES * SLOW_PIECES as u64;
+    let mut spare = lanes.stream(&url, (0, length), FILE_BYTES, Priority::Spare);
+    spare.recv().await.expect("a chunk").expect("the bytes");
+    let mut playback = Vec::new();
+    for _ in 1..PRIORITY_LANES {
+        playback.push(lanes.take(&url, Priority::Playback).await.expect("a lane"));
+    }
+    let waiting = tokio::time::timeout(BODY_PAUSE * 3, lanes.take(&url, Priority::Playback))
+        .await
+        .expect("the spare range kept its lane from a playback request")
+        .expect("a lane");
+    let mut received = 0;
+    while let Some(chunk) = spare.recv().await {
+        received += chunk.expect("the bytes").len() as u64;
+    }
+    assert!(received < length, "the spare range was read to its end");
+    drop(waiting);
+}
+
 #[tokio::test]
 async fn spare_requests_leave_the_background_lanes_free() {
     let lanes = test_lanes(PRIORITY_LANES);

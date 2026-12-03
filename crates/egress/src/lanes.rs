@@ -72,9 +72,14 @@ impl Drop for Busy<'_> {
 struct Spare<'a>(&'a Lanes);
 
 impl<'a> Spare<'a> {
-    fn new(lanes: &'a Lanes) -> Self {
-        lanes.spares.fetch_add(1, Ordering::SeqCst);
-        Self(lanes)
+    fn claim(lanes: &'a Lanes) -> Option<Self> {
+        lanes
+            .spares
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |spares| {
+                lanes.room_beside(spares).then_some(spares + 1)
+            })
+            .ok()
+            .map(|_| Self(lanes))
     }
 }
 
@@ -91,7 +96,7 @@ pub struct Lane<'a> {
     _permit: SemaphorePermit<'a>,
     background: Option<SemaphorePermit<'a>>,
     _busy: Option<Busy<'a>>,
-    _spare: Option<Spare<'a>>,
+    spare: Option<Spare<'a>>,
 }
 
 impl std::fmt::Debug for Lanes {
@@ -181,10 +186,17 @@ impl Lanes {
         }
     }
 
-    fn room_for_spare(&self) -> bool {
+    fn room_beside(&self, spares: usize) -> bool {
         let busy = *self.busy.borrow();
-        let spares = self.spares.load(Ordering::SeqCst);
         busy == 0 || busy + spares + SPARE_RESERVE_LANES < self.count
+    }
+
+    fn room_for_spare(&self) -> bool {
+        self.room_beside(self.spares.load(Ordering::SeqCst))
+    }
+
+    fn playback_waits(&self) -> bool {
+        *self.busy.borrow() + self.spares.load(Ordering::SeqCst) > self.count
     }
 
     async fn take_once(&self, origin: &str, priority: Priority) -> Result<Option<Lane<'_>>, Error> {
@@ -205,9 +217,14 @@ impl Lanes {
             Priority::Spare => Some(self.spare.acquire().await.map_err(|_| Error::Closed)?),
         };
         let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
-        if spare && !self.room_for_spare() {
-            return Ok(None);
-        }
+        let claimed = if spare {
+            let Some(claimed) = Spare::claim(self) else {
+                return Ok(None);
+            };
+            Some(claimed)
+        } else {
+            None
+        };
         self.refuse_a_long_pause()?;
         let slot = {
             let mut free = lock(&self.free);
@@ -225,7 +242,7 @@ impl Lanes {
             _permit: permit,
             background,
             _busy: busy,
-            _spare: None,
+            spare: claimed,
         };
         if let Some(slot) = lane.slot.as_mut()
             && slot.origin.as_deref() != Some(origin)
@@ -243,12 +260,6 @@ impl Lanes {
             .is_err()
         {
             self.refuse_a_long_pause()?;
-        }
-        if spare {
-            if !self.room_for_spare() {
-                return Ok(None);
-            }
-            lane._spare = Some(Spare::new(self));
         }
         Ok(Some(lane))
     }
@@ -347,6 +358,8 @@ impl Lanes {
                     return Ok(());
                 }
                 drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
+            } else if lane.spare.is_some() && self.playback_waits() {
+                return Ok(());
             }
         }
     }
