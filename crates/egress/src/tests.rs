@@ -13,10 +13,7 @@ use wreq::Method;
 use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::lanes::{
-    LONGEST_GIVE_WAY_WINDOWS, PLAYBACK_RESERVED_REQUESTS, SMALLEST_YIELDED_REST,
-    SPARE_RESERVE_LANES,
-};
+use crate::lanes::{PLAYBACK_RESERVED_REQUESTS, SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES};
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
     RateLimiter, Received, SubtitleHeaders, send_limited,
@@ -1747,78 +1744,6 @@ async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn waiting_playback_requests_get_the_freed_request_starts_before_background() {
-    let pace = (SHARED_PACE, LIMITER_WINDOW);
-    let lanes = Arc::new(
-        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
-            .expect("make the lanes"),
-    );
-    let url = UNUSED_LANE_URL;
-    let take = |priority| {
-        let lanes = Arc::clone(&lanes);
-        tokio::spawn(async move { lanes.take(url, priority).await.map(drop) })
-    };
-    let idle_starts = SHARED_PACE.get() as usize - PLAYBACK_RESERVED_REQUESTS;
-    for priority in std::iter::repeat_n(Priority::Background, idle_starts).chain(
-        std::iter::repeat_n(Priority::Playback, PLAYBACK_RESERVED_REQUESTS),
-    ) {
-        if priority == Priority::Playback {
-            tokio::time::sleep(START_STAGGER).await;
-        }
-        take(priority).await.expect("the task").expect("a lane");
-    }
-    let background = take(Priority::Background);
-    tokio::time::sleep(START_STAGGER).await;
-    let playback: Vec<_> = (0..idle_starts).map(|_| take(Priority::Playback)).collect();
-    let since_the_burst = START_STAGGER * 2;
-    let before_the_playback_starts_expire = START_STAGGER / 2;
-    tokio::time::sleep(LIMITER_WINDOW - since_the_burst + before_the_playback_starts_expire).await;
-    for request in playback {
-        assert!(
-            request.is_finished(),
-            "a playback request waited while a background request took a freed start"
-        );
-    }
-    assert!(!background.is_finished());
-    tokio::time::timeout(LIMITER_WINDOW * 2, background)
-        .await
-        .expect("the background request after the playback requests")
-        .expect("the task")
-        .expect("a lane");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_background_request_gives_way_to_waiting_playback_for_a_limited_time_only() {
-    let pace = (SHARED_PACE, LIMITER_WINDOW);
-    let lanes = Arc::new(
-        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
-            .expect("make the lanes"),
-    );
-    let url = UNUSED_LANE_URL;
-    let _playing = lanes.playing();
-    let busy_playback: Vec<_> = (0..PLAYBACK_RESERVED_REQUESTS)
-        .map(|_| {
-            let lanes = Arc::clone(&lanes);
-            tokio::spawn(async move {
-                loop {
-                    let _ = lanes.take(url, Priority::Playback).await;
-                }
-            })
-        })
-        .collect();
-    tokio::time::sleep(START_STAGGER).await;
-    let longest_wait = LIMITER_WINDOW * (LONGEST_GIVE_WAY_WINDOWS + 2);
-    tokio::time::timeout(longest_wait, lanes.take(url, Priority::Background))
-        .await
-        .expect("a background start while playback always waits")
-        .map(drop)
-        .expect("a lane");
-    for task in busy_playback {
-        task.abort();
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_background_request_gets_a_start_while_playback_uses_most_of_the_pace() {
     let pace = (SHARED_PACE, LIMITER_WINDOW);
     let lanes = Arc::new(
@@ -1847,7 +1772,7 @@ async fn a_background_request_gets_a_start_while_playback_uses_most_of_the_pace(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_spare_request_does_not_wait_behind_playback_requests_that_wait_for_a_start() {
+async fn shared_requests_do_not_wait_behind_playback_requests_that_wait_for_a_start() {
     let pace = (SHARED_PACE, LIMITER_WINDOW);
     let lanes = Arc::new(
         Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
@@ -1866,12 +1791,13 @@ async fn a_spare_request_does_not_wait_behind_playback_requests_that_wait_for_a_
         })
         .collect();
     tokio::time::sleep(START_STAGGER).await;
-    let shorter_than_a_give_way = LIMITER_WINDOW * LONGEST_GIVE_WAY_WINDOWS - START_STAGGER;
-    tokio::time::timeout(shorter_than_a_give_way, lanes.take(url, Priority::Spare))
-        .await
-        .expect("a spare start while playback always waits")
-        .map(drop)
-        .expect("a lane");
+    for priority in [Priority::Background, Priority::Spare] {
+        tokio::time::timeout(LIMITER_WINDOW, lanes.take(url, priority))
+            .await
+            .expect("a shared start while playback always waits")
+            .map(drop)
+            .expect("a lane");
+    }
     for task in busy_playback {
         task.abort();
     }
