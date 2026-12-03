@@ -54,7 +54,8 @@ impl Shared {
         let received = self.received();
         self.end >= end
             && !received.ended
-            && (rank(self.priority) >= rank(priority) || !received.pieces.is_empty())
+            && (rank(self.priority) >= rank(priority)
+                || (self.priority == Priority::Background && !received.pieces.is_empty()))
     }
 
     pub(crate) async fn follow(&self, start: u64, end: u64, pieces: &Pieces) -> Result<u64, Error> {
@@ -86,7 +87,6 @@ impl Shared {
 pub(crate) enum Part {
     Follow(Arc<Shared>),
     Own(Owner),
-    Alone,
 }
 
 #[derive(Default, Debug)]
@@ -109,12 +109,10 @@ impl Inflight {
 
     pub(crate) fn part(self: &Arc<Self>, start: u64, end: u64, priority: Priority) -> Part {
         let mut parts = self.parts();
-        if let Some(shared) = parts.get(&start) {
-            return if shared.may_lead(end, priority) {
-                Part::Follow(Arc::clone(shared))
-            } else {
-                Part::Alone
-            };
+        if let Some(shared) = parts.get(&start)
+            && shared.may_lead(end, priority)
+        {
+            return Part::Follow(Arc::clone(shared));
         }
         let shared = Arc::new(Shared {
             end,
@@ -176,21 +174,21 @@ mod tests {
     fn owned(part: Part) -> Owner {
         match part {
             Part::Own(owner) => owner,
-            Part::Follow(_) | Part::Alone => panic!("the part was not owned"),
+            Part::Follow(_) => panic!("the part was not owned"),
         }
     }
 
     fn followed(part: Part) -> Arc<Shared> {
         match part {
             Part::Follow(shared) => shared,
-            Part::Own(_) | Part::Alone => panic!("the part was not followed"),
+            Part::Own(_) => panic!("the part was not followed"),
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_second_read_of_the_same_part_follows_the_first() {
         let inflight = Arc::new(Inflight::default());
-        let owner = owned(inflight.part(START, END, Priority::Spare));
+        let owner = owned(inflight.part(START, END, Priority::Background));
         owner.publish(&piece(1));
         let shared = followed(inflight.part(START, END, Priority::Playback));
         let (sender, mut receiver) = mpsc::unbounded_channel();
@@ -212,22 +210,51 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn playback_does_not_wait_behind_a_lower_read_without_data() {
+    async fn playback_follows_a_background_read_only_once_it_has_data_and_never_a_spare_read() {
         let inflight = Arc::new(Inflight::default());
-        let owner = owned(inflight.part(START, END, Priority::Spare));
-        assert!(matches!(
-            inflight.part(START, END, Priority::Playback),
-            Part::Alone
-        ));
+        let background = owned(inflight.part(START, END, Priority::Background));
         assert!(matches!(
             inflight.part(START, END, Priority::Spare),
             Part::Follow(_)
         ));
-        owner.publish(&piece(1));
+        background.publish(&piece(1));
         assert!(matches!(
             inflight.part(START, END, Priority::Playback),
             Part::Follow(_)
         ));
+        drop(background);
+        let spare = owned(inflight.part(START, END, Priority::Spare));
+        spare.publish(&piece(1));
+        let playback = owned(inflight.part(START, END, Priority::Playback));
+        assert!(matches!(
+            inflight.part(START, END, Priority::Playback),
+            Part::Follow(_)
+        ));
+        drop(playback);
+        assert!(matches!(
+            inflight.part(START, END, Priority::Playback),
+            Part::Own(_)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_owner_leaves_the_new_owner_in_place() {
+        let inflight = Arc::new(Inflight::default());
+        let background = owned(inflight.part(START, END, Priority::Background));
+        let playback = owned(inflight.part(START, END, Priority::Playback));
+        drop(background);
+        let follower = followed(inflight.part(START, END, Priority::Playback));
+        playback.publish(&piece(1));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        drop(playback);
+        assert_eq!(
+            follower
+                .follow(START, END, &sender)
+                .await
+                .expect("a follow"),
+            START + PIECE as u64
+        );
+        assert_eq!(receiver.try_recv().expect("a piece"), piece(1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -235,11 +262,12 @@ mod tests {
         let inflight = Arc::new(Inflight::default());
         let _owner = owned(inflight.part(START, END, Priority::Playback));
         assert!(matches!(
-            inflight.part(START, END + 1, Priority::Playback),
-            Part::Alone
-        ));
-        assert!(matches!(
             inflight.part(START, END - 1, Priority::Playback),
+            Part::Follow(_)
+        ));
+        let _longer = owned(inflight.part(START, END + 1, Priority::Playback));
+        assert!(matches!(
+            inflight.part(START, END + 1, Priority::Playback),
             Part::Follow(_)
         ));
     }

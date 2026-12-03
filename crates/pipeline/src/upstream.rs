@@ -121,7 +121,6 @@ impl Cdn {
                 None
             }
             Part::Own(owner) => Some(owner),
-            Part::Alone => None,
         };
         let mut failures = 0;
         while at < end {
