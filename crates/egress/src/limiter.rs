@@ -55,7 +55,7 @@ impl RateLimiter {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn ready_at(&self, state: &mut State, now: Instant) -> Option<Instant> {
+    fn ready_at(&self, state: &mut State, now: Instant, reserve: usize) -> Option<Instant> {
         if let Some(until) = state.blocked_until {
             if until > now {
                 return Some(until);
@@ -69,16 +69,21 @@ impl RateLimiter {
         {
             state.granted.pop_front();
         }
-        if state.granted.len() < self.capacity {
+        let allowed = self.capacity.saturating_sub(reserve).max(1);
+        let granted = state.granted.len();
+        if granted < allowed {
             return None;
         }
-        state.granted.front().map(|oldest| *oldest + self.period)
+        state
+            .granted
+            .get(granted - allowed)
+            .map(|freed| *freed + self.period)
     }
 
     pub fn ready_in(&self) -> Duration {
         let mut state = self.state();
         let now = Instant::now();
-        self.ready_at(&mut state, now)
+        self.ready_at(&mut state, now, 0)
             .map_or(Duration::ZERO, |ready| ready - now)
     }
 
@@ -106,16 +111,22 @@ impl RateLimiter {
     }
 }
 
-fn grant_all(limiters: &[&RateLimiter], now: Instant) -> Option<Instant> {
+fn grant_all(limiters: &[(&RateLimiter, usize)], now: Instant) -> Option<Instant> {
     let mut ordered = limiters.to_vec();
-    ordered.sort_by_key(|limiter| std::ptr::from_ref(*limiter));
-    ordered.dedup_by(|left, right| std::ptr::eq(*left, *right));
+    ordered.sort_by_key(|(limiter, _)| std::ptr::from_ref(*limiter));
+    ordered.dedup_by(|later, kept| {
+        let same = std::ptr::eq(later.0, kept.0);
+        if same {
+            kept.1 = kept.1.max(later.1);
+        }
+        same
+    });
     let mut states: Vec<MutexGuard<'_, State>> =
-        ordered.iter().map(|limiter| limiter.state()).collect();
+        ordered.iter().map(|(limiter, _)| limiter.state()).collect();
     let ready = ordered
         .iter()
         .zip(states.iter_mut())
-        .filter_map(|(limiter, state)| limiter.ready_at(state, now))
+        .filter_map(|((limiter, reserve), state)| limiter.ready_at(state, now, *reserve))
         .max();
     if ready.is_none() {
         for state in &mut states {
@@ -125,14 +136,22 @@ fn grant_all(limiters: &[&RateLimiter], now: Instant) -> Option<Instant> {
     ready
 }
 
+fn without_reserve<'a>(limiters: &[&'a RateLimiter]) -> Vec<(&'a RateLimiter, usize)> {
+    limiters.iter().map(|limiter| (*limiter, 0)).collect()
+}
+
 pub async fn acquire_all(limiters: &[&RateLimiter]) {
+    acquire_leaving(&without_reserve(limiters)).await;
+}
+
+pub async fn acquire_leaving(limiters: &[(&RateLimiter, usize)]) {
     while let Some(ready) = grant_all(limiters, Instant::now()) {
         sleep_until(ready).await;
     }
 }
 
 pub fn try_acquire_all(limiters: &[&RateLimiter]) -> bool {
-    grant_all(limiters, Instant::now()).is_none()
+    grant_all(&without_reserve(limiters), Instant::now()).is_none()
 }
 
 pub fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {

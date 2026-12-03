@@ -13,7 +13,7 @@ use wreq::Method;
 use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::lanes::{SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES};
+use crate::lanes::{PLAYBACK_RESERVED_REQUESTS, SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES};
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
     RateLimiter, Received, SubtitleHeaders, send_limited,
@@ -1718,6 +1718,7 @@ async fn spare_requests_run_beside_playback_only_with_lanes_to_spare() {
 async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
     let lanes = Arc::new(test_lanes(PRIORITY_LANES));
     let url = UNUSED_LANE_URL;
+    let _playing = lanes.playing();
     let first = lanes.take(url, Priority::Spare).await.expect("a lane");
     let _second = lanes.take(url, Priority::Spare).await.expect("a lane");
     let queued = {
@@ -1737,6 +1738,33 @@ async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
         .await
         .expect("the spare request after the playback request")
         .expect("the task")
+        .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
+async fn spare_requests_keep_to_their_share_of_the_lanes_only_while_playback_runs() {
+    let lanes = test_lanes(PRIORITY_LANES);
+    let url = UNUSED_LANE_URL;
+    let mut spares = Vec::new();
+    for _ in 0..PRIORITY_LANES - 1 {
+        let spare = tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
+            .await
+            .expect("a spare lane while nothing plays")
+            .expect("a lane");
+        spares.push(spare);
+    }
+    drop(spares.pop());
+    let playing = lanes.playing();
+    assert!(
+        tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
+            .await
+            .is_err(),
+        "a spare request went past its share while playback runs"
+    );
+    drop(playing);
+    tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Spare))
+        .await
+        .expect("a spare lane after the playback ended")
         .expect("a lane");
 }
 
@@ -1961,11 +1989,12 @@ async fn range_on_a_new_lane(lanes: &Lanes, url: &str, priority: Priority) {
 }
 
 #[tokio::test]
-async fn background_requests_leave_request_starts_for_playback() {
+async fn background_requests_during_playback_leave_request_starts_for_playback() {
     let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
     let pace = (SHARED_PACE, LONG_RETRY_AFTER);
     let lanes =
         Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT, pace).expect("make the lanes");
+    let _playing = lanes.playing();
     for _ in 0..BACKGROUND_STARTS {
         tokio::time::timeout(
             PLAYBACK_START_WAIT,
@@ -1990,6 +2019,44 @@ async fn background_requests_leave_request_starts_for_playback() {
         )
         .await
         .expect("a playback request started");
+    }
+}
+
+#[tokio::test]
+async fn background_requests_without_playback_use_all_but_the_starts_kept_for_playback() {
+    let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
+    let pace = (SHARED_PACE, LONG_RETRY_AFTER);
+    let lanes =
+        Lanes::for_plain_http_tests(Persona::Browser, LANE_COUNT, pace).expect("make the lanes");
+    let idle_starts = SHARED_PACE.get() as usize - PLAYBACK_RESERVED_REQUESTS;
+    for priority in [Priority::Background, Priority::Spare]
+        .into_iter()
+        .cycle()
+        .take(idle_starts)
+    {
+        tokio::time::timeout(
+            PLAYBACK_START_WAIT,
+            range_on_a_new_lane(&lanes, &url, priority),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("a {priority:?} request did not start while nothing plays"));
+    }
+    assert!(
+        tokio::time::timeout(
+            LANE_WAIT,
+            range_on_a_new_lane(&lanes, &url, Priority::Background)
+        )
+        .await
+        .is_err(),
+        "background requests took the request starts kept for playback"
+    );
+    for _ in 0..PLAYBACK_RESERVED_REQUESTS {
+        tokio::time::timeout(
+            LANE_WAIT,
+            range_on_a_new_lane(&lanes, &url, Priority::Playback),
+        )
+        .await
+        .expect("a playback request started at once");
     }
 }
 

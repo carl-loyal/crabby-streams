@@ -117,6 +117,7 @@ impl Upstream for Cdn {
     async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
         let window = sink.window();
         let priority = sink.priority();
+        let _playing = (priority == Priority::Playback).then(|| self.lanes.playing());
         let start = sink.offset();
         let parts = sink.parts();
         let first_end = start.saturating_add(FIRST_PART_BYTES.min(window)).min(end);

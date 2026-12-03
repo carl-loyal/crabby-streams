@@ -8,7 +8,7 @@ use tokio::sync::{Semaphore, SemaphorePermit, TryAcquireError, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
-use crate::limiter::{RateLimiter, acquire_all};
+use crate::limiter::{RateLimiter, acquire_leaving};
 
 const BACKGROUND_SHARE_DIVISOR: usize = 2;
 const MIN_BACKGROUND_LANES: usize = 1;
@@ -22,6 +22,7 @@ pub(crate) const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const SHORTEST_RATE_SAMPLE: Duration = Duration::from_millis(500);
 pub(crate) const SPARE_RESERVE_LANES: usize = 2;
 pub(crate) const SMALLEST_YIELDED_REST: u64 = 512 * 1024;
+pub(crate) const PLAYBACK_RESERVED_REQUESTS: usize = 2;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -51,8 +52,19 @@ pub struct Lanes {
     background_limiter: RateLimiter,
     busy: watch::Sender<usize>,
     spares: AtomicUsize,
+    share: usize,
     waiting: AtomicUsize,
     owed: AtomicUsize,
+    playing: AtomicUsize,
+}
+
+pub struct Playing<'a>(&'a Lanes);
+
+impl Drop for Playing<'_> {
+    fn drop(&mut self) {
+        self.0.playing.fetch_sub(1, Ordering::SeqCst);
+        self.0.busy.send_modify(|_| {});
+    }
 }
 
 struct Waiting<'a>(&'a Lanes);
@@ -189,14 +201,25 @@ impl Lanes {
             free: Mutex::new(free),
             permits: Semaphore::new(count),
             background: Semaphore::new(background),
-            spare: Semaphore::new(background),
+            spare: Semaphore::new(count),
             limiter: RateLimiter::new(requests, window),
             background_limiter: RateLimiter::new(background_requests, window),
             busy: watch::Sender::new(0),
             spares: AtomicUsize::new(0),
+            share: background,
             waiting: AtomicUsize::new(0),
             owed: AtomicUsize::new(0),
+            playing: AtomicUsize::new(0),
         })
+    }
+
+    pub fn playing(&self) -> Playing<'_> {
+        self.playing.fetch_add(1, Ordering::SeqCst);
+        Playing(self)
+    }
+
+    fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::SeqCst) > 0
     }
 
     pub fn len(&self) -> usize {
@@ -218,7 +241,8 @@ impl Lanes {
 
     fn room_beside(&self, spares: usize) -> bool {
         let busy = *self.busy.borrow();
-        busy == 0 || busy + spares + SPARE_RESERVE_LANES < self.count
+        let within_share = spares < self.share || !self.is_playing();
+        within_share && (busy == 0 || busy + spares + SPARE_RESERVE_LANES < self.count)
     }
 
     fn room_for_spare(&self) -> bool {
@@ -303,19 +327,18 @@ impl Lanes {
             slot.client = (self.make)(self.persona)?;
             slot.origin = Some(origin.to_owned());
         }
-        let limiters: &[&RateLimiter] = if lane.background.is_some() {
-            &[&self.background_limiter, &self.limiter]
-        } else {
-            &[&self.limiter]
-        };
+        let shared = lane.background.is_some();
         let granted = async {
-            while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_all(limiters))
-                .await
-                .is_err()
-            {
+            loop {
+                let limiters = self.limiters(shared);
+                if tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters))
+                    .await
+                    .is_ok()
+                {
+                    return Ok::<(), Error>(());
+                }
                 self.refuse_a_long_pause()?;
             }
-            Ok::<(), Error>(())
         };
         if spare {
             tokio::select! {
@@ -330,6 +353,18 @@ impl Lanes {
             granted.await?;
         }
         Ok(Some(lane))
+    }
+
+    fn limiters(&self, shared: bool) -> Vec<(&RateLimiter, usize)> {
+        if !shared {
+            return vec![(&self.limiter, 0)];
+        }
+        let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
+        if self.is_playing() {
+            vec![(&self.background_limiter, 0), left_for_playback]
+        } else {
+            vec![left_for_playback]
+        }
     }
 
     async fn until_room(&self) {
