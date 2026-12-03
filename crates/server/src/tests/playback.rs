@@ -1481,7 +1481,9 @@ async fn opening_the_details_preloads_the_release() {
         .await;
     assert_eq!(details.status(), StatusCode::OK);
     let releases = &client.harness.releases;
-    assert!(eventually(|| releases.opens.load(Ordering::SeqCst) == 2).await);
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    assert!(eventually(|| client.harness.play.known(movie, taste).is_some()).await);
+    assert_eq!(releases.opens.load(Ordering::SeqCst), 2);
     let (status, _) = client.info(movie, &direct_profile()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(releases.searched().len(), 1);
