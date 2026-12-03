@@ -44,6 +44,14 @@ pub enum SourceName {
 }
 
 impl SourceName {
+    pub const ALL: [Self; 5] = [
+        Self::OpenSubtitles,
+        Self::Subdl,
+        Self::SubSource,
+        Self::Gestdown,
+        Self::TsukiHime,
+    ];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::OpenSubtitles => "OpenSubtitles.com",

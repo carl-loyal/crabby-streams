@@ -225,7 +225,7 @@ fn ranked(
     release: &Found,
     language: Language,
     below: BelowMinimum,
-) -> (Video, Vec<Scored>) {
+) -> (Video, Vec<Scored>, bool) {
     let video = with_release(searched, release);
     let mut paused: HashMap<SourceName, bool> = HashMap::new();
     let usable: Vec<&Prepared> = searched
@@ -238,16 +238,16 @@ fn ranked(
                 .or_insert_with(|| service.is_paused(source))
         })
         .collect();
-    let ranked = {
+    let (ranked, weak) = {
         let query = query(&video, language);
         let ranked = service.rank(&query, usable.iter().copied());
         if ranked.is_empty() && below == BelowMinimum::Offered {
-            service.rank_below(&query, usable.iter().copied())
+            (service.rank_below(&query, usable.iter().copied()), true)
         } else {
-            ranked
+            (ranked, false)
         }
     };
-    (video, ranked)
+    (video, ranked, weak)
 }
 
 async fn searched(flight: Option<SearchFlight>, waited: Duration) -> Option<Arc<Searched>> {
@@ -266,12 +266,12 @@ async fn fetch(
     index: usize,
     below: BelowMinimum,
     cues: Arc<[Duration]>,
-) -> Option<(Arc<Script>, Track, String)> {
+) -> Option<(Arc<Script>, Track, Bytes, bool)> {
     let Some(searched) = searched(search, Wait::Search.duration()).await else {
         eprintln!("{}: no subtitle search answered", crate::NAME);
         return None;
     };
-    let (video, ranked) = ranked(&service, &searched, &release, language, below);
+    let (video, ranked, weak) = ranked(&service, &searched, &release, language, below);
     let downloaded = match service.download(ranked, &video).await {
         Ok(downloaded) => downloaded,
         Err(failed) => {
@@ -291,13 +291,16 @@ async fn fetch(
         source: downloaded.scored.candidate.source,
         hearing_impaired: downloaded.scored.candidate.hearing_impaired,
     };
-    let text = downloaded.subtitle.text;
-    let script = read_script(&text, track.source, cues).await?;
-    Some((script, track, text))
+    let text = Bytes::from(downloaded.subtitle.text);
+    let script = read_script(text.clone(), track.source, cues).await?;
+    Some((script, track, text, weak))
 }
 
-async fn read_script(text: &str, source: SourceName, cues: Arc<[Duration]>) -> Option<Arc<Script>> {
-    let text = Bytes::copy_from_slice(text.as_bytes());
+async fn read_script(
+    text: Bytes,
+    source: SourceName,
+    cues: Arc<[Duration]>,
+) -> Option<Arc<Script>> {
     let read = tokio::task::spawn_blocking(move || {
         crabby_media::read_subtitle_text(text).map(|script| aligned(script, &cues))
     })
@@ -490,13 +493,29 @@ impl External {
         self
     }
 
+    pub fn has_sources(&self) -> bool {
+        !self.service.is_empty()
+    }
+
+    pub fn has_saved(&self, key: ItemKey, language: Language, identity: &Identity) -> bool {
+        !self.service.is_empty()
+            && self
+                .saved_track(&(key, language, identity.clone()), 0)
+                .is_some()
+    }
+
     fn saved_track(
         &self,
         flight_key: &(ItemKey, Language, Identity),
         index: usize,
     ) -> Option<Track> {
         let (key, language, identity) = flight_key;
-        let subtitle = saved::load(self.store.as_deref()?, (*key, *language, identity))?;
+        let subtitle = saved::load(
+            self.store.as_deref()?,
+            (*key, *language, identity),
+            SEARCH_LIFETIME_SECONDS,
+            crate::web::now(),
+        )?;
         Some(Track {
             index,
             language: *language,
@@ -554,13 +573,15 @@ impl External {
 
     pub async fn track<M>(
         &self,
-        flight: Option<SearchFlight>,
+        (external, flight): (bool, Option<SearchFlight>),
         opened: &Opened<M>,
         language: Language,
         wait: Wait,
         now: i64,
     ) -> Option<Track> {
-        flight.as_ref()?;
+        if !external {
+            return None;
+        }
         let flight_key = (opened.key, language, opened.release.identity.clone());
         if let Some(known) = self.scripts.get(&flight_key)
             && let Some(Ok(fetched)) = known.peek()
@@ -576,7 +597,7 @@ impl External {
         }
         let searched = searched(flight, wait.duration()).await?;
         let below = below_minimum(&opened.info, language);
-        let (_, ranked) = ranked(&self.service, &searched, &opened.release, language, below);
+        let (_, ranked, _) = ranked(&self.service, &searched, &opened.release, language, below);
         let best = ranked.first()?;
         Some(Track {
             index: index(&opened.info),
@@ -605,9 +626,14 @@ impl External {
         let track_index = index(&opened.info);
         let cues = Arc::clone(&opened.cues);
         let saved_key = flight_key.clone();
-        let subtitle = store
-            .as_deref()
-            .and_then(|store| saved::load(store, (key, language, &opened.release.identity)));
+        let subtitle = store.as_deref().and_then(|store| {
+            saved::load(
+                store,
+                (key, language, &opened.release.identity),
+                SEARCH_LIFETIME_SECONDS,
+                now,
+            )
+        });
         let search = subtitle
             .is_none()
             .then(|| self.begin(meta, key, language, now))
@@ -619,7 +645,7 @@ impl External {
             .scripts
             .renew(flight_key, |fetched| kept(fetched, now), async move {
                 if let Some(subtitle) = subtitle {
-                    let downloaded = read_script(&subtitle.text, subtitle.source, cues)
+                    let downloaded = read_script(subtitle.text.clone(), subtitle.source, cues)
                         .await
                         .map(|script| {
                             (
@@ -632,6 +658,12 @@ impl External {
                                 },
                             )
                         });
+                    if downloaded.is_none()
+                        && let Some(store) = &store
+                    {
+                        let (key, language, identity) = &saved_key;
+                        saved::forget(store, (*key, *language, identity));
+                    }
                     return Ok(Arc::new(Fetched {
                         downloaded,
                         at: crate::web::now(),
@@ -639,12 +671,13 @@ impl External {
                 }
                 let fetched =
                     fetch(service, search, release, language, track_index, below, cues).await;
-                let downloaded = fetched.map(|(script, track, text)| {
+                let downloaded = fetched.map(|(script, track, text, weak)| {
                     if let Some(store) = &store {
                         let subtitle = saved::Subtitle {
                             text,
                             source: track.source,
                             hearing_impaired: track.hearing_impaired,
+                            weak,
                         };
                         let (key, language, identity) = &saved_key;
                         saved::save(

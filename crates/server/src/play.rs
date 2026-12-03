@@ -27,8 +27,8 @@ use crabby_sources::{
 use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
-use tokio::sync::{Semaphore, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::task::JoinSet;
 
 use crate::media_cache::MediaCache;
 use crate::picked;
@@ -108,6 +108,9 @@ const MIN_RESUME_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RESUME_BYTES: u64 = 32 * 1024 * 1024;
 const RESUME_FETCH_LIMIT: Duration = Duration::from_secs(60);
 const DISK_PART_BYTES: u64 = 8 * 1024 * 1024;
+const DISK_SECONDS: u64 = 20;
+const MAX_DISK_BYTES: u64 = 192 * 1024 * 1024;
+const PICK_LIFETIME_SECONDS: i64 = 14 * 24 * 60 * 60;
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -313,7 +316,8 @@ impl<H: Http, C: Connect> Live<H, C> {
                     Ok((Cdn::new(lanes, &link.url, link.size), link))
                 }
                 Ok(Resolved::Link(_)) => {
-                    forgotten.0.remove(&forgotten.1);
+                    let (cache, name) = forgotten;
+                    drop(tokio::task::spawn_blocking(move || cache.remove(&name)));
                     Err(crabby_pipeline::Error::Dead(CHANGED_SIZE.to_owned()))
                 }
                 Ok(Resolved::Direct(_)) => Err(crabby_pipeline::Error::Upstream(
@@ -1177,7 +1181,7 @@ impl<M> Sessions<M> {
 }
 
 type OpenKey = (ItemKey, Taste);
-pub type Preloading<M> = JoinHandle<Option<Arc<Opened<M>>>>;
+pub type Preloading<M> = oneshot::Receiver<Arc<Opened<M>>>;
 
 enum Launch {
     Busy,
@@ -1517,6 +1521,32 @@ pub(crate) fn resume_range(
     points: &[(Duration, u64)],
     resume: Duration,
 ) -> Option<Range<u64>> {
+    byte_range(
+        (size, duration, points),
+        resume,
+        (RESUME_SECONDS, MIN_RESUME_BYTES, MAX_RESUME_BYTES),
+    )
+}
+
+pub(crate) fn disk_range(
+    size: u64,
+    duration: Option<Duration>,
+    points: &[(Duration, u64)],
+    position: Duration,
+) -> Option<Range<u64>> {
+    let lead = Duration::from_secs(u64::from(media::SEGMENT_SECONDS));
+    byte_range(
+        (size, duration, points),
+        position.saturating_sub(lead),
+        (DISK_SECONDS, MIN_RESUME_BYTES, MAX_DISK_BYTES),
+    )
+}
+
+fn byte_range(
+    (size, duration, points): (u64, Option<Duration>, &[(Duration, u64)]),
+    resume: Duration,
+    (wanted_seconds, min_bytes, max_bytes): (u64, u64, u64),
+) -> Option<Range<u64>> {
     let seconds = duration?.as_secs();
     if seconds == 0 {
         return None;
@@ -1526,10 +1556,9 @@ pub(crate) fn resume_range(
     if resume.saturating_sub(time) > MAX_KEYFRAME_GAP {
         return None;
     }
-    let length = u128::from(size) * u128::from(RESUME_SECONDS) / u128::from(seconds);
-    let length = u64::try_from(length).map_or(MAX_RESUME_BYTES, |length| {
-        length.clamp(MIN_RESUME_BYTES, MAX_RESUME_BYTES)
-    });
+    let length = u128::from(size) * u128::from(wanted_seconds) / u128::from(seconds);
+    let length =
+        u64::try_from(length).map_or(max_bytes, |length| length.clamp(min_bytes, max_bytes));
     let end = start.saturating_add(length).min(size);
     (start < end).then_some(start..end)
 }
@@ -1622,10 +1651,25 @@ async fn write_part(
 }
 
 async fn keep_on_disk<M: Upstream>(
-    opened: &Opened<M>,
+    opened: &Arc<Opened<M>>,
     stored: (Arc<MediaCache>, String),
     position: Duration,
-) {
+) -> Option<crabby_pipeline::Error> {
+    let _claim = stored.0.claim(&stored.1)?;
+    if font_pack(&opened.info) && ass_tracks(&opened.info).next().is_some() {
+        let read = blocking(
+            Arc::clone(opened),
+            (crabby_media::open_header, SPARE_LIMIT, Lane::Spare),
+            |demuxer, _| Ok(demuxer.attachments().len()),
+        )
+        .await;
+        if let Err(error) = read {
+            eprintln!(
+                "{}: the fonts of a title were not stored: {error}",
+                crate::NAME
+            );
+        }
+    }
     let size = opened.upstream.size();
     for (start, chunks) in span_runs(&opened.spans) {
         if !stored
@@ -1635,11 +1679,9 @@ async fn keep_on_disk<M: Upstream>(
             write_part(&stored, size, start, chunks).await;
         }
     }
-    let Some(range) = resume_range(size, opened.info.duration, &opened.points, position) else {
-        return;
-    };
+    let range = disk_range(size, opened.info.duration, &opened.points, position)?;
     if stored.0.covered(&stored.1, range.start, range.end) {
-        return;
+        return None;
     }
     let mut feed = Feed::start_with_priority(
         Arc::clone(&opened.upstream),
@@ -1651,7 +1693,15 @@ async fn keep_on_disk<M: Upstream>(
     let fill = async {
         let mut start = range.start;
         let mut chunks = Vec::new();
-        while let Some(Ok(chunk)) = feed.recv().await {
+        let mut failure = None;
+        while let Some(item) = feed.recv().await {
+            let chunk = match item {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            };
             chunks.push(chunk.data);
             let length = chunks_length(&chunks);
             if length >= DISK_PART_BYTES {
@@ -1662,12 +1712,17 @@ async fn keep_on_disk<M: Upstream>(
         if !chunks.is_empty() {
             write_part(&stored, size, start, chunks).await;
         }
+        failure
     };
-    if tokio::time::timeout(SPARE_LIMIT, fill).await.is_err() {
-        eprintln!(
-            "{}: the start of a title was not stored in time",
-            crate::NAME
-        );
+    match tokio::time::timeout(SPARE_LIMIT, fill).await {
+        Ok(failure) => failure,
+        Err(_) => {
+            eprintln!(
+                "{}: the start of a title was not stored in time",
+                crate::NAME
+            );
+            None
+        }
     }
 }
 
@@ -1709,7 +1764,7 @@ impl Lane {
         match self {
             Self::Open => reader,
             Self::Warm => reader.background(),
-            Self::Spare => reader.spare(),
+            Self::Spare => reader.spare().recording(),
         }
     }
 }
@@ -2096,17 +2151,18 @@ impl<R: Releases> Playback<R> {
         };
         let playback = Arc::clone(self);
         let meta = Arc::clone(meta);
-        Some(tokio::spawn(async move {
+        let (opened_now, receiver) = oneshot::channel();
+        drop(tokio::spawn(async move {
+            let _permit = permit;
             let opened =
                 tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
                     .await;
-            drop(permit);
-            let mut kept = None;
             let failed = match opened {
                 Ok(Ok(opened)) => {
                     if !opened.is_claimed() {
                         warm_fonts(&opened);
                     }
+                    drop(opened_now.send(Arc::clone(&opened)));
                     let cache = playback.releases.cache(&opened.release, opened.wanted);
                     match (keep, cache) {
                         (Keep::Memory(None), _) => {}
@@ -2114,10 +2170,11 @@ impl<R: Releases> Playback<R> {
                             prefetch_resume(&opened, resume).await;
                         }
                         (Keep::Disk(position), Some(cache)) => {
-                            keep_on_disk(&opened, cache, position).await;
+                            if let Some(error) = keep_on_disk(&opened, cache, position).await {
+                                playback.note(&opened, &error);
+                            }
                         }
                     }
-                    kept = Some(opened);
                     None
                 }
                 Ok(Err(error)) if error == OPEN_STOPPED => None,
@@ -2133,8 +2190,8 @@ impl<R: Releases> Playback<R> {
                 }
                 failures.insert((key, taste), now);
             }
-            kept
-        }))
+        }));
+        Some(receiver)
     }
 
     pub fn end(&self, id: &str, user: UserId) -> bool {
@@ -2171,6 +2228,10 @@ impl<R: Releases> Playback<R> {
                 drop(freed);
             }));
         }
+    }
+
+    pub fn saved_release(&self, key: ItemKey, taste: Taste) -> Option<Identity> {
+        picked::load(&self.store, key, taste).map(|(found, _)| found.identity)
     }
 
     pub fn known(&self, key: ItemKey, taste: Taste) -> Option<Arc<Opened<R::Media>>> {
@@ -2297,7 +2358,11 @@ impl<R: Releases> Playback<R> {
             original_language: Some(target.original_language).filter(|code| !code.is_empty()),
             preload,
         };
-        if let Some(found) = picked::load(&self.store, key, taste) {
+        if let Some((found, saved)) = picked::load(&self.store, key, taste)
+            && found.cached
+            && now.saturating_sub(saved) < PICK_LIFETIME_SECONDS
+            && !self.marks.marked(key, &found, now)
+        {
             match self
                 .start_open(lineup.clone(), Pick::Known(vec![found]), now)
                 .await
@@ -2369,6 +2434,16 @@ impl<R: Releases> Playback<R> {
         );
         self.marks
             .mark(opened.key, &opened.release, reason, DEAD_HOLD_SECONDS);
+        if picked::load(&self.store, opened.key, opened.taste)
+            .is_some_and(|(found, _)| found.identity == opened.release.identity)
+        {
+            picked::forget(&self.store, opened.key, opened.taste);
+        }
+        if let Some((cache, name)) = self.releases.cache(&opened.release, opened.wanted)
+            && let Ok(runtime) = Handle::try_current()
+        {
+            drop(runtime.spawn_blocking(move || cache.remove(&name)));
+        }
     }
 
     pub fn note(&self, opened: &Opened<R::Media>, error: &crabby_pipeline::Error) {

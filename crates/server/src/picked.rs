@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crabby_meta::ItemKey;
 use crabby_sources::{Found, Identity, InfoHash, Taste};
 use crabby_store::Store;
@@ -12,6 +14,7 @@ const FILENAME: &str = "filename";
 const CACHED: &str = "cached";
 const IMMEDIATE: &str = "immediate";
 const SCORE: &str = "score";
+const SAVED: &str = "saved";
 
 fn key(item: ItemKey, taste: Taste) -> String {
     crate::ids::media(&[
@@ -22,7 +25,7 @@ fn key(item: ItemKey, taste: Taste) -> String {
     ])
 }
 
-fn encoded(found: &Found) -> Option<Vec<u8>> {
+fn encoded(found: &Found, now: i64) -> Option<Vec<u8>> {
     let Identity::Torrent(hash) = &found.identity else {
         return None;
     };
@@ -35,13 +38,14 @@ fn encoded(found: &Found) -> Option<Vec<u8>> {
         CACHED: found.cached,
         IMMEDIATE: found.immediate,
         SCORE: found.format_score,
+        SAVED: now,
     }))
     .ok()
 }
 
-fn decoded(data: &[u8]) -> Option<Found> {
+fn decoded(data: &[u8]) -> Option<(Found, i64)> {
     let value: Value = serde_json::from_slice(data).ok()?;
-    Some(Found {
+    let found = Found {
         title: value.get(TITLE)?.as_str()?.to_owned(),
         identity: Identity::Torrent(InfoHash::parse(value.get(HASH)?.as_str()?)?),
         size: value.get(SIZE)?.as_u64()?,
@@ -61,11 +65,12 @@ fn decoded(data: &[u8]) -> Option<Found> {
         cached: value.get(CACHED)?.as_bool()?,
         immediate: value.get(IMMEDIATE)?.as_bool()?,
         format_score: i32::try_from(value.get(SCORE)?.as_i64()?).ok()?,
-    })
+    };
+    Some((found, value.get(SAVED)?.as_i64()?))
 }
 
 pub fn save(store: &Store, item: ItemKey, taste: Taste, found: &Found, now: i64) {
-    let Some(data) = encoded(found) else {
+    let Some(data) = encoded(found, now) else {
         return;
     };
     if let Err(error) = store.put_probe(&key(item, taste), data.into(), now) {
@@ -73,7 +78,16 @@ pub fn save(store: &Store, item: ItemKey, taste: Taste, found: &Found, now: i64)
     }
 }
 
-pub fn load(store: &Store, item: ItemKey, taste: Taste) -> Option<Found> {
+pub fn forget(store: &Store, item: ItemKey, taste: Taste) {
+    if let Err(error) = store.put_probe(&key(item, taste), Arc::from([]), crate::web::now()) {
+        eprintln!(
+            "{}: a chosen release cannot be forgotten: {error}",
+            crate::NAME
+        );
+    }
+}
+
+pub fn load(store: &Store, item: ItemKey, taste: Taste) -> Option<(Found, i64)> {
     match store.probe(&key(item, taste)) {
         Ok(data) => decoded(&data?),
         Err(error) => {

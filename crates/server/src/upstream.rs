@@ -11,6 +11,8 @@ use crate::media_cache::MediaCache;
 pub type Linked = Result<(Cdn, Link), Error>;
 
 const UNRESOLVED: &str = "the link of a stored release was not resolved";
+const SLOW_LINK: &str = "the link of a stored release took too long";
+const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct Later {
     size: u64,
@@ -31,9 +33,9 @@ impl Later {
 
     async fn cdn(&self) -> Result<Cdn, Error> {
         let mut link = self.link.clone();
-        let linked = link
-            .wait_for(Option::is_some)
+        let linked = tokio::time::timeout(LINK_WAIT, link.wait_for(Option::is_some))
             .await
+            .map_err(|_| Error::Upstream(SLOW_LINK.to_owned()))?
             .map_err(|_| Error::Upstream(UNRESOLVED.to_owned()))?;
         match linked.as_ref() {
             Some(Ok((cdn, _))) => Ok(cdn.clone()),

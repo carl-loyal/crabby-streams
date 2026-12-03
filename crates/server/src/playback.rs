@@ -682,9 +682,15 @@ pub async fn playback_info<B: Backend>(
                 .iter()
                 .any(|profile| profile.kind == ProfileType::Video));
     let external_formats = external::formats(&asked.profile, asked.profiled);
+    let saved = app
+        .play
+        .saved_release(key, viewer.taste())
+        .is_some_and(|identity| app.subtitles.has_saved(key, viewer.language, &identity));
     let search = external_formats
         .as_ref()
+        .filter(|_| !saved)
         .and_then(|_| app.subtitles.begin(&app.meta, key, viewer.language, now));
+    let external = external_formats.is_some() && (search.is_some() || saved);
     let opened = match app.play.open(&app.meta, key, viewer.taste(), now).await {
         Ok(opened) => opened,
         Err(error) => {
@@ -713,7 +719,7 @@ pub async fn playback_info<B: Backend>(
     let reads_whole = |shown| whole_file(&opened.info, &request, shown, viewer.language);
     let whole_file = asked.profiled
         && asked.subtitle.is_none()
-        && search.is_some()
+        && external
         && if wanted {
             reads_whole(None)
                 || defaults
@@ -733,7 +739,7 @@ pub async fn playback_info<B: Backend>(
     };
     let track = app
         .subtitles
-        .track(search, &opened, viewer.language, wait, now)
+        .track((external, search), &opened, viewer.language, wait, now)
         .await;
     let preferred = match &track {
         Some(track) if wanted || whole_file => Some(track.index),

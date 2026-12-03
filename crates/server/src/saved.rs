@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use axum::body::Bytes;
 use crabby_config::Language;
 use crabby_meta::ItemKey;
 use crabby_sources::Identity;
@@ -5,25 +8,23 @@ use crabby_store::Store;
 use crabby_subtitles::SourceName;
 use serde_json::{Value, json};
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const TEXT: &str = "text";
 const SOURCE: &str = "source";
 const HEARING_IMPAIRED: &str = "hearing_impaired";
-const SOURCES: [SourceName; 5] = [
-    SourceName::OpenSubtitles,
-    SourceName::Subdl,
-    SourceName::SubSource,
-    SourceName::Gestdown,
-    SourceName::TsukiHime,
-];
+const WEAK: &str = "weak";
+const SAVED: &str = "saved";
 
 pub struct Subtitle {
-    pub text: String,
+    pub text: Bytes,
     pub source: SourceName,
     pub hearing_impaired: bool,
+    pub weak: bool,
 }
 
-fn key(item: ItemKey, language: Language, identity: &Identity) -> String {
+type Key<'a> = (ItemKey, Language, &'a Identity);
+
+fn key((item, language, identity): Key<'_>) -> String {
     let identity = match identity {
         Identity::Torrent(hash) => hash.hex(),
         Identity::Nzb(identity) => identity.clone(),
@@ -37,34 +38,34 @@ fn key(item: ItemKey, language: Language, identity: &Identity) -> String {
     ])
 }
 
-pub fn save(
-    store: &Store,
-    (item, language, identity): (ItemKey, Language, &Identity),
-    subtitle: &Subtitle,
-    now: i64,
-) {
-    let data = json!({
-        TEXT: subtitle.text,
-        SOURCE: subtitle.source.name(),
-        HEARING_IMPAIRED: subtitle.hearing_impaired,
-    });
-    let saved = serde_json::to_vec(&data)
-        .map_err(|error| error.to_string())
-        .and_then(|data| {
-            store
-                .put_probe(&key(item, language, identity), data.into(), now)
-                .map_err(|error| error.to_string())
-        });
-    if let Err(error) = saved {
+fn put(store: &Store, saved: Key<'_>, data: Arc<[u8]>, now: i64) {
+    if let Err(error) = store.put_probe(&key(saved), data, now) {
         eprintln!("{}: a subtitle cannot be saved: {error}", crate::NAME);
     }
 }
 
-pub fn load(
-    store: &Store,
-    (item, language, identity): (ItemKey, Language, &Identity),
-) -> Option<Subtitle> {
-    let data = match store.probe(&key(item, language, identity)) {
+pub fn save(store: &Store, saved: Key<'_>, subtitle: &Subtitle, now: i64) {
+    let Ok(text) = std::str::from_utf8(&subtitle.text) else {
+        return;
+    };
+    let data = json!({
+        TEXT: text,
+        SOURCE: subtitle.source.name(),
+        HEARING_IMPAIRED: subtitle.hearing_impaired,
+        WEAK: subtitle.weak,
+        SAVED: now,
+    });
+    if let Ok(data) = serde_json::to_vec(&data) {
+        put(store, saved, data.into(), now);
+    }
+}
+
+pub fn forget(store: &Store, saved: Key<'_>) {
+    put(store, saved, Arc::from([]), crate::web::now());
+}
+
+pub fn load(store: &Store, saved: Key<'_>, weak_lifetime: i64, now: i64) -> Option<Subtitle> {
+    let data = match store.probe(&key(saved)) {
         Ok(data) => data?,
         Err(error) => {
             eprintln!("{}: a saved subtitle cannot be read: {error}", crate::NAME);
@@ -72,10 +73,18 @@ pub fn load(
         }
     };
     let value: Value = serde_json::from_slice(&data).ok()?;
+    let weak = value.get(WEAK)?.as_bool()?;
+    let at = value.get(SAVED)?.as_i64()?;
+    if weak && now.saturating_sub(at) >= weak_lifetime {
+        return None;
+    }
     let source = value.get(SOURCE)?.as_str()?;
     Some(Subtitle {
-        text: value.get(TEXT)?.as_str()?.to_owned(),
-        source: SOURCES.into_iter().find(|known| known.name() == source)?,
+        text: Bytes::from(value.get(TEXT)?.as_str()?.to_owned()),
+        source: SourceName::ALL
+            .into_iter()
+            .find(|known| known.name() == source)?,
         hearing_impaired: value.get(HEARING_IMPAIRED)?.as_bool()?,
+        weak,
     })
 }

@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::body::Bytes;
 use crabby_sources::{Found, Identity, Wanted};
@@ -51,6 +52,7 @@ struct Index {
     folders: HashMap<String, Folder>,
     total: u64,
     clock: u64,
+    writing: HashSet<String>,
 }
 
 impl Index {
@@ -59,7 +61,8 @@ impl Index {
         self.clock
     }
 
-    fn evict(&mut self, root: &Path, budget: u64, keep: &str) {
+    fn evict(&mut self, root: &Path, budget: u64, keep: &str) -> Vec<PathBuf> {
+        let mut victims = Vec::new();
         while self.total > budget {
             let Some(oldest) = self
                 .folders
@@ -72,9 +75,27 @@ impl Index {
             };
             if let Some(folder) = self.folders.remove(&oldest) {
                 self.total -= folder.bytes;
-                let _ = fs::remove_dir_all(root.join(&oldest));
+                victims.push(root.join(&oldest));
             }
         }
+        victims
+    }
+}
+
+fn removed(victims: Vec<PathBuf>) {
+    for victim in victims {
+        let _ = fs::remove_dir_all(victim);
+    }
+}
+
+pub struct Claim {
+    cache: Arc<MediaCache>,
+    name: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.cache.index().writing.remove(&self.name);
     }
 }
 
@@ -88,6 +109,7 @@ pub struct MediaCache {
     root: PathBuf,
     budget: u64,
     index: Mutex<Index>,
+    partials: AtomicU64,
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
@@ -108,8 +130,8 @@ fn parse_part(name: &str) -> Option<(u64, u64)> {
     (length > 0).then_some((start, length))
 }
 
-fn written(path: &Path, chunks: &[Bytes]) -> io::Result<()> {
-    let partial = path.with_extension(PARTIAL_EXTENSION);
+fn written(path: &Path, partial: u64, chunks: &[Bytes]) -> io::Result<()> {
+    let partial = path.with_extension(format!("{partial}.{PARTIAL_EXTENSION}"));
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -149,7 +171,10 @@ fn scanned(path: &Path) -> Option<Folder> {
         }
         let actual = entry.metadata().ok().map(|metadata| metadata.len());
         match parse_part(&name) {
-            Some((start, length)) if actual == Some(length) && start + length <= size => {
+            Some((start, length))
+                if actual == Some(length)
+                    && start.checked_add(length).is_some_and(|end| end <= size) =>
+            {
                 folder.parts.insert(start, length);
                 folder.bytes += length;
             }
@@ -181,11 +206,12 @@ impl MediaCache {
                 }
             }
         }
-        index.evict(&root, budget, "");
+        removed(index.evict(&root, budget, ""));
         Ok(Self {
             root,
             budget,
             index: Mutex::new(index),
+            partials: AtomicU64::new(0),
         })
     }
 
@@ -269,10 +295,23 @@ impl MediaCache {
         }
     }
 
+    pub fn claim(self: &Arc<Self>, name: &str) -> Option<Claim> {
+        self.index().writing.insert(name.to_owned()).then(|| Claim {
+            cache: Arc::clone(self),
+            name: name.to_owned(),
+        })
+    }
+
     pub fn remove(&self, name: &str) {
-        let mut index = self.index();
-        if let Some(folder) = index.folders.remove(name) {
-            index.total -= folder.bytes;
+        let removed = {
+            let mut index = self.index();
+            let folder = index.folders.remove(name);
+            if let Some(folder) = &folder {
+                index.total -= folder.bytes;
+            }
+            folder
+        };
+        if removed.is_some() {
             let _ = fs::remove_dir_all(self.root.join(name));
         }
     }
@@ -290,20 +329,25 @@ impl MediaCache {
 
     pub fn write(&self, name: &str, size: u64, start: u64, chunks: &[Bytes]) -> io::Result<bool> {
         let length = chunks.iter().map(|chunk| chunk.len() as u64).sum::<u64>();
-        let end = start.saturating_add(length);
+        let Some(end) = start.checked_add(length) else {
+            return Ok(false);
+        };
         if length == 0 || length > self.budget || end > size {
             return Ok(false);
         }
         let folder_path = self.root.join(name);
-        {
+        let (reset, victims) = {
             let mut index = self.index();
             let tick = index.tick();
-            let fresh = match index.folders.get_mut(name) {
+            let reset = match index.folders.get_mut(name) {
                 Some(folder) if folder.size != size => {
-                    let removed = folder.bytes;
-                    *folder = Folder::default();
-                    index.total -= removed;
-                    let _ = fs::remove_dir_all(&folder_path);
+                    let dropped = folder.bytes;
+                    *folder = Folder {
+                        size,
+                        used: tick,
+                        ..Folder::default()
+                    };
+                    index.total -= dropped;
                     true
                 }
                 Some(folder) => {
@@ -313,39 +357,56 @@ impl MediaCache {
                     }
                     false
                 }
-                None => true,
+                None => {
+                    index.folders.insert(
+                        name.to_owned(),
+                        Folder {
+                            size,
+                            used: tick,
+                            ..Folder::default()
+                        },
+                    );
+                    false
+                }
             };
-            if fresh {
-                index.folders.insert(
-                    name.to_owned(),
-                    Folder {
-                        size,
-                        used: tick,
-                        ..Folder::default()
-                    },
-                );
-            }
             index.total += length;
-            index.evict(&self.root, self.budget, name);
+            let victims = index.evict(&self.root, self.budget, name);
             index.total -= length;
             if index.total.saturating_add(length) > self.budget {
+                drop(index);
+                removed(victims);
                 return Ok(false);
             }
+            (reset, victims)
+        };
+        removed(victims);
+        if reset {
+            let _ = fs::remove_dir_all(&folder_path);
         }
         private_directory(&folder_path)?;
         let size_path = folder_path.join(SIZE_FILE);
+        let partial = self.partials.fetch_add(1, Ordering::Relaxed);
         if !size_path.exists() {
-            written(&size_path, &[Bytes::from(size.to_string())])?;
+            written(&size_path, partial, &[Bytes::from(size.to_string())])?;
         }
-        written(&folder_path.join(part_name(start, length)), chunks)?;
+        let part_path = folder_path.join(part_name(start, length));
+        written(&part_path, partial, chunks)?;
         let mut index = self.index();
-        let Some(folder) = index.folders.get_mut(name) else {
-            let _ = fs::remove_file(folder_path.join(part_name(start, length)));
+        let Some(folder) = index
+            .folders
+            .get_mut(name)
+            .filter(|folder| folder.size == size)
+        else {
+            drop(index);
+            let _ = fs::remove_file(part_path);
             return Ok(false);
         };
-        if folder.parts.insert(start, length).is_none() {
-            folder.bytes += length;
-            index.total += length;
+        let previous = folder.parts.insert(start, length).unwrap_or_default();
+        folder.bytes = folder.bytes + length - previous;
+        index.total = index.total + length - previous;
+        drop(index);
+        if previous != 0 && previous != length {
+            let _ = fs::remove_file(folder_path.join(part_name(start, previous)));
         }
         Ok(true)
     }

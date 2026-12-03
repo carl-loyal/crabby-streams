@@ -2437,6 +2437,28 @@ async fn a_downloaded_subtitle_is_used_again_after_a_restart() {
             .contains("External line")
     );
     assert_eq!(restarted.load(Ordering::Relaxed), 0);
+    assert_eq!(searches.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_release_is_not_opened_again_from_the_saved_choice() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let releases = &client.harness.releases;
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    let first = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    let opened = first
+        .open(&client.harness.meta, movie, taste, crate::web::now())
+        .await
+        .expect("an open");
+    assert_eq!(releases.searched().len(), 1);
+    first.fail(&opened, "the download is gone");
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    restarted
+        .open(&client.harness.meta, movie, taste, crate::web::now())
+        .await
+        .expect("an open");
+    assert_eq!(releases.searched().len(), 2);
 }
 
 fn external_index(source: &Value) -> usize {

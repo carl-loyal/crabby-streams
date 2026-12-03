@@ -184,6 +184,36 @@ fn a_part_that_vanished_is_forgotten() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn one_writer_at_a_time_and_a_new_part_at_the_same_start_replaces_the_old_one() {
+    let root = root();
+    let cache = Arc::new(MediaCache::open(root.clone(), BUDGET).expect("a cache"));
+    let name = MediaCache::name(&release(HASH), episode());
+    let claim = cache.claim(&name).expect("a claim");
+    assert!(cache.claim(&name).is_none());
+    drop(claim);
+    assert!(cache.claim(&name).is_some());
+    cache
+        .write(&name, FILE_SIZE, 0, &[bytes(1)[0].slice(..10)])
+        .expect("a write");
+    cache
+        .write(&name, FILE_SIZE, 0, &bytes(2))
+        .expect("a write");
+    assert_eq!(
+        cache.usage(),
+        Usage {
+            folders: 1,
+            bytes: PART as u64
+        }
+    );
+    let files = std::fs::read_dir(root.join(&name))
+        .expect("the folder")
+        .count();
+    let size_and_part = 2;
+    assert_eq!(files, size_and_part);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn stored_media_is_read_before_the_link_is_known() {
     let root = root();

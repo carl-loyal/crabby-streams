@@ -321,7 +321,9 @@ impl Wish {
 
 async fn extras<B: Backend>(app: &App<B>, wish: Wish, opened: &Opened<Media<B>>) {
     crate::marks::warm(app, opened).await;
-    if crate::playback::wants_external(opened, wish.language, wish.anime_audio) {
+    if app.subtitles.has_sources()
+        && crate::playback::wants_external(opened, wish.language, wish.anime_audio)
+    {
         drop(
             app.subtitles
                 .script(&app.meta, opened, wish.language, web::now())
@@ -339,7 +341,7 @@ fn warmed<B: Backend>(app: &App<B>, wish: Wish, key: ItemKey, position: Duration
     };
     let app = app.clone();
     tokio::spawn(async move {
-        if let Ok(Some(opened)) = task.await {
+        if let Ok(opened) = task.await {
             extras(&app, wish, &opened).await;
         }
     });
@@ -359,8 +361,8 @@ fn warm_next<B: Backend>(
             .meta
             .following(show, season, episode, wish.language, now)
             .await;
-        let started = next.is_some_and(|next| warmed(&app, wish, next.key(), Duration::ZERO));
-        if !started && let Some(play) = play {
+        let refused = next.is_some_and(|next| !warmed(&app, wish, next.key(), Duration::ZERO));
+        if refused && let Some(play) = play {
             play.return_next_preload();
         }
     });
