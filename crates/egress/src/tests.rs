@@ -1764,7 +1764,7 @@ async fn a_background_request_gets_a_start_while_playback_uses_most_of_the_pace(
             }
         })
     };
-    tokio::time::sleep(LIMITER_WINDOW * 2).await;
+    tokio::time::sleep(LIMITER_WINDOW * PLAYBACK_START_WINDOWS).await;
     tokio::time::timeout(LIMITER_WINDOW * 2, lanes.take(url, Priority::Background))
         .await
         .expect("a background start beside a busy playback")
@@ -1854,6 +1854,46 @@ async fn just_after_playback_begins_shared_requests_leave_the_kept_starts_to_pla
         .expect("a shared start in steady playback")
         .map(drop)
         .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_playback_that_begins_after_a_pause_opens_a_start_phase() {
+    let pace = (SHARED_PACE, LIMITER_WINDOW);
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
+            .expect("make the lanes"),
+    );
+    let url = UNUSED_LANE_URL;
+    let _playing = lanes.playing();
+    tokio::time::sleep(LIMITER_WINDOW * PLAYBACK_START_WINDOWS).await;
+    let used_by_playback = SHARED_PACE.get() as usize - PLAYBACK_RESERVED_REQUESTS;
+    let fill = || async {
+        for _ in 0..used_by_playback {
+            lanes
+                .take(url, Priority::Playback)
+                .await
+                .map(drop)
+                .expect("a lane");
+        }
+    };
+    fill().await;
+    let another_feed = lanes.playing();
+    tokio::time::timeout(START_STAGGER, lanes.take(url, Priority::Background))
+        .await
+        .expect("a shared start beside a second feed of a running playback")
+        .map(drop)
+        .expect("a lane");
+    drop(another_feed);
+    drop(_playing);
+    tokio::time::sleep(LIMITER_WINDOW).await;
+    let _again = lanes.playing();
+    fill().await;
+    assert!(
+        tokio::time::timeout(START_STAGGER, lanes.take(url, Priority::Background))
+            .await
+            .is_err(),
+        "a shared request took a start kept for a playback that began again"
+    );
 }
 
 #[tokio::test(start_paused = true)]

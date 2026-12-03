@@ -58,7 +58,7 @@ pub struct Lanes {
     waiting: AtomicUsize,
     owed: AtomicUsize,
     playing: AtomicUsize,
-    started: AtomicUsize,
+    awaiting_start: AtomicUsize,
     played_from: Mutex<Option<Instant>>,
 }
 
@@ -66,7 +66,7 @@ struct Starting<'a>(&'a Lanes);
 
 impl<'a> Starting<'a> {
     fn new(lanes: &'a Lanes) -> Self {
-        lanes.started.fetch_add(1, Ordering::SeqCst);
+        lanes.awaiting_start.fetch_add(1, Ordering::SeqCst);
         lanes.busy.send_modify(|_| {});
         Self(lanes)
     }
@@ -74,7 +74,7 @@ impl<'a> Starting<'a> {
 
 impl Drop for Starting<'_> {
     fn drop(&mut self) {
-        self.0.started.fetch_sub(1, Ordering::SeqCst);
+        self.0.awaiting_start.fetch_sub(1, Ordering::SeqCst);
         self.0.busy.send_modify(|_| {});
     }
 }
@@ -232,14 +232,15 @@ impl Lanes {
             waiting: AtomicUsize::new(0),
             owed: AtomicUsize::new(0),
             playing: AtomicUsize::new(0),
-            started: AtomicUsize::new(0),
+            awaiting_start: AtomicUsize::new(0),
             played_from: Mutex::new(None),
         })
     }
 
     pub fn playing(&self) -> Playing<'_> {
-        *lock(&self.played_from) = Some(Instant::now());
-        self.playing.fetch_add(1, Ordering::SeqCst);
+        if self.playing.fetch_add(1, Ordering::SeqCst) == 0 {
+            *lock(&self.played_from) = Some(Instant::now());
+        }
         self.busy.send_modify(|_| {});
         Playing(self)
     }
@@ -414,7 +415,10 @@ impl Lanes {
             };
             let playback_changed = async {
                 while changed.changed().await.is_ok() {
+                    let start_phase_began =
+                        !watches_starts && !self.left_of_playback_start().is_zero();
                     if self.is_playing() != playing
+                        || start_phase_began
                         || (watches_starts && self.playback_waits_for_a_start() != playback_waits)
                     {
                         return;
@@ -428,8 +432,7 @@ impl Lanes {
                 PAUSE_CHECK_INTERVAL
             };
             if playback_waits {
-                let wait = check;
-                let _ = tokio::time::timeout(wait, playback_changed).await;
+                let _ = tokio::time::timeout(check, playback_changed).await;
             } else {
                 tokio::select! {
                     biased;
@@ -452,7 +455,7 @@ impl Lanes {
     }
 
     fn playback_waits_for_a_start(&self) -> bool {
-        self.started.load(Ordering::SeqCst) > 0
+        self.awaiting_start.load(Ordering::SeqCst) > 0
     }
 
     async fn until_room(&self) {
