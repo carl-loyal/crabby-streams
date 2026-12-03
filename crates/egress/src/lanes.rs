@@ -362,7 +362,7 @@ impl Lanes {
         let shared = lane.background.is_some();
         let granted = async {
             if shared {
-                self.until_a_shared_start().await
+                self.until_a_shared_start(!spare).await
             } else {
                 self.until_a_playback_start().await
             }
@@ -394,12 +394,12 @@ impl Lanes {
         Ok(())
     }
 
-    async fn until_a_shared_start(&self) -> Result<(), Error> {
+    async fn until_a_shared_start(&self, gives_way: bool) -> Result<(), Error> {
         let gives_way_until = Instant::now() + self.pace.1 * LONGEST_GIVE_WAY_WINDOWS;
         loop {
             let mut changed = self.busy.subscribe();
             let playing = self.is_playing();
-            let playback_waits = self.playback_waits_for_a_start();
+            let playback_waits = gives_way && self.playback_waits_for_a_start();
             let left_to_give_way = gives_way_until.saturating_duration_since(Instant::now());
             let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
             let limiters = if playing {
@@ -410,7 +410,7 @@ impl Lanes {
             let playback_changed = async {
                 while changed.changed().await.is_ok() {
                     if self.is_playing() != playing
-                        || self.playback_waits_for_a_start() != playback_waits
+                        || (gives_way && self.playback_waits_for_a_start() != playback_waits)
                     {
                         return;
                     }
