@@ -13,7 +13,7 @@ use wreq::Method;
 use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
-use crate::lanes::SPARE_RESERVE_LANES;
+use crate::lanes::{SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES};
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
     RateLimiter, Received, SubtitleHeaders, send_limited,
@@ -61,6 +61,9 @@ const SLOW_PIECES_READ: u64 = 4;
 const WRITES_TO_SEE_A_CLOSE: u32 = 3;
 const QUICK_PIECES: usize = 10;
 const EARLY_PIECES_READ: u64 = 1;
+const YIELDING_RANGE_BYTES: u64 = 2 * SMALLEST_YIELDED_REST;
+const LANES_BESIDE_ONE_SPARE: usize = PRIORITY_LANES - 1;
+const PAUSES_TO_YIELD: u32 = 3;
 const SHORTEST_REFUSAL_PAUSE: Duration = Duration::from_secs(1);
 const LONG_ANSWER_BYTES: u64 = 4 * crate::lanes::LONGEST_DRAINED_REST;
 const LONG_FILE_BYTES: u64 = 2 * LONG_ANSWER_BYTES;
@@ -1755,27 +1758,68 @@ async fn a_spare_request_waiting_for_another_spare_runs_when_that_one_ends() {
         .expect("a lane");
 }
 
+async fn yielding_range() -> (Arc<Sockets>, String, Arc<Lanes>, (Received, u64)) {
+    let (sockets, url) = pausing_server(YIELDING_RANGE_BYTES, YIELDING_RANGE_BYTES).await;
+    sockets.slow_pieces.store(QUICK_PIECES, Ordering::SeqCst);
+    let lanes = Arc::new(test_lanes(PRIORITY_LANES));
+    let range = (0, YIELDING_RANGE_BYTES);
+    let mut spare = lanes.stream(&url, range, YIELDING_RANGE_BYTES, Priority::Spare);
+    let first = spare.recv().await.expect("a chunk").expect("the bytes");
+    (sockets, url, lanes, (spare, first.len() as u64))
+}
+
+async fn bytes_until_the_end(mut received: Received) -> u64 {
+    let mut bytes = 0;
+    while let Some(chunk) = received.recv().await {
+        bytes += chunk.expect("the bytes").len() as u64;
+    }
+    bytes
+}
+
 #[tokio::test]
 async fn a_spare_range_gives_its_lane_to_a_waiting_playback_request() {
-    let (_sockets, url) = paced_server(SLOW_PIECES).await;
-    let lanes = Arc::new(test_lanes(PRIORITY_LANES));
-    let length = SLOW_PIECE_BYTES * SLOW_PIECES as u64;
-    let mut spare = lanes.stream(&url, (0, length), FILE_BYTES, Priority::Spare);
-    spare.recv().await.expect("a chunk").expect("the bytes");
+    let (_sockets, url, lanes, (spare, first)) = yielding_range().await;
     let mut playback = Vec::new();
-    for _ in 1..PRIORITY_LANES {
+    for _ in 0..LANES_BESIDE_ONE_SPARE {
         playback.push(lanes.take(&url, Priority::Playback).await.expect("a lane"));
     }
-    let waiting = tokio::time::timeout(BODY_PAUSE * 3, lanes.take(&url, Priority::Playback))
-        .await
-        .expect("the spare range kept its lane from a playback request")
-        .expect("a lane");
-    let mut received = 0;
-    while let Some(chunk) = spare.recv().await {
-        received += chunk.expect("the bytes").len() as u64;
-    }
-    assert!(received < length, "the spare range was read to its end");
+    let waiting = tokio::time::timeout(
+        BODY_PAUSE * PAUSES_TO_YIELD,
+        lanes.take(&url, Priority::Playback),
+    )
+    .await
+    .expect("the spare range kept its lane from a playback request")
+    .expect("a lane");
     drop(waiting);
+    let received = first + bytes_until_the_end(spare).await;
+    assert!(
+        received < YIELDING_RANGE_BYTES,
+        "the spare range was read to its end"
+    );
+}
+
+#[tokio::test]
+async fn a_spare_range_keeps_its_lane_while_only_background_requests_wait_for_their_share() {
+    let (sockets, url, lanes, (spare, first)) = yielding_range().await;
+    let mut background = Vec::new();
+    for _ in 0..PRIORITY_LANES / 2 {
+        background.push(
+            lanes
+                .take(&url, Priority::Background)
+                .await
+                .expect("a lane"),
+        );
+    }
+    let queued = {
+        let lanes = Arc::clone(&lanes);
+        let url = url.clone();
+        tokio::spawn(async move { lanes.take(&url, Priority::Background).await.map(drop) })
+    };
+    let received = first + bytes_until_the_end(spare).await;
+    assert_eq!(received, YIELDING_RANGE_BYTES, "the spare range gave way");
+    assert_eq!(sockets.requests.load(Ordering::SeqCst), 1);
+    drop(background);
+    queued.await.expect("the task").expect("a lane");
 }
 
 #[tokio::test]

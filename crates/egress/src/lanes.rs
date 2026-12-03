@@ -21,6 +21,7 @@ const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
 pub(crate) const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const SHORTEST_RATE_SAMPLE: Duration = Duration::from_millis(500);
 pub(crate) const SPARE_RESERVE_LANES: usize = 2;
+pub(crate) const SMALLEST_YIELDED_REST: u64 = 512 * 1024;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -50,6 +51,23 @@ pub struct Lanes {
     background_limiter: RateLimiter,
     busy: watch::Sender<usize>,
     spares: AtomicUsize,
+    waiting: AtomicUsize,
+}
+
+struct Waiting<'a>(&'a Lanes);
+
+impl<'a> Waiting<'a> {
+    fn new(lanes: &'a Lanes) -> Self {
+        lanes.waiting.fetch_add(1, Ordering::SeqCst);
+        lanes.busy.send_modify(|_| {});
+        Self(lanes)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct Busy<'a>(&'a Lanes);
@@ -166,6 +184,7 @@ impl Lanes {
             background_limiter: RateLimiter::new(background_requests, window),
             busy: watch::Sender::new(0),
             spares: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
         })
     }
 
@@ -196,7 +215,16 @@ impl Lanes {
     }
 
     fn playback_waits(&self) -> bool {
-        *self.busy.borrow() + self.spares.load(Ordering::SeqCst) > self.count
+        self.waiting.load(Ordering::SeqCst) > 0
+    }
+
+    async fn until_playback_waits(&self) {
+        let mut changed = self.busy.subscribe();
+        while !self.playback_waits() {
+            if changed.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     async fn take_once(&self, origin: &str, priority: Priority) -> Result<Option<Lane<'_>>, Error> {
@@ -216,7 +244,9 @@ impl Lanes {
             }
             Priority::Spare => Some(self.spare.acquire().await.map_err(|_| Error::Closed)?),
         };
+        let waiting = (!spare).then(|| Waiting::new(self));
         let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
+        drop(waiting);
         let claimed = if spare {
             let Some(claimed) = Spare::claim(self) else {
                 return Ok(None);
@@ -255,11 +285,23 @@ impl Lanes {
         } else {
             &[&self.limiter]
         };
-        while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_all(limiters))
-            .await
-            .is_err()
-        {
-            self.refuse_a_long_pause()?;
+        let granted = async {
+            while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_all(limiters))
+                .await
+                .is_err()
+            {
+                self.refuse_a_long_pause()?;
+            }
+            Ok::<(), Error>(())
+        };
+        if spare {
+            tokio::select! {
+                biased;
+                () = self.until_playback_waits() => return Ok(None),
+                granted = granted => granted?,
+            }
+        } else {
+            granted.await?;
         }
         Ok(Some(lane))
     }
@@ -308,34 +350,63 @@ impl Lanes {
         priority: Priority,
         sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
     ) -> Result<(), Error> {
-        let lane = tokio::select! {
-            biased;
-            () = sender.closed() => return Ok(()),
-            lane = self.take(url, priority) => lane?,
-        };
-        if sender.is_closed() {
-            return Ok(());
+        loop {
+            let lane = tokio::select! {
+                biased;
+                () = sender.closed() => return Ok(()),
+                lane = self.take(url, priority) => lane?,
+            };
+            if sender.is_closed() {
+                return Ok(());
+            }
+            let body = if lane.spare.is_some() {
+                tokio::select! {
+                    biased;
+                    () = self.until_playback_waits() => continue,
+                    body = lane.range(url, start, end, size) => body?,
+                }
+            } else {
+                lane.range(url, start, end, size).await?
+            };
+            match self.send(body, lane.spare.is_some(), sender).await? {
+                Sent::YieldedBeforeAnyByte => {}
+                Sent::Done => return Ok(()),
+            }
         }
-        let mut body = lane.range(url, start, end, size).await?;
+    }
+
+    async fn send(
+        &self,
+        mut body: Body,
+        spare: bool,
+        sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
+    ) -> Result<Sent, Error> {
         let started = Instant::now();
         let mut received = 0_u64;
         let mut drain_until = None;
         loop {
             if drain_until.is_some() && body.remaining() > LONGEST_DRAINED_REST {
-                return Ok(());
+                return Ok(Sent::Done);
             }
             let chunk = if let Some(until) = drain_until {
                 match tokio::time::timeout_at(until, body.next()).await {
                     Ok(chunk) => chunk,
-                    Err(_) => return Ok(()),
+                    Err(_) => return Ok(Sent::Done),
                 }
             } else {
+                let may_yield = spare && body.remaining() > SMALLEST_YIELDED_REST;
                 tokio::select! {
                     biased;
+                    () = self.until_playback_waits(), if may_yield => {
+                        if received == 0 {
+                            return Ok(Sent::YieldedBeforeAnyByte);
+                        }
+                        return Ok(Sent::Done);
+                    }
                     chunk = body.next() => chunk,
                     () = sender.closed() => {
                         if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
-                            return Ok(());
+                            return Ok(Sent::Done);
                         }
                         drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
                         continue;
@@ -343,26 +414,29 @@ impl Lanes {
                 }
             };
             let Some(chunk) = chunk else {
-                return Ok(());
+                return Ok(Sent::Done);
             };
             let chunk = chunk?;
             received += chunk.len() as u64;
             if drain_until.is_some() {
                 if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
-                    return Ok(());
+                    return Ok(Sent::Done);
                 }
                 continue;
             }
             if sender.send(Ok(chunk)).is_err() {
                 if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
-                    return Ok(());
+                    return Ok(Sent::Done);
                 }
                 drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
-            } else if lane.spare.is_some() && self.playback_waits() {
-                return Ok(());
             }
         }
     }
+}
+
+enum Sent {
+    Done,
+    YieldedBeforeAnyByte,
 }
 
 fn too_slow_to_drain(received: u64, elapsed: Duration, remaining: u64) -> bool {
