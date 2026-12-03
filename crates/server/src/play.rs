@@ -111,6 +111,7 @@ const MAX_RESUME_BYTES: u64 = 32 * 1024 * 1024;
 const RESUME_FETCH_LIMIT: Duration = Duration::from_secs(60);
 const DISK_PART_BYTES: u64 = 8 * 1024 * 1024;
 const DISK_SECONDS: u64 = 20;
+const FIRST_DISK_SECONDS: u64 = 2 * media::SEGMENT_SECONDS as u64;
 const MAX_DISK_BYTES: u64 = 192 * 1024 * 1024;
 const CLAIM_RETRY: Duration = Duration::from_secs(1);
 const DISK_FILL_TURNS: usize = 1;
@@ -776,6 +777,10 @@ pub struct Play<M> {
 }
 
 impl<M> Play<M> {
+    pub fn ended(&self) -> Arc<Stop> {
+        Arc::clone(&self.stop)
+    }
+
     pub fn claim_next_preload(&self) -> bool {
         !self.next_preloaded.swap(true, Ordering::Relaxed)
     }
@@ -1537,12 +1542,32 @@ pub(crate) fn disk_range(
     points: &[(Duration, u64)],
     position: Duration,
 ) -> Option<Range<u64>> {
+    disk_range_for(size, duration, points, (position, DISK_SECONDS))
+}
+
+pub(crate) fn disk_range_for(
+    size: u64,
+    duration: Option<Duration>,
+    points: &[(Duration, u64)],
+    (position, seconds): (Duration, u64),
+) -> Option<Range<u64>> {
     let lead = Duration::from_secs(u64::from(media::SEGMENT_SECONDS));
     byte_range(
         (size, duration, points),
         position.saturating_sub(lead),
-        (DISK_SECONDS, MIN_RESUME_BYTES, MAX_DISK_BYTES),
+        (seconds, MIN_RESUME_BYTES, MAX_DISK_BYTES),
     )
+}
+
+fn uncovered_start(stored: &(Arc<MediaCache>, String), range: &Range<u64>) -> Option<u64> {
+    let mut at = range.start;
+    while let Some((start, length)) = stored.0.covering(&stored.1, at) {
+        at = start + length;
+        if at >= range.end {
+            return None;
+        }
+    }
+    Some(at)
 }
 
 fn byte_range(
@@ -1718,15 +1743,22 @@ async fn keep_on_disk<M: Upstream>(
             write_part(&stored, size, start, chunks).await;
         }
     }
-    for position in positions {
-        let Some(range) = disk_range(size, opened.info.duration, &opened.points, *position) else {
-            continue;
-        };
-        if stored.0.covered(&stored.1, range.start, range.end) {
-            continue;
-        }
-        if let Some(error) = store_range(opened, &stored, size, range).await {
-            return Some(error);
+    for seconds in [FIRST_DISK_SECONDS, DISK_SECONDS] {
+        for position in positions {
+            let Some(range) = disk_range_for(
+                size,
+                opened.info.duration,
+                &opened.points,
+                (*position, seconds),
+            ) else {
+                continue;
+            };
+            let Some(start) = uncovered_start(&stored, &range) else {
+                continue;
+            };
+            if let Some(error) = store_range(opened, &stored, size, start..range.end).await {
+                return Some(error);
+            }
         }
     }
     None

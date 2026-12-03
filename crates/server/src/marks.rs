@@ -195,9 +195,9 @@ pub async fn warm<B: Backend>(app: &App<B>, opened: &Opened<Media<B>>) -> Vec<Me
 }
 
 async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<MediaSegment> {
-    let opened = app
-        .play
-        .latest(viewer.user.id, key)
+    let live = app.play.latest(viewer.user.id, key);
+    let ended = live.as_ref().map(|play| play.ended());
+    let opened = live
         .map(|play| Arc::clone(&play.opened))
         .or_else(|| app.play.known(key, viewer.taste()));
     let segments = found_for(app, key, opened.as_deref()).await;
@@ -205,7 +205,16 @@ async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<M
         let play = Arc::clone(&app.play);
         let targets = segments.clone();
         drop(tokio::spawn(async move {
-            play.keep_targets(&opened, &targets).await;
+            let kept = play.keep_targets(&opened, &targets);
+            match ended {
+                Some(ended) => {
+                    tokio::select! {
+                        () = kept => {}
+                        () = ended.stopped() => {}
+                    }
+                }
+                None => kept.await,
+            }
         }));
     }
     segments
