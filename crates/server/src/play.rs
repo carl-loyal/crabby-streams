@@ -17,11 +17,12 @@ use crabby_media::{
 use crabby_meta::{Details, ItemKey, Mapping, Meta, Numbering, SeasonSummary, Source};
 use crabby_parse::Date;
 use crabby_pipeline::{
-    Cause, Cdn, Fault, Feed, Flight, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Sink, Spans,
-    Stop, Timeline, Transcode, Transcoders, Upstream,
+    Cause, Cdn, Fault, Feed, Flight, Flights, GONE_STATUSES, Lookup, Nntp, Reader, Spans, Stop,
+    Timeline, Transcode, Transcoders, Upstream,
 };
 use crabby_sources::{
-    AniList, Found, Http, Identity, Query, Resolved, Resolver, Taste, Title, Wanted, seadex::SeaDex,
+    AniList, Found, Http, Identity, LINK_RESERVE_SECONDS, Link, Query, Resolved, Resolver, Taste,
+    Title, Wanted, seadex::SeaDex,
 };
 use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
@@ -29,7 +30,11 @@ use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
+use crate::media_cache::MediaCache;
+use crate::picked;
 use crate::probes::{Probed, Probes};
+use crate::upstream::Later;
+pub use crate::upstream::Media;
 
 const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
@@ -75,8 +80,12 @@ const PERMIT_WAIT: Duration = Duration::from_secs(20);
 const INIT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_PRELOADS: usize = 4;
 const PRELOAD_HOLD: Duration = SPARE_LIMIT;
+const CHANGED_SIZE: &str = "the stored release has a new size";
 const OPEN_STOPPED: &str = "the open stopped";
-static SPARE_ATTACHMENT_READS: Semaphore = Semaphore::const_new(1);
+const SPARE_ATTACHMENT_TURNS: usize = 1;
+const SLOW_ATTACHMENTS: &str = "the fonts were not read in time";
+static SPARE_ATTACHMENT_READS: Semaphore = Semaphore::const_new(SPARE_ATTACHMENT_TURNS);
+const UNEXPECTED_DIRECT: &str = "a stored release has no download link";
 const PRELOAD_RETRY_SECONDS: i64 = 10 * 60;
 const MAX_PRELOAD_FAILURES: usize = 256;
 const MAX_ENDED_SESSIONS: usize = 64;
@@ -98,6 +107,7 @@ const MAX_KEYFRAME_GAP: Duration = Duration::from_secs(30);
 const MIN_RESUME_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RESUME_BYTES: u64 = 32 * 1024 * 1024;
 const RESUME_FETCH_LIMIT: Duration = Duration::from_secs(60);
+const DISK_PART_BYTES: u64 = 8 * 1024 * 1024;
 const FAILOVER_WAIT: Duration = Duration::from_secs(8);
 const MIN_TAIL: Duration = Duration::from_secs(1);
 const NOT_READY: &str = "the next release is not ready";
@@ -129,6 +139,10 @@ pub trait Releases: Send + Sync + 'static {
     fn forget(&self, _: &Found, _: Wanted) {}
 
     fn touch(&self, _: &Found, _: i64) {}
+
+    fn cache(&self, _: &Found, _: Wanted) -> Option<(Arc<MediaCache>, String)> {
+        None
+    }
 }
 
 pub struct Opening<M> {
@@ -215,32 +229,45 @@ impl Marks {
     }
 }
 
-pub enum Media<C: Connect> {
-    Cdn(Cdn),
-    Nntp(Nntp<C>),
-}
-
-impl<C: Connect> Upstream for Media<C> {
-    fn size(&self) -> u64 {
-        match self {
-            Self::Cdn(cdn) => cdn.size(),
-            Self::Nntp(nntp) => nntp.size(),
-        }
-    }
-
-    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), crabby_pipeline::Error> {
-        match self {
-            Self::Cdn(cdn) => cdn.fetch(sink, end).await,
-            Self::Nntp(nntp) => nntp.fetch(sink, end).await,
-        }
-    }
-}
-
 pub struct Live<H: Http, C: Connect> {
     http: Arc<H>,
     resolver: Arc<Resolver<H, C>>,
     lanes: Arc<Lanes>,
     picks: Arc<SeaDex>,
+    cache: Option<Arc<MediaCache>>,
+}
+
+fn link_lease<H: Http, C: Connect>(
+    resolver: &Arc<Resolver<H, C>>,
+    link: impl Fn() -> Option<Link> + Send + Sync + 'static,
+    now: i64,
+) -> Lease {
+    let resolver = Arc::clone(resolver);
+    Lease::new(
+        move |now| {
+            let Ok(runtime) = Handle::try_current() else {
+                return;
+            };
+            let Some(link) = link() else {
+                return;
+            };
+            let resolver = Arc::clone(&resolver);
+            drop(runtime.spawn(async move {
+                if let Err(error) = resolver.keep(&link, now).await {
+                    eprintln!("{}: a download cannot be kept: {error}", crate::NAME);
+                }
+            }));
+        },
+        now,
+    )
+}
+
+fn link_failure(error: &crabby_sources::Error) -> crabby_pipeline::Error {
+    if dead_source(error) {
+        crabby_pipeline::Error::Dead(error.to_string())
+    } else {
+        crabby_pipeline::Error::Upstream(error.to_string())
+    }
 }
 
 impl<H: Http, C: Connect> Live<H, C> {
@@ -249,12 +276,66 @@ impl<H: Http, C: Connect> Live<H, C> {
         resolver: Arc<Resolver<H, C>>,
         lanes: Arc<Lanes>,
         picks: Arc<SeaDex>,
+        cache: Option<Arc<MediaCache>>,
     ) -> Self {
         Self {
             http,
             resolver,
             lanes,
             picks,
+            cache,
+        }
+    }
+
+    fn stored(&self, found: &Found, wanted: Wanted) -> Option<(Arc<MediaCache>, String, u64)> {
+        let cache = self.cache.as_ref()?;
+        let name = MediaCache::name(found, wanted);
+        let size = cache.size(&name)?;
+        cache.covering(&name, 0)?;
+        Some((Arc::clone(cache), name, size))
+    }
+
+    fn later(
+        &self,
+        found: &Found,
+        wanted: Wanted,
+        (cache, name, size): (Arc<MediaCache>, String, u64),
+        now: i64,
+    ) -> Opening<Media<C>> {
+        let (sender, receiver) = watch::channel(None);
+        let resolver = Arc::clone(&self.resolver);
+        let lanes = Arc::clone(&self.lanes);
+        let found = found.clone();
+        let forgotten = (Arc::clone(&cache), name.clone());
+        let task = tokio::spawn(async move {
+            let linked = match resolver.resolve(&found, wanted, now).await {
+                Ok(Resolved::Link(link)) if link.size == size => {
+                    Ok((Cdn::new(lanes, &link.url, link.size), link))
+                }
+                Ok(Resolved::Link(_)) => {
+                    forgotten.0.remove(&forgotten.1);
+                    Err(crabby_pipeline::Error::Dead(CHANGED_SIZE.to_owned()))
+                }
+                Ok(Resolved::Direct(_)) => Err(crabby_pipeline::Error::Upstream(
+                    UNEXPECTED_DIRECT.to_owned(),
+                )),
+                Err(error) => Err(link_failure(&error)),
+            };
+            sender.send_replace(Some(linked));
+        });
+        let link = receiver.clone();
+        let lease = link_lease(
+            &self.resolver,
+            move || match link.borrow().as_ref() {
+                Some(Ok((_, link))) => Some(link.clone()),
+                _ => None,
+            },
+            now,
+        );
+        Opening {
+            media: Media::later(Later::new(size, receiver, task)).stored(cache, name),
+            expires: Some(now.saturating_add(LINK_RESERVE_SECONDS)),
+            lease: Some(lease),
         }
     }
 }
@@ -264,6 +345,11 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
 
     fn forget(&self, found: &Found, wanted: Wanted) {
         self.resolver.forget(found, wanted);
+    }
+
+    fn cache(&self, found: &Found, wanted: Wanted) -> Option<(Arc<MediaCache>, String)> {
+        let cache = self.cache.as_ref()?;
+        Some((Arc::clone(cache), MediaCache::name(found, wanted)))
     }
 
     fn touch(&self, found: &Found, now: i64) {
@@ -313,7 +399,12 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         wanted: Wanted,
         now: i64,
     ) -> Result<Opening<Media<C>>, Refusal> {
-        match self
+        if matches!(found.identity, Identity::Torrent(_))
+            && let Some(stored) = self.stored(found, wanted)
+        {
+            return Ok(self.later(found, wanted, stored, now));
+        }
+        let opening = match self
             .resolver
             .resolve(found, wanted, now)
             .await
@@ -323,38 +414,32 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
                 reason: error.to_string(),
             })? {
             Resolved::Link(link) => {
-                let resolver = Arc::clone(&self.resolver);
                 let kept = link.clone();
-                let lease = Lease::new(
-                    move |now| {
-                        let Ok(runtime) = Handle::try_current() else {
-                            return;
-                        };
-                        let resolver = Arc::clone(&resolver);
-                        let link = kept.clone();
-                        drop(runtime.spawn(async move {
-                            if let Err(error) = resolver.keep(&link, now).await {
-                                eprintln!("{}: a download cannot be kept: {error}", crate::NAME);
-                            }
-                        }));
-                    },
-                    now,
-                );
-                Ok(Opening {
-                    media: Media::Cdn(Cdn::new(Arc::clone(&self.lanes), &link.url, link.size)),
+                let lease = link_lease(&self.resolver, move || Some(kept.clone()), now);
+                Opening {
+                    media: Media::cdn(Cdn::new(Arc::clone(&self.lanes), &link.url, link.size)),
                     expires: Some(link.expires),
                     lease: Some(lease),
-                })
+                }
             }
             Resolved::Direct(direct) => {
                 let (pool, media) = direct.into_parts();
-                Ok(Opening {
-                    media: Media::Nntp(Nntp::new(pool, media)),
+                Opening {
+                    media: Media::nntp(Nntp::new(pool, media)),
                     expires: None,
                     lease: None,
-                })
+                }
             }
-        }
+        };
+        Ok(match &self.cache {
+            Some(cache) => Opening {
+                media: opening
+                    .media
+                    .stored(Arc::clone(cache), MediaCache::name(found, wanted)),
+                ..opening
+            },
+            None => opening,
+        })
     }
 }
 
@@ -1102,6 +1187,7 @@ pub struct Playback<R: Releases> {
     releases: Arc<R>,
     marks: Marks,
     pub(crate) probes: Arc<Probes>,
+    store: Arc<Store>,
     preload_failures: Mutex<HashMap<(ItemKey, Taste), i64>>,
     ended: Mutex<VecDeque<String>>,
     reports: Mutex<()>,
@@ -1491,6 +1577,103 @@ async fn prefetch_resume<M: Upstream>(opened: &Opened<M>, resume: Duration) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    Memory(Option<Duration>),
+    Disk(Duration),
+}
+
+fn span_runs(spans: &Spans) -> Vec<(u64, Vec<Bytes>)> {
+    let mut runs = Vec::new();
+    let mut at = 0;
+    loop {
+        if spans.get(at).is_none() {
+            match spans.next_start(at) {
+                Some(start) => at = start,
+                None => return runs,
+            }
+        }
+        let start = at;
+        let mut chunks = Vec::new();
+        while at - start < DISK_PART_BYTES
+            && let Some(data) = spans.get(at)
+        {
+            at += data.len() as u64;
+            chunks.push(data);
+        }
+        runs.push((start, chunks));
+    }
+}
+
+async fn write_part(
+    (cache, name): &(Arc<MediaCache>, String),
+    size: u64,
+    start: u64,
+    chunks: Vec<Bytes>,
+) {
+    let cache = Arc::clone(cache);
+    let name = name.clone();
+    let written =
+        tokio::task::spawn_blocking(move || cache.write(&name, size, start, &chunks)).await;
+    if let Ok(Err(error)) = written {
+        eprintln!("{}: media cannot be stored: {error}", crate::NAME);
+    }
+}
+
+async fn keep_on_disk<M: Upstream>(
+    opened: &Opened<M>,
+    stored: (Arc<MediaCache>, String),
+    position: Duration,
+) {
+    let size = opened.upstream.size();
+    for (start, chunks) in span_runs(&opened.spans) {
+        if !stored
+            .0
+            .covered(&stored.1, start, start + chunks_length(&chunks))
+        {
+            write_part(&stored, size, start, chunks).await;
+        }
+    }
+    let Some(range) = resume_range(size, opened.info.duration, &opened.points, position) else {
+        return;
+    };
+    if stored.0.covered(&stored.1, range.start, range.end) {
+        return;
+    }
+    let mut feed = Feed::start_with_priority(
+        Arc::clone(&opened.upstream),
+        Some(Arc::clone(&opened.spans)),
+        (range.start, range.end),
+        DISK_PART_BYTES,
+        Priority::Spare,
+    );
+    let fill = async {
+        let mut start = range.start;
+        let mut chunks = Vec::new();
+        while let Some(Ok(chunk)) = feed.recv().await {
+            chunks.push(chunk.data);
+            let length = chunks_length(&chunks);
+            if length >= DISK_PART_BYTES {
+                write_part(&stored, size, start, std::mem::take(&mut chunks)).await;
+                start += length;
+            }
+        }
+        if !chunks.is_empty() {
+            write_part(&stored, size, start, chunks).await;
+        }
+    };
+    if tokio::time::timeout(SPARE_LIMIT, fill).await.is_err() {
+        eprintln!(
+            "{}: the start of a title was not stored in time",
+            crate::NAME
+        );
+    }
+}
+
+fn chunks_length(chunks: &[Bytes]) -> u64 {
+    chunks.iter().map(|chunk| chunk.len() as u64).sum()
+}
+
 #[derive(Clone, Copy)]
 enum Lane {
     Open,
@@ -1877,12 +2060,13 @@ impl<R: Releases> Playback<R> {
         Self {
             releases,
             probes: Arc::new(Probes::new(Arc::clone(&store))),
-            marks: Marks(store),
+            marks: Marks(Arc::clone(&store)),
+            store,
             preload_failures: Mutex::new(HashMap::new()),
             ended: Mutex::new(VecDeque::new()),
             reports: Mutex::new(()),
             opened: Flights::new(MAX_OPENED),
-            preloaded: Flights::new(MAX_OPENED),
+            preloaded: Flights::new(MAX_PRELOADS),
             sessions: Mutex::new(Sessions {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -1897,7 +2081,7 @@ impl<R: Releases> Playback<R> {
         meta: &Arc<Meta<S>>,
         key: ItemKey,
         taste: Taste,
-        resume: Option<Duration>,
+        keep: Keep,
     ) -> bool {
         let now = crate::web::now();
         if lock(&self.preload_failures)
@@ -1918,12 +2102,22 @@ impl<R: Releases> Playback<R> {
             drop(permit);
             let failed = match opened {
                 Ok(Ok(opened)) => {
-                    warm_fonts(&opened);
-                    if let Some(resume) = resume {
-                        prefetch_resume(&opened, resume).await;
+                    if !opened.is_claimed() {
+                        warm_fonts(&opened);
+                    }
+                    let cache = playback.releases.cache(&opened.release, opened.wanted);
+                    match (keep, cache) {
+                        (Keep::Memory(None), _) => {}
+                        (Keep::Memory(Some(resume)), _) | (Keep::Disk(resume), None) => {
+                            prefetch_resume(&opened, resume).await;
+                        }
+                        (Keep::Disk(position), Some(cache)) => {
+                            keep_on_disk(&opened, cache, position).await;
+                        }
                     }
                     None
                 }
+                Ok(Err(error)) if error == OPEN_STOPPED => None,
                 Ok(Err(error)) => Some(error),
                 Err(_) => Some(SLOW_OPEN.to_owned()),
             };
@@ -1984,19 +2178,38 @@ impl<R: Releases> Playback<R> {
         finished(&self.opened).or_else(|| finished(&self.preloaded))
     }
 
+    fn opening(&self, key: OpenKey, now: i64) -> bool {
+        self.opened
+            .get(&key)
+            .is_some_and(|flight| match flight.peek() {
+                None => true,
+                Some(Ok(opened)) => opened.usable(now),
+                Some(Err(_)) => false,
+            })
+    }
+
     fn adopted(&self, key: OpenKey, now: i64) -> Option<Arc<Opened<R::Media>>> {
         let flight = self.preloaded.get(&key)?;
+        if self.opening(key, now) {
+            self.preloaded.cancel(&key);
+            return None;
+        }
         match flight.peek() {
-            Some(Ok(opened)) if opened.usable(now) => {
-                let ready = Arc::clone(&opened);
-                drop(
-                    self.opened
-                        .renew(key, |known| known.usable(now), async move { Ok(ready) }),
-                );
+            Some(Ok(opened)) => {
                 self.preloaded.cancel(&key);
-                Some(opened)
+                if !opened.usable(now) {
+                    return Some(opened);
+                }
+                let ready = Arc::clone(&opened);
+                let kept =
+                    self.opened
+                        .renew(key, |known| known.usable(now), async move { Ok(ready) });
+                match kept.peek() {
+                    Some(Ok(known)) => Some(known),
+                    _ => Some(opened),
+                }
             }
-            Some(_) => None,
+            Some(Err(_)) => None,
             None => {
                 self.preloaded.cancel_running(&key);
                 None
@@ -2033,11 +2246,14 @@ impl<R: Releases> Playback<R> {
         preload: bool,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (key, taste);
-        if !preload && let Some(opened) = self.adopted(flight_key, now) {
-            opened.touch(now);
-            return Ok(opened);
-        }
         let mut previous = None;
+        if !preload && let Some(opened) = self.adopted(flight_key, now) {
+            if opened.usable(now) {
+                opened.touch(now);
+                return Ok(opened);
+            }
+            previous = Some(opened);
+        }
         if let Some(mut flight) = self.opened.get(&flight_key) {
             match tokio::time::timeout(open_wait(), flight.wait()).await {
                 Ok(Some(Ok(opened))) if opened.usable(now) => {
@@ -2078,6 +2294,19 @@ impl<R: Releases> Playback<R> {
             original_language: Some(target.original_language).filter(|code| !code.is_empty()),
             preload,
         };
+        if let Some(found) = picked::load(&self.store, key, taste) {
+            match self
+                .start_open(lineup.clone(), Pick::Known(vec![found]), now)
+                .await
+            {
+                Ok(opened) => return Ok(opened),
+                Err(error) => eprintln!(
+                    "{}: the saved release of {} does not open, so a search starts: {error}",
+                    crate::NAME,
+                    crate::items::id(key)
+                ),
+            }
+        }
         self.start_open(lineup, Pick::Search(target.query, target.title), now)
             .await
     }
@@ -2100,7 +2329,7 @@ impl<R: Releases> Playback<R> {
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (lineup.key, lineup.taste);
-        let flights = if lineup.preload {
+        let flights = if lineup.preload && !self.opening(flight_key, now) {
             &self.preloaded
         } else {
             &self.opened
@@ -2113,7 +2342,12 @@ impl<R: Releases> Playback<R> {
             pick,
             now,
         );
-        let mut flight = flights.renew(flight_key, |opened| opened.usable(now), work);
+        let store = Arc::clone(&self.store);
+        let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
+            let opened = work.await?;
+            picked::save(&store, opened.key, opened.taste, &opened.release, now);
+            Ok(opened)
+        });
         tokio::time::timeout(open_wait(), flight.wait())
             .await
             .map_err(|_| SLOW_OPEN.to_owned())?
@@ -2701,7 +2935,6 @@ async fn font_names<M: Upstream>(opened: &Arc<Opened<M>>) -> Option<AttachedFont
 }
 
 fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, String> {
-    let shared = Arc::clone(opened);
     let held = Arc::downgrade(opened);
     let (lane, limit) = if opened.is_claimed() {
         (Lane::Warm, ATTACHMENT_LIMIT)
@@ -2712,14 +2945,15 @@ fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, S
     let flight = opened.attachments.start((), async move {
         let _turn = if spare {
             Some(
-                SPARE_ATTACHMENT_READS
-                    .acquire()
+                tokio::time::timeout(SPARE_LIMIT, SPARE_ATTACHMENT_READS.acquire())
                     .await
+                    .map_err(|_| SLOW_ATTACHMENTS.to_owned())?
                     .map_err(|error| error.to_string())?,
             )
         } else {
             None
         };
+        let shared = held.upgrade().ok_or_else(|| OPEN_STOPPED.to_owned())?;
         let read = blocking(
             shared,
             (crabby_media::open_header, limit, lane),

@@ -24,7 +24,7 @@ pub use http::{Body, Call, Http, Live, Reply, Route};
 pub use links::Link;
 pub use model::{AniList, Found, Identity, InfoHash, NzbLink, Query, Wanted};
 pub use nzb::parse_nzb;
-pub use resolve::{Resolved, Resolver};
+pub use resolve::{LINK_RESERVE_SECONDS, Resolved, Resolver};
 pub use search::{Report, Source, configured, dedupe, search};
 pub use select::{Selection, Taste, Title, order, preferred_protocol, profile, select};
 pub use torbox::{Download, RemoteFile, TorBox};

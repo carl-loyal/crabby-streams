@@ -44,6 +44,7 @@ const MAX_AVAILABILITY_SCORE: u64 = 100_000;
 const MAX_PICK_SCORE: u64 = 1_000_000;
 const MAX_CACHE_ENTRIES: u64 = 1_000_000;
 const MAX_IMAGE_DISK_MEGABYTES: u64 = 1024 * 1024;
+const MAX_MEDIA_DISK_MEGABYTES: u64 = 1024 * 1024;
 const MAX_LIBRARY_ITEMS: u64 = 100_000;
 const MAX_REFRESH_HOURS: u64 = 24 * 30;
 const MAX_BATCH: u64 = 1000;
@@ -412,6 +413,11 @@ fn check_server(problems: &mut Problems, settings: &Settings) {
         "cache.image-disk-megabytes",
         cache.image_disk_megabytes,
         MAX_IMAGE_DISK_MEGABYTES,
+    );
+    problems.bounded(
+        "cache.media-disk-megabytes",
+        cache.media_disk_megabytes,
+        MAX_MEDIA_DISK_MEGABYTES,
     );
 }
 

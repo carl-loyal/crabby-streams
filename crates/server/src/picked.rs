@@ -1,0 +1,84 @@
+use crabby_meta::ItemKey;
+use crabby_sources::{Found, Identity, InfoHash, Taste};
+use crabby_store::Store;
+use serde_json::{Value, json};
+
+const FORMAT: u32 = 1;
+const TITLE: &str = "title";
+const HASH: &str = "hash";
+const SIZE: &str = "size";
+const FILE_INDEX: &str = "file";
+const FILENAME: &str = "filename";
+const CACHED: &str = "cached";
+const IMMEDIATE: &str = "immediate";
+const SCORE: &str = "score";
+
+fn key(item: ItemKey, taste: Taste) -> String {
+    crate::ids::media(&[
+        "pick",
+        &FORMAT.to_string(),
+        &crate::items::id(item),
+        &format!("{taste:?}"),
+    ])
+}
+
+fn encoded(found: &Found) -> Option<Vec<u8>> {
+    let Identity::Torrent(hash) = &found.identity else {
+        return None;
+    };
+    serde_json::to_vec(&json!({
+        TITLE: found.title,
+        HASH: hash.hex(),
+        SIZE: found.size,
+        FILE_INDEX: found.file_index,
+        FILENAME: found.filename,
+        CACHED: found.cached,
+        IMMEDIATE: found.immediate,
+        SCORE: found.format_score,
+    }))
+    .ok()
+}
+
+fn decoded(data: &[u8]) -> Option<Found> {
+    let value: Value = serde_json::from_slice(data).ok()?;
+    Some(Found {
+        title: value.get(TITLE)?.as_str()?.to_owned(),
+        identity: Identity::Torrent(InfoHash::parse(value.get(HASH)?.as_str()?)?),
+        size: value.get(SIZE)?.as_u64()?,
+        seeders: None,
+        peers: None,
+        age_hours: None,
+        file_index: match value.get(FILE_INDEX)? {
+            Value::Null => None,
+            index => Some(u32::try_from(index.as_u64()?).ok()?),
+        },
+        filename: match value.get(FILENAME)? {
+            Value::Null => None,
+            name => Some(name.as_str()?.to_owned()),
+        },
+        nzb: None,
+        origins: Vec::new(),
+        cached: value.get(CACHED)?.as_bool()?,
+        immediate: value.get(IMMEDIATE)?.as_bool()?,
+        format_score: i32::try_from(value.get(SCORE)?.as_i64()?).ok()?,
+    })
+}
+
+pub fn save(store: &Store, item: ItemKey, taste: Taste, found: &Found, now: i64) {
+    let Some(data) = encoded(found) else {
+        return;
+    };
+    if let Err(error) = store.put_probe(&key(item, taste), data.into(), now) {
+        eprintln!("{}: a chosen release cannot be saved: {error}", crate::NAME);
+    }
+}
+
+pub fn load(store: &Store, item: ItemKey, taste: Taste) -> Option<Found> {
+    match store.probe(&key(item, taste)) {
+        Ok(data) => decoded(&data?),
+        Err(error) => {
+            eprintln!("{}: a chosen release cannot be read: {error}", crate::NAME);
+            None
+        }
+    }
+}

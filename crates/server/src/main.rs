@@ -12,6 +12,8 @@ mod link;
 mod listen;
 mod listeners;
 mod marks;
+mod media_cache;
+mod picked;
 mod play;
 mod playback;
 mod probes;
@@ -20,6 +22,7 @@ mod routes;
 mod socket;
 mod stream;
 mod system;
+mod upstream;
 mod userdata;
 mod web;
 mod webui;
@@ -52,6 +55,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::app::{App, Backend};
 use crate::listeners::Listeners;
+use crate::media_cache::MediaCache;
 use crate::routes::Routes;
 
 const NAME: &str = env!("CARGO_PKG_NAME");
@@ -60,6 +64,7 @@ const USAGE_ERROR: u8 = 2;
 const STATE_VARIABLE: &str = "STATE_DIRECTORY";
 const CACHE_VARIABLE: &str = "CACHE_DIRECTORY";
 const IMAGE_FOLDER: &str = "images";
+const MEDIA_FOLDER: &str = "media";
 const BYTES_PER_MEGABYTE: u64 = 1024 * 1024;
 const DATABASE_FILE: &str = "state.sqlite";
 const METADATA_CACHE_FILE: &str = "metadata-cache.json";
@@ -144,6 +149,35 @@ fn first_directory(variable: &str) -> Option<PathBuf> {
 
 fn state_directory() -> Result<PathBuf, NoStateDirectory> {
     first_directory(STATE_VARIABLE).ok_or(NoStateDirectory)
+}
+
+async fn open_media_cache() -> Option<Arc<MediaCache>> {
+    let Some(cache) = first_directory(CACHE_VARIABLE) else {
+        eprintln!("{NAME}: the variable {CACHE_VARIABLE} is not set, so media is not stored");
+        return None;
+    };
+    let root = cache.join(MEDIA_FOLDER);
+    let opened =
+        tokio::task::spawn_blocking(move || MediaCache::open(root, cache::MEDIA_DISK_BYTES)).await;
+    match opened {
+        Ok(Ok(media)) => {
+            let usage = media.usage();
+            eprintln!(
+                "{NAME}: the media store has {} releases with {} MB",
+                usage.folders,
+                usage.bytes / BYTES_PER_MEGABYTE
+            );
+            Some(Arc::new(media))
+        }
+        Ok(Err(error)) => {
+            eprintln!("{NAME}: the media store cannot be used: {error}");
+            None
+        }
+        Err(error) => {
+            eprintln!("{NAME}: the media store open stopped: {error}");
+            None
+        }
+    }
 }
 
 async fn open_image_store<S: Source + Send + Sync + 'static>(meta: Arc<Meta<S>>) {
@@ -770,6 +804,7 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
             crabby_config::media::CDN_CONNECTIONS,
         )?),
         picks,
+        open_media_cache().await,
     );
     let from_systemd = !passed.is_empty();
     let listeners = Listeners::open(passed, crabby_config::LISTEN).await?;

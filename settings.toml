@@ -138,6 +138,7 @@ ranking-items = 64
 link-entries = 4096
 image-entries = 2048
 image-disk-megabytes = 1024
+media-disk-megabytes = 4096
 
 [timeouts]
 connect-ms = 5000

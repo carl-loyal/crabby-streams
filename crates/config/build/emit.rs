@@ -405,6 +405,11 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
             "u64",
             u64::from(cache.image_disk_megabytes) * BYTES_PER_MEGABYTE,
         );
+        code.number(
+            "MEDIA_DISK_BYTES",
+            "u64",
+            u64::from(cache.media_disk_megabytes) * BYTES_PER_MEGABYTE,
+        );
     });
 
     let timeouts = &settings.timeouts;

@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKIP_INTRO};
 use super::{Harness, body_json, signed, text, web_header};
+use crate::app::Viewer;
 use crate::external::External;
 use crate::items::{TICKS_PER_SECOND, id};
+use crate::media_cache::MediaCache;
 use crate::play::checked;
-use crate::play::{Lease, Opening, Refusal, Releases, anilist};
+use crate::play::{Lease, Opening, Playback, Refusal, Releases, anilist};
 use crate::probes::{Probed, Probes};
 use crate::web;
 use crabby_subtitles::{
@@ -26,6 +28,8 @@ const CLIP: &[u8] = include_bytes!("../../tests/data/clip.mkv");
 const DUBBED: &[u8] = include_bytes!("../../tests/data/dubbed.mkv");
 const BARE: &[u8] = include_bytes!("../../tests/data/bare.mkv");
 const CLIP_SECONDS: i64 = 6;
+const MEDIA_FOLDER: &str = "media";
+const DISK_BUDGET: u64 = 64 * 1024 * 1024;
 const LEASE_AGE_SECONDS: i64 = 11 * 60;
 const SLOW_SEARCH: std::time::Duration = std::time::Duration::from_millis(300);
 const CLIP_WIDTH: u32 = 64;
@@ -164,6 +168,7 @@ pub struct Clips {
     always_expiring: AtomicBool,
     vanishing: AtomicBool,
     slow: AtomicBool,
+    disk: Mutex<Option<Arc<MediaCache>>>,
     stalled: AtomicBool,
     slow_link: AtomicBool,
     links_finished: AtomicUsize,
@@ -344,6 +349,11 @@ impl Releases for Clips {
             .lock()
             .expect("the touched releases")
             .push(found.title.clone());
+    }
+
+    fn cache(&self, found: &Found, wanted: Wanted) -> Option<(Arc<MediaCache>, String)> {
+        let disk = self.disk.lock().expect("the disk cache").clone()?;
+        Some((disk, MediaCache::name(found, wanted)))
     }
 
     fn forget(&self, found: &Found, _: Wanted) {
@@ -1421,6 +1431,44 @@ async fn a_playback_does_not_wait_for_a_running_preload() {
     let (_, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
     assert_eq!(releases.searches_started.load(Ordering::SeqCst), 2);
+    tokio::time::sleep(SLOW_SEARCH * 2).await;
+    assert_eq!(releases.searched().len(), 1, "the preload was not stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_with_a_resume_point_stores_the_title_on_disk() {
+    let client = Client::new().await;
+    let root = client.harness.directory.join(MEDIA_FOLDER);
+    let disk = Arc::new(MediaCache::open(root, DISK_BUDGET).expect("a cache"));
+    *client.harness.releases.disk.lock().expect("the disk cache") = Some(Arc::clone(&disk));
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, _) = client.session(movie, &direct_profile()).await;
+    let middle = CLIP_SECONDS / 2 * TICKS_PER_SECOND;
+    let stopped = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": middle});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &stopped).await,
+        StatusCode::NO_CONTENT
+    );
+    let name = MediaCache::name(&found(WORKING, WORKING_HASH), Wanted::Movie);
+    let size = CLIP.len() as u64;
+    assert!(eventually(|| disk.covered(&name, 0, size)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_release_opens_after_a_restart_without_a_search() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    let releases = &client.harness.releases;
+    assert_eq!(releases.searched().len(), 1);
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    let opened = restarted
+        .open(&client.harness.meta, movie, taste, crate::web::now())
+        .await
+        .expect("an open");
+    assert_eq!(opened.release.title, WORKING);
     assert_eq!(releases.searched().len(), 1);
 }
 

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::app::{App, Backend, Viewer};
 use crate::items::{self, TICKS_PER_SECOND};
-use crate::play::{Play, Releases};
+use crate::play::{Keep, Play, Releases};
 use crate::web;
 
 type Media<B> = <<B as Backend>::Releases as Releases>::Media;
@@ -231,7 +231,7 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
         let stored = if recorded && !report.failed {
             record(app, viewer, &report, runtimes, moment, now)
         } else {
-            Ok(())
+            Ok(None)
         };
         if moment == Moment::Stop
             && let (Some(id), Some(_)) = (report.session.as_deref(), &play)
@@ -240,9 +240,17 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
         }
         stored
     };
-    if let Err(error) = stored {
-        eprintln!("{}: the watch state cannot be stored: {error}", crate::NAME);
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let state = match stored {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("{}: the watch state cannot be stored: {error}", crate::NAME);
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    if moment == Moment::Stop
+        && let Some(state) = &state
+    {
+        warm_lists(app, viewer, report.key, state);
     }
     if moment != Moment::Stop
         && let (Some(play), Some(runtime), Some(position)) =
@@ -274,15 +282,48 @@ fn record<B: Backend>(
     runtimes: Runtimes,
     moment: Moment,
     now: i64,
-) -> Result<(), crabby_store::Error> {
+) -> Result<Option<WatchState>, crabby_store::Error> {
     let id = items::id(report.key);
     let store = app.store();
     let previous = store.watch_state(viewer.user.id, &id)?;
     if late(previous.as_ref(), moment, now) {
-        return Ok(());
+        return Ok(None);
     }
     let state = next_state(previous, report.position, runtimes, moment, now);
-    store.set_watch_state(viewer.user.id, &id, state)
+    store.set_watch_state(viewer.user.id, &id, state)?;
+    Ok(Some(state))
+}
+
+fn warm_lists<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey, state: &WatchState) {
+    let taste = viewer.taste();
+    if state.position_ticks > 0 {
+        let position = Duration::from_secs(
+            u64::try_from(state.position_ticks / TICKS_PER_SECOND).unwrap_or_default(),
+        );
+        app.play
+            .preload(&app.meta, key, taste, Keep::Disk(position));
+        return;
+    }
+    let ItemKey::Episode {
+        show,
+        season,
+        episode,
+    } = key
+    else {
+        return;
+    };
+    if !state.played {
+        return;
+    }
+    let meta = std::sync::Arc::clone(&app.meta);
+    let playback = std::sync::Arc::clone(&app.play);
+    let language = viewer.language;
+    let now = web::now();
+    tokio::spawn(async move {
+        if let Some(next) = meta.following(show, season, episode, language, now).await {
+            playback.preload(&meta, next.key(), taste, Keep::Disk(Duration::ZERO));
+        }
+    });
 }
 
 fn preload_next<B: Backend>(
@@ -299,7 +340,7 @@ fn preload_next<B: Backend>(
     let taste = viewer.taste();
     tokio::spawn(async move {
         if let Some(next) = meta.following(show, season, episode, language, now).await
-            && !playback.preload(&meta, next.key(), taste, None)
+            && !playback.preload(&meta, next.key(), taste, Keep::Disk(Duration::ZERO))
         {
             play.return_next_preload();
         }

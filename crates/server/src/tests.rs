@@ -25,6 +25,7 @@ use crabby_subtitles::{Service, Thresholds};
 mod browse;
 mod catalog;
 mod images;
+mod media_cache;
 mod playback;
 mod shape;
 
@@ -65,6 +66,7 @@ struct Harness {
     segments_down: Arc<AtomicBool>,
     segment_calls: Arc<AtomicUsize>,
     play: Arc<Playback<Clips>>,
+    store: Arc<crabby_store::Store>,
     subtitles: Arc<External>,
     user: User,
     session: String,
@@ -128,7 +130,8 @@ impl Harness {
             directory,
             auth,
             meta,
-            play: Arc::new(Playback::new(Arc::clone(&releases), store)),
+            play: Arc::new(Playback::new(Arc::clone(&releases), Arc::clone(&store))),
+            store,
             subtitles: Arc::new(External::new(Service::new(
                 Vec::new(),
                 Thresholds::from_settings(),

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Backend, Viewer};
 use crate::items::{self, Dto, Marks, Names};
+use crate::play::Keep;
 use crate::web;
 
 const LATEST_LIMIT: usize = 20;
@@ -781,8 +782,12 @@ pub async fn item<B: Backend>(
     match context.resolve(key, true).await {
         Some(item) => {
             if matches!(key, ItemKey::Movie(_) | ItemKey::Episode { .. }) {
-                app.play
-                    .preload(&app.meta, key, viewer.taste(), resume_position(&item));
+                app.play.preload(
+                    &app.meta,
+                    key,
+                    viewer.taste(),
+                    Keep::Memory(resume_position(&item)),
+                );
             }
             Json(item).into_response()
         }

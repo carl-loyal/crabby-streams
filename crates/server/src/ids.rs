@@ -8,6 +8,7 @@ const SERVER_DOMAIN: &str = "crabby-streams server";
 const USER_DOMAIN: &str = "crabby-streams user";
 const SESSION_DOMAIN: &str = "crabby-streams session";
 const MESSAGE_DOMAIN: &str = "crabby-streams message";
+const MEDIA_DOMAIN: &str = "crabby-streams media";
 
 static MESSAGES: AtomicU64 = AtomicU64::new(0);
 
@@ -32,6 +33,10 @@ pub fn server() -> &'static str {
 
 pub fn user(user: &User) -> String {
     id(USER_DOMAIN, &[server(), &user.subject])
+}
+
+pub fn media(parts: &[&str]) -> String {
+    id(MEDIA_DOMAIN, parts)
 }
 
 pub fn same(left: &str, right: &str) -> bool {

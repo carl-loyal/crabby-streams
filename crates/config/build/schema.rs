@@ -244,6 +244,7 @@ pub struct Cache {
     pub link_entries: u32,
     pub image_entries: u32,
     pub image_disk_megabytes: u32,
+    pub media_disk_megabytes: u32,
 }
 
 #[derive(Deserialize)]
