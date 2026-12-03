@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
 use crabby_config::subtitles::SEARCH_DEADLINE;
@@ -46,7 +46,8 @@ const VIDEO_EXTENSIONS: [&str; 8] = [
 ];
 const LONGEST_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
 const ANSWER_LIFETIME: Duration = Duration::from_secs(3600);
-const MOST_KEPT_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
+const LISTING_LIFETIME: Duration = Duration::from_secs(5 * 60);
+const MOST_KEPT_ANSWER_BYTES: u64 = 2 * 1024 * 1024;
 const FAILED_PAUSE: Duration = Duration::from_secs(10 * 60);
 const MOVIE_MATCHES: [Match; 1] = [Match::Title];
 const SPECIALS_SEASON: u32 = 0;
@@ -63,11 +64,15 @@ static HEARING_IMPAIRED: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(HEARING_IMPAIRED_MARKER).ok());
 static SIGNS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(SIGNS_MARKER).ok());
 
-pub struct TsukiHime {
+struct Api {
     client: Anonymous,
     base: &'static str,
     storage_base: &'static str,
     limits: Limits,
+}
+
+pub struct TsukiHime {
+    api: Arc<Api>,
     answers: Answers,
 }
 
@@ -529,19 +534,7 @@ fn refusal_pause(status: StatusCode, header: Option<Duration>) -> Option<Duratio
     (status != StatusCode::OK).then(|| header.map_or(FAILED_PAUSE, |wait| wait.max(FAILED_PAUSE)))
 }
 
-impl TsukiHime {
-    pub fn new(settings: &SubtitleSource) -> Result<Self, Error> {
-        Ok(Self {
-            client: Anonymous::new(Persona::SubtitleManager(SubtitleHeaders::ProductOnly))?,
-            base: settings.url,
-            storage_base: settings
-                .storage_url
-                .ok_or(Error::Response(NO_STORAGE_ADDRESS))?,
-            limits: Limits::new(settings.limits),
-            answers: Answers::new(ANSWER_LIFETIME, MOST_KEPT_ANSWER_BYTES),
-        })
-    }
-
+impl Api {
     fn noticed<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
         if let Err(error) = &result
             && error.is_source_failure()
@@ -571,13 +564,8 @@ impl TsukiHime {
         Ok(response)
     }
 
-    async fn json(&self, path: &str) -> Result<Answer, Error> {
-        self.answers
-            .get_or_fetch(path, || self.fetch_json(path))
-            .await
-    }
-
-    async fn fetch_json(&self, path: &str) -> Result<(Option<Value>, u64), Error> {
+    async fn fetch_json(self: Arc<Self>, path: String) -> Result<(Option<Value>, u64), Error> {
+        let path = path.as_str();
         let url = format!("{}{path}", self.base);
         let response = self.send(false, &url).await?;
         if response.status() == StatusCode::NOT_FOUND {
@@ -597,6 +585,27 @@ impl TsukiHime {
             }
         }
     }
+}
+
+impl TsukiHime {
+    pub fn new(settings: &SubtitleSource) -> Result<Self, Error> {
+        Ok(Self {
+            api: Arc::new(Api {
+                client: Anonymous::new(Persona::SubtitleManager(SubtitleHeaders::ProductOnly))?,
+                base: settings.url,
+                storage_base: settings
+                    .storage_url
+                    .ok_or(Error::Response(NO_STORAGE_ADDRESS))?,
+                limits: Limits::new(settings.limits),
+            }),
+            answers: Answers::new(MOST_KEPT_ANSWER_BYTES),
+        })
+    }
+
+    async fn json(&self, path: &str, lifetime: Duration) -> Result<Answer, Error> {
+        let fetching = Arc::clone(&self.api).fetch_json(path.to_owned());
+        self.answers.get_or_fetch(path, lifetime, fetching).await
+    }
 
     async fn find(&self, query: &Query<'_>) -> Result<Vec<Candidate>, Error> {
         let started = Instant::now();
@@ -614,7 +623,7 @@ impl TsukiHime {
         let Some(lookup) = lookup else {
             return Ok(Vec::new());
         };
-        let found_anime = self.json(&lookup).await?;
+        let found_anime = self.json(&lookup, ANSWER_LIFETIME).await?;
         let Some(anime) = found_anime
             .as_ref()
             .as_ref()
@@ -635,7 +644,7 @@ impl TsukiHime {
             }
             Kind::Movie => format!("/animes/{id}"),
         };
-        let listing = self.json(&path).await?;
+        let listing = self.json(&path, LISTING_LIFETIME).await?;
         let entries = match listing.as_ref() {
             Some(Value::Object(map)) => match map.get("results") {
                 Some(Value::Array(entries)) => entries.as_slice(),
@@ -651,7 +660,11 @@ impl TsukiHime {
                 .map(|torrent| {
                     let path = format!("/torrents/{}", torrent.id);
                     let detail: BoxFuture<'_, Option<Result<Answer, Error>>> =
-                        Box::pin(async move { timeout_at(ends, self.json(&path)).await.ok() });
+                        Box::pin(async move {
+                            timeout_at(ends, self.json(&path, ANSWER_LIFETIME))
+                                .await
+                                .ok()
+                        });
                     detail
                 })
                 .collect(),
@@ -684,21 +697,21 @@ impl TsukiHime {
 
     async fn fetch(&self, candidate: &Candidate, video: &Video) -> Result<Subtitle, Error> {
         let url =
-            storage_url(self.storage_base, &candidate.id).ok_or(Error::Response(INVALID_ID))?;
-        let response = self.send(true, &url).await?;
-        let bytes = self.noticed(
+            storage_url(self.api.storage_base, &candidate.id).ok_or(Error::Response(INVALID_ID))?;
+        let response = self.api.send(true, &url).await?;
+        let bytes = self.api.noticed(
             response
                 .bytes_limited(u64::try_from(LONGEST_TEXT_BYTES).unwrap_or(u64::MAX))
                 .await
                 .map_err(Error::from),
         )?;
         if !is_xz(&bytes) {
-            self.limits.pause(FAILED_PAUSE);
+            self.api.limits.pause(FAILED_PAUSE);
             return Err(Error::Archive(UNKNOWN_ARCHIVE));
         }
         read_download(&bytes, video).inspect_err(|error| {
             if matches!(error, Error::Archive(_)) {
-                self.limits.pause(FAILED_PAUSE);
+                self.api.limits.pause(FAILED_PAUSE);
             }
         })
     }
@@ -710,7 +723,7 @@ impl Provider for TsukiHime {
     }
 
     fn paused_for(&self) -> Duration {
-        self.limits.paused_for()
+        self.api.limits.paused_for()
     }
 
     fn search<'a>(&'a self, query: &'a Query<'a>) -> BoxFuture<'a, Result<Vec<Candidate>, Error>> {
