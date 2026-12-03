@@ -19,7 +19,7 @@ use crabby_subtitles::{
 };
 
 use crate::play::{Opened, SEARCH_LANGUAGE, absolute_number, year};
-use crate::saved;
+use crate::saved::{self, Saved};
 
 const SEARCHES_KEPT: usize = 256;
 const SCRIPTS_KEPT: usize = 32;
@@ -266,12 +266,15 @@ async fn fetch(
     index: usize,
     below: BelowMinimum,
     cues: Arc<[Duration]>,
-) -> Option<(Arc<Script>, Track, Bytes, bool)> {
+) -> Fetch {
     let Some(searched) = searched(search, Wait::Search.duration()).await else {
         eprintln!("{}: no subtitle search answered", crate::NAME);
-        return None;
+        return Fetch::Failed;
     };
     let (video, ranked, weak) = ranked(&service, &searched, &release, language, below);
+    if ranked.is_empty() && searched.lifetime >= SEARCH_LIFETIME_SECONDS {
+        return Fetch::Missing;
+    }
     let downloaded = match service.download(ranked, &video).await {
         Ok(downloaded) => downloaded,
         Err(failed) => {
@@ -282,7 +285,7 @@ async fn fetch(
                     source.name()
                 );
             }
-            return None;
+            return Fetch::Failed;
         }
     };
     let track = Track {
@@ -292,8 +295,16 @@ async fn fetch(
         hearing_impaired: downloaded.scored.candidate.hearing_impaired,
     };
     let text = Bytes::from(downloaded.subtitle.text);
-    let script = read_script(text.clone(), track.source, cues).await?;
-    Some((script, track, text, weak))
+    match read_script(text.clone(), track.source, cues).await {
+        Some(script) => Fetch::Found(script, track, text, weak),
+        None => Fetch::Failed,
+    }
+}
+
+enum Fetch {
+    Found(Arc<Script>, Track, Bytes, bool),
+    Missing,
+    Failed,
 }
 
 async fn read_script(
@@ -508,19 +519,22 @@ impl External {
         &self,
         flight_key: &(ItemKey, Language, Identity),
         index: usize,
-    ) -> Option<Track> {
+    ) -> Option<Option<Track>> {
         let (key, language, identity) = flight_key;
-        let subtitle = saved::load(
+        let saved = saved::load(
             self.store.as_deref()?,
             (*key, *language, identity),
             SEARCH_LIFETIME_SECONDS,
             crate::web::now(),
         )?;
-        Some(Track {
-            index,
-            language: *language,
-            source: subtitle.source,
-            hearing_impaired: subtitle.hearing_impaired,
+        Some(match saved {
+            Saved::Subtitle(subtitle) => Some(Track {
+                index,
+                language: *language,
+                source: subtitle.source,
+                hearing_impaired: subtitle.hearing_impaired,
+            }),
+            Saved::Missing => None,
         })
     }
 
@@ -593,7 +607,7 @@ impl External {
             });
         }
         if let Some(track) = self.saved_track(&flight_key, index(&opened.info)) {
-            return Some(track);
+            return track;
         }
         let searched = searched(flight, wait.duration()).await?;
         let below = below_minimum(&opened.info, language);
@@ -644,6 +658,16 @@ impl External {
         let mut flight = self
             .scripts
             .renew(flight_key, |fetched| kept(fetched, now), async move {
+                let subtitle = match subtitle {
+                    Some(Saved::Missing) => {
+                        return Ok(Arc::new(Fetched {
+                            downloaded: None,
+                            at: crate::web::now(),
+                        }));
+                    }
+                    Some(Saved::Subtitle(subtitle)) => Some(subtitle),
+                    None => None,
+                };
                 if let Some(subtitle) = subtitle {
                     let downloaded = read_script(subtitle.text.clone(), subtitle.source, cues)
                         .await
@@ -671,24 +695,29 @@ impl External {
                 }
                 let fetched =
                     fetch(service, search, release, language, track_index, below, cues).await;
-                let downloaded = fetched.map(|(script, track, text, weak)| {
-                    if let Some(store) = &store {
-                        let subtitle = saved::Subtitle {
-                            text,
-                            source: track.source,
-                            hearing_impaired: track.hearing_impaired,
-                            weak,
-                        };
-                        let (key, language, identity) = &saved_key;
-                        saved::save(
-                            store,
-                            (*key, *language, identity),
-                            &subtitle,
-                            crate::web::now(),
-                        );
+                let (key, language, identity) = &saved_key;
+                let saved_at = (*key, *language, identity);
+                let downloaded = match fetched {
+                    Fetch::Found(script, track, text, weak) => {
+                        if let Some(store) = &store {
+                            let subtitle = saved::Subtitle {
+                                text,
+                                source: track.source,
+                                hearing_impaired: track.hearing_impaired,
+                                weak,
+                            };
+                            saved::save(store, saved_at, &subtitle, crate::web::now());
+                        }
+                        Some((script, track))
                     }
-                    (script, track)
-                });
+                    Fetch::Missing => {
+                        if let Some(store) = &store {
+                            saved::save_missing(store, saved_at, crate::web::now());
+                        }
+                        None
+                    }
+                    Fetch::Failed => None,
+                };
                 Ok(Arc::new(Fetched {
                     downloaded,
                     at: crate::web::now(),

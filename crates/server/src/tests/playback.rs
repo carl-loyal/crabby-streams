@@ -2489,6 +2489,14 @@ async fn a_weak_subtitle_is_used_again_only_for_a_while() {
         assert!(saved::load(store, key, lifetime, later - 1).is_some());
         assert_eq!(saved::load(store, key, lifetime, later).is_some(), !weak);
     }
+    let other = Identity::Torrent(InfoHash::parse(FLAKY_HASH).expect("a hash"));
+    let nothing = (movie, crabby_config::Language::En, &other);
+    saved::save_missing(store, nothing, saved_at);
+    assert!(matches!(
+        saved::load(store, nothing, lifetime, later - 1),
+        Some(saved::Saved::Missing)
+    ));
+    assert!(saved::load(store, nothing, lifetime, later).is_none());
 }
 
 fn external_index(source: &Value) -> usize {

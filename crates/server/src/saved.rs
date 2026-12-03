@@ -14,6 +14,12 @@ const SOURCE: &str = "source";
 const HEARING_IMPAIRED: &str = "hearing_impaired";
 const WEAK: &str = "weak";
 const SAVED: &str = "saved";
+const MISSING: &str = "missing";
+
+pub enum Saved {
+    Subtitle(Subtitle),
+    Missing,
+}
 
 pub struct Subtitle {
     pub text: Bytes,
@@ -64,7 +70,13 @@ pub fn forget(store: &Store, saved: Key<'_>) {
     put(store, saved, Arc::from([]), crate::web::now());
 }
 
-pub fn load(store: &Store, saved: Key<'_>, weak_lifetime: i64, now: i64) -> Option<Subtitle> {
+pub fn save_missing(store: &Store, saved: Key<'_>, now: i64) {
+    if let Ok(data) = serde_json::to_vec(&json!({ MISSING: true, SAVED: now })) {
+        put(store, saved, data.into(), now);
+    }
+}
+
+pub fn load(store: &Store, saved: Key<'_>, weak_lifetime: i64, now: i64) -> Option<Saved> {
     let data = match store.probe(&key(saved)) {
         Ok(data) => data?,
         Err(error) => {
@@ -73,18 +85,22 @@ pub fn load(store: &Store, saved: Key<'_>, weak_lifetime: i64, now: i64) -> Opti
         }
     };
     let value: Value = serde_json::from_slice(&data).ok()?;
-    let weak = value.get(WEAK)?.as_bool()?;
     let at = value.get(SAVED)?.as_i64()?;
-    if weak && now.saturating_sub(at) >= weak_lifetime {
+    let expired = now.saturating_sub(at) >= weak_lifetime;
+    if value.get(MISSING).and_then(Value::as_bool) == Some(true) {
+        return (!expired).then_some(Saved::Missing);
+    }
+    let weak = value.get(WEAK)?.as_bool()?;
+    if weak && expired {
         return None;
     }
     let source = value.get(SOURCE)?.as_str()?;
-    Some(Subtitle {
+    Some(Saved::Subtitle(Subtitle {
         text: Bytes::from(value.get(TEXT)?.as_str()?.to_owned()),
         source: SourceName::ALL
             .into_iter()
             .find(|known| known.name() == source)?,
         hearing_impaired: value.get(HEARING_IMPAIRED)?.as_bool()?,
         weak,
-    })
+    }))
 }
