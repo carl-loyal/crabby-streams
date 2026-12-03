@@ -23,6 +23,7 @@ const SHORTEST_RATE_SAMPLE: Duration = Duration::from_millis(500);
 pub(crate) const SPARE_RESERVE_LANES: usize = 2;
 pub(crate) const SMALLEST_YIELDED_REST: u64 = 512 * 1024;
 pub(crate) const PLAYBACK_RESERVED_REQUESTS: usize = 2;
+pub(crate) const PLAYBACK_START_WINDOWS: u32 = 2;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -57,6 +58,25 @@ pub struct Lanes {
     waiting: AtomicUsize,
     owed: AtomicUsize,
     playing: AtomicUsize,
+    started: AtomicUsize,
+    played_from: Mutex<Option<Instant>>,
+}
+
+struct Starting<'a>(&'a Lanes);
+
+impl<'a> Starting<'a> {
+    fn new(lanes: &'a Lanes) -> Self {
+        lanes.started.fetch_add(1, Ordering::SeqCst);
+        lanes.busy.send_modify(|_| {});
+        Self(lanes)
+    }
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.0.started.fetch_sub(1, Ordering::SeqCst);
+        self.0.busy.send_modify(|_| {});
+    }
 }
 
 pub struct Playing<'a>(&'a Lanes);
@@ -212,10 +232,13 @@ impl Lanes {
             waiting: AtomicUsize::new(0),
             owed: AtomicUsize::new(0),
             playing: AtomicUsize::new(0),
+            started: AtomicUsize::new(0),
+            played_from: Mutex::new(None),
         })
     }
 
     pub fn playing(&self) -> Playing<'_> {
+        *lock(&self.played_from) = Some(Instant::now());
         self.playing.fetch_add(1, Ordering::SeqCst);
         self.busy.send_modify(|_| {});
         Playing(self)
@@ -363,6 +386,7 @@ impl Lanes {
     }
 
     async fn until_a_playback_start(&self) -> Result<(), Error> {
+        let _starting = Starting::new(self);
         let limiters = [(&self.limiter, 0)];
         while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters))
             .await
@@ -377,31 +401,51 @@ impl Lanes {
         loop {
             let mut changed = self.busy.subscribe();
             let playing = self.is_playing();
+            let starting_time = self.left_of_playback_start();
+            let watches_starts = !starting_time.is_zero();
+            let playback_waits = watches_starts && self.playback_waits_for_a_start();
             let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
             let limiters = if playing {
                 [(&self.background_limiter, 0), (&self.limiter, 0)]
             } else {
                 [left_for_playback, left_for_playback]
             };
-            let playing_changed = async {
+            let playback_changed = async {
                 while changed.changed().await.is_ok() {
-                    if self.is_playing() != playing {
+                    if self.is_playing() != playing
+                        || (watches_starts && self.playback_waits_for_a_start() != playback_waits)
+                    {
                         return;
                     }
                 }
                 std::future::pending::<()>().await;
             };
-            tokio::select! {
-                biased;
-                () = playing_changed => {}
-                granted = tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters)) => {
-                    if granted.is_ok() {
-                        return Ok(());
+            if playback_waits {
+                let wait = PAUSE_CHECK_INTERVAL.min(starting_time);
+                let _ = tokio::time::timeout(wait, playback_changed).await;
+            } else {
+                tokio::select! {
+                    biased;
+                    () = playback_changed => {}
+                    granted = tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters)) => {
+                        if granted.is_ok() {
+                            return Ok(());
+                        }
                     }
                 }
             }
             self.refuse_a_long_pause()?;
         }
+    }
+
+    fn left_of_playback_start(&self) -> Duration {
+        lock(&self.played_from).map_or(Duration::ZERO, |from| {
+            (from + self.pace.1 * PLAYBACK_START_WINDOWS).saturating_duration_since(Instant::now())
+        })
+    }
+
+    fn playback_waits_for_a_start(&self) -> bool {
+        self.started.load(Ordering::SeqCst) > 0
     }
 
     async fn until_room(&self) {
