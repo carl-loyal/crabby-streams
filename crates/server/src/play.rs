@@ -28,7 +28,7 @@ use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::media_cache::MediaCache;
 use crate::picked;
@@ -1177,6 +1177,7 @@ impl<M> Sessions<M> {
 }
 
 type OpenKey = (ItemKey, Taste);
+pub type Preloading<M> = JoinHandle<Option<Arc<Opened<M>>>>;
 
 enum Launch {
     Busy,
@@ -2082,24 +2083,25 @@ impl<R: Releases> Playback<R> {
         key: ItemKey,
         taste: Taste,
         keep: Keep,
-    ) -> bool {
+    ) -> Option<Preloading<R::Media>> {
         let now = crate::web::now();
         if lock(&self.preload_failures)
             .get(&(key, taste))
             .is_some_and(|failed| now.saturating_sub(*failed) < PRELOAD_RETRY_SECONDS)
         {
-            return false;
+            return None;
         }
         let Ok(permit) = Arc::clone(&self.preloads).try_acquire_owned() else {
-            return false;
+            return None;
         };
         let playback = Arc::clone(self);
         let meta = Arc::clone(meta);
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let opened =
                 tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
                     .await;
             drop(permit);
+            let mut kept = None;
             let failed = match opened {
                 Ok(Ok(opened)) => {
                     if !opened.is_claimed() {
@@ -2115,6 +2117,7 @@ impl<R: Releases> Playback<R> {
                             keep_on_disk(&opened, cache, position).await;
                         }
                     }
+                    kept = Some(opened);
                     None
                 }
                 Ok(Err(error)) if error == OPEN_STOPPED => None,
@@ -2130,8 +2133,8 @@ impl<R: Releases> Playback<R> {
                 }
                 failures.insert((key, taste), now);
             }
-        });
-        true
+            kept
+        }))
     }
 
     pub fn end(&self, id: &str, user: UserId) -> bool {

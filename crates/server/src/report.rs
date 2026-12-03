@@ -1,16 +1,19 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use crabby_config::{AnimeAudio, Language};
 use crabby_meta::ItemKey;
+use crabby_sources::Taste;
 use crabby_store::WatchState;
 use serde_json::{Map, Value};
 
 use crate::app::{App, Backend, Viewer};
 use crate::items::{self, TICKS_PER_SECOND};
-use crate::play::{Keep, Play, Releases};
+use crate::play::{Keep, Opened, Play, Releases};
 use crate::web;
 
 type Media<B> = <<B as Backend>::Releases as Releases>::Media;
@@ -263,7 +266,12 @@ async fn note<B: Backend>(app: &App<B>, viewer: &Viewer, body: Body, moment: Mom
         } = report.key
         && play.claim_next_preload()
     {
-        preload_next::<B>(app, viewer, play, (show, season, episode), now);
+        warm_next(
+            app,
+            Wish::of(viewer),
+            (show, season, episode),
+            Some(Arc::clone(play)),
+        );
     }
     if moment == Moment::Stop && report.failed {
         eprintln!(
@@ -294,57 +302,88 @@ fn record<B: Backend>(
     Ok(Some(state))
 }
 
-fn warm_lists<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey, state: &WatchState) {
-    let taste = viewer.taste();
-    if state.position_ticks > 0 {
-        let position = Duration::from_secs(
-            u64::try_from(state.position_ticks / TICKS_PER_SECOND).unwrap_or_default(),
+#[derive(Clone, Copy)]
+struct Wish {
+    taste: Taste,
+    language: Language,
+    anime_audio: AnimeAudio,
+}
+
+impl Wish {
+    fn of(viewer: &Viewer) -> Self {
+        Self {
+            taste: viewer.taste(),
+            language: viewer.language,
+            anime_audio: viewer.anime_audio,
+        }
+    }
+}
+
+async fn extras<B: Backend>(app: &App<B>, wish: Wish, opened: &Opened<Media<B>>) {
+    crate::marks::warm(app, opened).await;
+    if crate::playback::wants_external(opened, wish.language, wish.anime_audio) {
+        drop(
+            app.subtitles
+                .script(&app.meta, opened, wish.language, web::now())
+                .await,
         );
-        app.play
-            .preload(&app.meta, key, taste, Keep::Disk(position));
-        return;
     }
-    let ItemKey::Episode {
-        show,
-        season,
-        episode,
-    } = key
+}
+
+fn warmed<B: Backend>(app: &App<B>, wish: Wish, key: ItemKey, position: Duration) -> bool {
+    let Some(task) = app
+        .play
+        .preload(&app.meta, key, wish.taste, Keep::Disk(position))
     else {
-        return;
+        return false;
     };
-    if !state.played {
-        return;
-    }
-    let meta = std::sync::Arc::clone(&app.meta);
-    let playback = std::sync::Arc::clone(&app.play);
-    let language = viewer.language;
+    let app = app.clone();
+    tokio::spawn(async move {
+        if let Ok(Some(opened)) = task.await {
+            extras(&app, wish, &opened).await;
+        }
+    });
+    true
+}
+
+fn warm_next<B: Backend>(
+    app: &App<B>,
+    wish: Wish,
+    (show, season, episode): (u32, u16, u16),
+    play: Option<Arc<Play<Media<B>>>>,
+) {
+    let app = app.clone();
     let now = web::now();
     tokio::spawn(async move {
-        if let Some(next) = meta.following(show, season, episode, language, now).await {
-            playback.preload(&meta, next.key(), taste, Keep::Disk(Duration::ZERO));
+        let next = app
+            .meta
+            .following(show, season, episode, wish.language, now)
+            .await;
+        let started = next.is_some_and(|next| warmed(&app, wish, next.key(), Duration::ZERO));
+        if !started && let Some(play) = play {
+            play.return_next_preload();
         }
     });
 }
 
-fn preload_next<B: Backend>(
-    app: &App<B>,
-    viewer: &Viewer,
-    play: &std::sync::Arc<Play<Media<B>>>,
-    (show, season, episode): (u32, u16, u16),
-    now: i64,
-) {
-    let meta = std::sync::Arc::clone(&app.meta);
-    let playback = std::sync::Arc::clone(&app.play);
-    let play = std::sync::Arc::clone(play);
-    let language = viewer.language;
-    let taste = viewer.taste();
-    tokio::spawn(async move {
-        if let Some(next) = meta.following(show, season, episode, language, now).await
-            && !playback.preload(&meta, next.key(), taste, Keep::Disk(Duration::ZERO))
-        {
-            play.return_next_preload();
-        }
-    });
+fn warm_lists<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey, state: &WatchState) {
+    let wish = Wish::of(viewer);
+    if state.position_ticks > 0 {
+        let position = Duration::from_secs(
+            u64::try_from(state.position_ticks / TICKS_PER_SECOND).unwrap_or_default(),
+        );
+        warmed(app, wish, key, position);
+        return;
+    }
+    if let ItemKey::Episode {
+        show,
+        season,
+        episode,
+    } = key
+        && state.played
+    {
+        warm_next(app, wish, (show, season, episode), None);
+    }
 }
 
 pub async fn stop_encoding<B: Backend>(

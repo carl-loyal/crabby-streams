@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Backend, Viewer};
 use crate::items::{self, TICKS_PER_SECOND};
+use crate::play::{Opened, Releases};
 use crate::web;
 
 const TYPES_KEY: &str = "includesegmenttypes";
@@ -31,6 +32,7 @@ const TYPES: [SegmentType; 4] = [
 ];
 
 type Params = HashMap<String, String>;
+type Media<B> = <<B as Backend>::Releases as Releases>::Media;
 
 fn milliseconds(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
@@ -188,12 +190,24 @@ async fn looked_up<B: Backend>(
         .flatten()
 }
 
+pub async fn warm<B: Backend>(app: &App<B>, opened: &Opened<Media<B>>) {
+    drop(found_for(app, opened.key, Some(opened)).await);
+}
+
 async fn found<B: Backend>(app: &App<B>, viewer: &Viewer, key: ItemKey) -> Vec<MediaSegment> {
     let opened = app
         .play
         .latest(viewer.user.id, key)
         .map(|play| Arc::clone(&play.opened))
         .or_else(|| app.play.known(key, viewer.taste()));
+    found_for(app, key, opened.as_deref()).await
+}
+
+async fn found_for<B: Backend>(
+    app: &App<B>,
+    key: ItemKey,
+    opened: Option<&Opened<Media<B>>>,
+) -> Vec<MediaSegment> {
     let duration = opened
         .as_ref()
         .and_then(|opened| opened.info.duration)

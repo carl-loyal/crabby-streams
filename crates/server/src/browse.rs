@@ -782,12 +782,12 @@ pub async fn item<B: Backend>(
     match context.resolve(key, true).await {
         Some(item) => {
             if matches!(key, ItemKey::Movie(_) | ItemKey::Episode { .. }) {
-                app.play.preload(
+                drop(app.play.preload(
                     &app.meta,
                     key,
                     viewer.taste(),
                     Keep::Memory(resume_position(&item)),
-                );
+                ));
             }
             Json(item).into_response()
         }

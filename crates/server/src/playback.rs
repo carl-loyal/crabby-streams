@@ -350,6 +350,29 @@ fn preference<'a, M>(opened: &'a Opened<M>, viewer: &Viewer) -> Preference<'a> {
     }
 }
 
+pub fn wants_external<M>(
+    opened: &Opened<M>,
+    language: Language,
+    anime_audio: crabby_config::AnimeAudio,
+) -> bool {
+    let defaults = default_tracks(
+        &opened.info,
+        &Preference {
+            language,
+            anime: opened.anime,
+            anime_audio,
+            original_language: opened.original_language.as_deref(),
+        },
+    );
+    external::wanted(
+        &opened.info,
+        defaults.audio,
+        defaults.subtitle,
+        language,
+        opened.original_language.as_deref(),
+    )
+}
+
 pub fn embedded_fallback<M>(opened: &Opened<M>, viewer: &Viewer) -> Option<usize> {
     let mut readable = opened.info.clone();
     readable

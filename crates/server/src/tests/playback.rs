@@ -2364,17 +2364,79 @@ async fn text_client(
     let mut client = Client::new().await;
     let searches = Arc::new(AtomicUsize::new(0));
     let downloads = Arc::new(AtomicUsize::new(0));
-    client.harness.subtitles = Arc::new(External::new(Service::new(
-        vec![Box::new(Subtitles {
+    client.harness.subtitles = Arc::new(subtitle_service(
+        &client,
+        Subtitles {
             searches: Arc::clone(&searches),
             downloads: Arc::clone(&downloads),
             failing,
             source,
             text,
-        })],
-        Thresholds::from_settings(),
-    )));
+        },
+    ));
     (client, searches, downloads)
+}
+
+fn subtitle_service(client: &Client, provider: Subtitles) -> External {
+    External::new(Service::new(
+        vec![Box::new(provider)],
+        Thresholds::from_settings(),
+    ))
+    .stored(Arc::clone(&client.harness.store))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_with_a_resume_point_looks_up_the_segments_and_the_subtitle() {
+    let (client, _, downloads) = external_client().await;
+    client.speaks(crabby_config::Language::De).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, _) = client.session(movie, &segment_profile("ts")).await;
+    assert_eq!(client.harness.segment_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
+    let middle = CLIP_SECONDS / 2 * TICKS_PER_SECOND;
+    let stopped = json!({"ItemId": id(movie), "PlaySessionId": session, "PositionTicks": middle});
+    assert_eq!(
+        client.report("/Sessions/Playing/Stopped", &stopped).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(eventually(|| client.harness.segment_calls.load(Ordering::SeqCst) == 1).await);
+    assert!(eventually(|| downloads.load(Ordering::Relaxed) == 1).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_downloaded_subtitle_is_used_again_after_a_restart() {
+    let (mut client, _, downloads) = external_client().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (_, source) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&source).is_some());
+    let path = format!("/Videos/{item}/{item}/Subtitles/{EXTERNAL_INDEX}/Stream.srt");
+    assert!(
+        text(client.fetch("GET", &path, None).await)
+            .await
+            .contains("External line")
+    );
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+    let searches = Arc::new(AtomicUsize::new(0));
+    let restarted = Arc::new(AtomicUsize::new(0));
+    client.harness.subtitles = Arc::new(subtitle_service(
+        &client,
+        Subtitles {
+            searches: Arc::clone(&searches),
+            downloads: Arc::clone(&restarted),
+            failing: Failing::Search,
+            source: SourceName::Gestdown,
+            text: None,
+        },
+    ));
+    let (_, again) = client.session(movie, &segment_profile("ts")).await;
+    assert!(external_stream(&again).is_some());
+    assert!(
+        text(client.fetch("GET", &path, None).await)
+            .await
+            .contains("External line")
+    );
+    assert_eq!(restarted.load(Ordering::Relaxed), 0);
 }
 
 fn external_index(source: &Value) -> usize {
