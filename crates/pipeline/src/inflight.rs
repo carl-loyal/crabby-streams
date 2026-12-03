@@ -265,7 +265,12 @@ mod tests {
     async fn a_lower_read_that_cannot_follow_leaves_the_higher_owner_in_place() {
         let inflight = Arc::new(Inflight::default());
         let _playback = owned(inflight.part(START, END, Priority::Playback));
-        let _spare = owned(inflight.part(START, END + 1, Priority::Spare));
+        let spare = owned(inflight.part(START, END + 1, Priority::Spare));
+        assert!(matches!(
+            inflight.part(START, END, Priority::Playback),
+            Part::Follow(_)
+        ));
+        drop(spare);
         assert!(matches!(
             inflight.part(START, END, Priority::Playback),
             Part::Follow(_)
