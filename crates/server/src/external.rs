@@ -40,6 +40,7 @@ pub struct Searched {
     candidates: Vec<Prepared>,
     at: i64,
     lifetime: i64,
+    complete: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -272,8 +273,12 @@ async fn fetch(
         return Fetch::Failed;
     };
     let (video, ranked, weak) = ranked(&service, &searched, &release, language, below);
-    if ranked.is_empty() && searched.lifetime >= SEARCH_LIFETIME_SECONDS {
-        return Fetch::Missing;
+    let paused = searched
+        .candidates
+        .iter()
+        .any(|prepared| service.is_paused(prepared.candidate.source));
+    if ranked.is_empty() && searched.complete && !paused {
+        return Fetch::Missing(searched.at);
     }
     let downloaded = match service.download(ranked, &video).await {
         Ok(downloaded) => downloaded,
@@ -303,7 +308,7 @@ async fn fetch(
 
 enum Fetch {
     Found(Arc<Script>, Track, Bytes, bool),
-    Missing,
+    Missing(i64),
     Failed,
 }
 
@@ -565,6 +570,7 @@ impl External {
                         source.name()
                     );
                 }
+                let complete = collected.failures.is_empty();
                 let lifetime = collected
                     .failures
                     .iter()
@@ -580,6 +586,7 @@ impl External {
                     candidates,
                     at: now,
                     lifetime,
+                    complete,
                 }))
             },
         ))
@@ -710,9 +717,9 @@ impl External {
                         }
                         Some((script, track))
                     }
-                    Fetch::Missing => {
+                    Fetch::Missing(searched_at) => {
                         if let Some(store) = &store {
-                            saved::save_missing(store, saved_at, crate::web::now());
+                            saved::save_missing(store, saved_at, searched_at);
                         }
                         None
                     }
@@ -777,6 +784,7 @@ mod tests {
             candidates: Vec::new(),
             at: 0,
             lifetime: 0,
+            complete: false,
         };
         let plain = with_release(&searched, &found("Sintel.Stories.S01E02.1080p.WEB-DL-GRP"));
         assert!(plain.original_series);

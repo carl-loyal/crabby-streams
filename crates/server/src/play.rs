@@ -1746,13 +1746,13 @@ async fn keep_on_disk<M: Upstream>(
         }
         return None;
     };
+    if with_fonts && let Err(error) = store_fonts(opened).await {
+        eprintln!(
+            "{}: the fonts of a title were not stored: {error}",
+            crate::NAME
+        );
+    }
     let work = async {
-        if with_fonts && let Err(error) = store_fonts(opened).await {
-            eprintln!(
-                "{}: the fonts of a title were not stored: {error}",
-                crate::NAME
-            );
-        }
         let size = opened.upstream.size();
         for (start, chunks) in span_runs(&opened.spans) {
             if !stored
