@@ -99,6 +99,43 @@ fn a_written_part_is_read_back_and_found_by_offset() {
 }
 
 #[test]
+fn held_chunks_are_read_until_they_are_written_or_forgotten() {
+    let root = root();
+    let cache = MediaCache::open(root.clone(), BUDGET).expect("a cache");
+    let name = MediaCache::name(&release(HASH), episode());
+    let part = PART as u64;
+    let first = bytes(1).remove(0);
+    let second = bytes(2).remove(0);
+    cache.hold(&name, SECOND_START, first.clone());
+    cache.hold(&name, SECOND_START + part, second.clone());
+    assert_eq!(cache.next_start(&name, 0), Some(SECOND_START));
+    assert_eq!(
+        cache.read(&name, SECOND_START + 10, FILE_SIZE),
+        Some(first.slice(10..))
+    );
+    assert_eq!(
+        cache.read(&name, SECOND_START + part, SECOND_START + part + 5),
+        Some(second.slice(..5))
+    );
+    assert_eq!(cache.read(&name, 0, FILE_SIZE), None);
+    assert!(
+        cache
+            .write(&name, FILE_SIZE, SECOND_START, &[first])
+            .expect("a write")
+    );
+    cache.release(&name, SECOND_START + part);
+    assert_eq!(
+        cache.read(&name, SECOND_START + part, FILE_SIZE),
+        Some(second)
+    );
+    cache.forget_held(&name);
+    assert_eq!(cache.read(&name, SECOND_START + part, FILE_SIZE), None);
+    assert_eq!(cache.next_start(&name, SECOND_START), None);
+    assert!(cache.read(&name, SECOND_START, FILE_SIZE).is_some());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_parts_are_found_again_after_a_restart() {
     let root = root();
     let name = MediaCache::name(&release(HASH), episode());

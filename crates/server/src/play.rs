@@ -1810,6 +1810,7 @@ async fn store_range<M: Upstream>(
         FILL_WINDOW_BYTES,
         Priority::Spare,
     );
+    let _held = Held(stored);
     let mut start = range.start;
     let mut chunks = Vec::new();
     let mut failure = None;
@@ -1821,17 +1822,27 @@ async fn store_range<M: Upstream>(
                 break;
             }
         };
+        stored.0.hold(&stored.1, chunk.offset, chunk.data.clone());
         chunks.push(chunk.data);
         let length = chunks_length(&chunks);
         if length >= DISK_PART_BYTES {
             write_part(stored, size, start, std::mem::take(&mut chunks)).await;
             start += length;
+            stored.0.release(&stored.1, start);
         }
     }
     if !chunks.is_empty() {
         write_part(stored, size, start, chunks).await;
     }
     failure
+}
+
+struct Held<'a>(&'a (Arc<MediaCache>, String));
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.0.forget_held(&self.0.1);
+    }
 }
 
 fn chunks_length(chunks: &[Bytes]) -> u64 {

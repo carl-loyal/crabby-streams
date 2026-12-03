@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -110,6 +110,7 @@ pub struct MediaCache {
     budget: u64,
     index: Mutex<Index>,
     partials: AtomicU64,
+    held: Mutex<HashMap<String, VecDeque<(u64, Bytes)>>>,
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
@@ -224,7 +225,59 @@ impl MediaCache {
             budget,
             index: Mutex::new(index),
             partials: AtomicU64::new(0),
+            held: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn held(&self) -> MutexGuard<'_, HashMap<String, VecDeque<(u64, Bytes)>>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn hold(&self, name: &str, offset: u64, data: Bytes) {
+        if data.is_empty() {
+            return;
+        }
+        self.held()
+            .entry(name.to_owned())
+            .or_default()
+            .push_back((offset, data));
+    }
+
+    pub fn release(&self, name: &str, written_until: u64) {
+        let mut held = self.held();
+        let Some(chunks) = held.get_mut(name) else {
+            return;
+        };
+        while chunks
+            .front()
+            .is_some_and(|(offset, data)| offset + data.len() as u64 <= written_until)
+        {
+            chunks.pop_front();
+        }
+        if chunks.is_empty() {
+            held.remove(name);
+        }
+    }
+
+    pub fn forget_held(&self, name: &str) {
+        self.held().remove(name);
+    }
+
+    fn held_read(&self, name: &str, at: u64, end: u64) -> Option<Bytes> {
+        let held = self.held();
+        let chunks = held.get(name)?;
+        let position = chunks.partition_point(|(offset, _)| *offset <= at);
+        let (offset, data) = chunks.get(position.checked_sub(1)?)?;
+        let skip = usize::try_from(at - offset).ok()?;
+        let take = usize::try_from(end.saturating_sub(at)).unwrap_or(usize::MAX);
+        (skip < data.len() && take > 0).then(|| data.slice(skip..data.len().min(skip + take)))
+    }
+
+    fn held_next_start(&self, name: &str, at: u64) -> Option<u64> {
+        let held = self.held();
+        let chunks = held.get(name)?;
+        let position = chunks.partition_point(|(offset, _)| *offset <= at);
+        chunks.get(position).map(|(offset, _)| *offset)
     }
 
     pub fn name(found: &Found, wanted: Wanted) -> String {
@@ -276,22 +329,28 @@ impl MediaCache {
     }
 
     pub fn next_start(&self, name: &str, at: u64) -> Option<u64> {
-        self.index()
-            .folders
-            .get(name)?
-            .parts
-            .range(at.saturating_add(1)..)
-            .next()
-            .map(|(start, _)| *start)
+        let stored = self.index().folders.get(name).and_then(|folder| {
+            folder
+                .parts
+                .range(at.saturating_add(1)..)
+                .next()
+                .map(|(start, _)| *start)
+        });
+        let held = self.held_next_start(name, at);
+        stored.into_iter().chain(held).min()
     }
 
     pub fn read(&self, name: &str, at: u64, end: u64) -> Option<Bytes> {
-        let (start, length) = {
+        let covering = {
             let mut index = self.index();
             let tick = index.tick();
-            let folder = index.folders.get_mut(name)?;
-            folder.used = tick;
-            folder.covering(at)?
+            index.folders.get_mut(name).and_then(|folder| {
+                folder.used = tick;
+                folder.covering(at)
+            })
+        };
+        let Some((start, length)) = covering else {
+            return self.held_read(name, at, end);
         };
         let stop = (start + length).min(end).min(at.saturating_add(READ_BYTES));
         if stop <= at {
