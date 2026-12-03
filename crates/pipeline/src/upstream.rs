@@ -184,7 +184,9 @@ pub(crate) fn largest_part(
         return base;
     }
     let parallel = u64::try_from(parallel.max(1)).unwrap_or(u64::MAX);
-    let paced = u128::from(bytes_per_second) * u128::from(parallel) * period.as_nanos()
+    let paced = u128::from(bytes_per_second)
+        .saturating_mul(u128::from(parallel))
+        .saturating_mul(period.as_nanos())
         / (u128::from(requests.get()) * NANOS_PER_SECOND);
     let paced = u64::try_from(paced).unwrap_or(u64::MAX);
     let room = window.saturating_sub(WINDOW_SLACK_BYTES) / parallel;

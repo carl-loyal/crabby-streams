@@ -32,6 +32,13 @@ const RAMP_PARALLEL: usize = 4;
 const MEBIBYTE: u64 = 1024 * 1024;
 const LARGEST_PART: u64 = LARGEST_PART_BYTES;
 const CDN_LANES: usize = 6;
+const UNKNOWN_RATE: u64 = 0;
+const SLOW_RATE: u64 = MEBIBYTE;
+const MEDIUM_RATE: u64 = 2_500_000;
+const JUST_ABOVE_THE_PACE_LIMIT: u64 = 3_200_000;
+const FAST_RATE: u64 = 100 * MEBIBYTE;
+const WIDE_WINDOW: u64 = 64 * MEBIBYTE;
+const FILL_WINDOW: u64 = 16 * MEBIBYTE;
 const CDN_PACE: (std::num::NonZeroU32, Duration) = (
     std::num::NonZeroU32::new(6).unwrap(),
     Duration::from_secs(1),
@@ -488,7 +495,13 @@ fn largest(bytes_per_second: u64, window: u64) -> u64 {
 #[test]
 fn a_connection_that_the_request_pace_does_not_limit_keeps_the_usual_part_size() {
     let window = media::READ_AHEAD_BYTES;
-    for bytes_per_second in [0, MEBIBYTE, 2_500_000, 3 * MEBIBYTE, 3_200_000] {
+    for bytes_per_second in [
+        UNKNOWN_RATE,
+        SLOW_RATE,
+        MEDIUM_RATE,
+        media::UPSTREAM_RANGE_BYTES,
+        JUST_ABOVE_THE_PACE_LIMIT,
+    ] {
         assert_eq!(
             largest(bytes_per_second, window),
             media::UPSTREAM_RANGE_BYTES,
@@ -499,17 +512,17 @@ fn a_connection_that_the_request_pace_does_not_limit_keeps_the_usual_part_size()
 
 #[test]
 fn a_connection_faster_than_the_request_pace_gets_parts_that_keep_its_lanes_busy() {
-    let fast = 100 * MEBIBYTE;
+    let fast = FAST_RATE;
     let lanes = CDN_LANES as u64;
-    assert_eq!(largest(4 * MEBIBYTE, 64 * MEBIBYTE), 4 * MEBIBYTE);
+    assert_eq!(largest(4 * MEBIBYTE, WIDE_WINDOW), 4 * MEBIBYTE);
     assert_eq!(
         largest(fast, media::READ_AHEAD_BYTES),
         (media::READ_AHEAD_BYTES - WINDOW_SLACK_BYTES) / lanes / MEBIBYTE * MEBIBYTE
     );
-    assert_eq!(largest(fast, 64 * MEBIBYTE), LARGEST_PART);
-    assert_eq!(largest(fast, 16 * MEBIBYTE), media::UPSTREAM_RANGE_BYTES);
+    assert_eq!(largest(fast, WIDE_WINDOW), LARGEST_PART);
+    assert_eq!(largest(fast, FILL_WINDOW), media::UPSTREAM_RANGE_BYTES);
     assert_eq!(
-        largest_part(fast, (64 * MEBIBYTE, CDN_LANES), CDN_PACE, true),
+        largest_part(fast, (WIDE_WINDOW, CDN_LANES), CDN_PACE, true),
         media::UPSTREAM_RANGE_BYTES
     );
 }
