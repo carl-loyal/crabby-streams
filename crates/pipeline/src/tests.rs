@@ -634,6 +634,22 @@ async fn a_panicked_flight_runs_again() {
     assert_eq!(retried.wait().await, Some(Ok(5)));
 }
 
+#[tokio::test]
+async fn cancel_running_stops_only_an_unfinished_flight() {
+    let flights: Flights<u32, u32, String> = Flights::new(2);
+    let mut done = flights.start(1, async { Ok(5) });
+    assert_eq!(done.wait().await, Some(Ok(5)));
+    flights.cancel_running(&1);
+    assert_eq!(
+        flights.get(&1).and_then(|flight| flight.peek()),
+        Some(Ok(5))
+    );
+    let mut running = flights.start(2, std::future::pending());
+    flights.cancel_running(&2);
+    assert!(flights.get(&2).is_none());
+    assert_eq!(running.wait().await, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prefetched_tail_keeps_the_head_feed() {
     let data = pattern(FILE_BYTES);

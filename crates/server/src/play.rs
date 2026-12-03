@@ -75,6 +75,8 @@ const PERMIT_WAIT: Duration = Duration::from_secs(20);
 const INIT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_PRELOADS: usize = 4;
 const PRELOAD_HOLD: Duration = SPARE_LIMIT;
+const OPEN_STOPPED: &str = "the open stopped";
+static SPARE_ATTACHMENT_READS: Semaphore = Semaphore::const_new(1);
 const PRELOAD_RETRY_SECONDS: i64 = 10 * 60;
 const MAX_PRELOAD_FAILURES: usize = 256;
 const MAX_ENDED_SESSIONS: usize = 64;
@@ -127,16 +129,6 @@ pub trait Releases: Send + Sync + 'static {
     fn forget(&self, _: &Found, _: Wanted) {}
 
     fn touch(&self, _: &Found, _: i64) {}
-
-    fn busy(&self) -> bool {
-        false
-    }
-}
-
-#[derive(Clone)]
-struct Unopened {
-    reason: String,
-    preload: bool,
 }
 
 pub struct Opening<M> {
@@ -272,10 +264,6 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
 
     fn forget(&self, found: &Found, wanted: Wanted) {
         self.resolver.forget(found, wanted);
-    }
-
-    fn busy(&self) -> bool {
-        self.lanes.busy()
     }
 
     fn touch(&self, found: &Found, now: i64) {
@@ -1117,32 +1105,11 @@ pub struct Playback<R: Releases> {
     preload_failures: Mutex<HashMap<(ItemKey, Taste), i64>>,
     ended: Mutex<VecDeque<String>>,
     reports: Mutex<()>,
-    opened: Flights<OpenKey, Arc<Opened<R::Media>>, Unopened>,
+    opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
+    preloaded: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
-    preloading: Arc<Mutex<HashSet<OpenKey>>>,
-}
-
-struct Preloading {
-    keys: Arc<Mutex<HashSet<OpenKey>>>,
-    key: OpenKey,
-}
-
-impl Preloading {
-    fn new(keys: &Arc<Mutex<HashSet<OpenKey>>>, key: OpenKey) -> Self {
-        lock(keys).insert(key);
-        Self {
-            keys: Arc::clone(keys),
-            key,
-        }
-    }
-}
-
-impl Drop for Preloading {
-    fn drop(&mut self) {
-        lock(&self.keys).remove(&self.key);
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1915,13 +1882,13 @@ impl<R: Releases> Playback<R> {
             ended: Mutex::new(VecDeque::new()),
             reports: Mutex::new(()),
             opened: Flights::new(MAX_OPENED),
+            preloaded: Flights::new(MAX_OPENED),
             sessions: Mutex::new(Sessions {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
             }),
             transcoders: Transcoders::default(),
             preloads: Arc::new(Semaphore::new(MAX_PRELOADS)),
-            preloading: Arc::default(),
         }
     }
 
@@ -1958,14 +1925,10 @@ impl<R: Releases> Playback<R> {
                     None
                 }
                 Ok(Err(error)) => Some(error),
-                Err(_) => {
-                    if lock(&playback.preloading).contains(&(key, taste)) {
-                        playback.opened.cancel(&(key, taste));
-                    }
-                    Some(SLOW_OPEN.to_owned())
-                }
+                Err(_) => Some(SLOW_OPEN.to_owned()),
             };
             if let Some(error) = failed {
+                playback.preloaded.cancel_running(&(key, taste));
                 eprintln!("{}: a preload failed: {error}", crate::NAME);
                 let mut failures = lock(&playback.preload_failures);
                 if failures.len() >= MAX_PRELOAD_FAILURES {
@@ -2014,7 +1977,31 @@ impl<R: Releases> Playback<R> {
     }
 
     pub fn known(&self, key: ItemKey, taste: Taste) -> Option<Arc<Opened<R::Media>>> {
-        self.opened.get(&(key, taste))?.peek()?.ok()
+        let finished =
+            |flights: &Flights<OpenKey, Arc<Opened<R::Media>>, String>| -> Option<Arc<Opened<R::Media>>> {
+                flights.get(&(key, taste))?.peek()?.ok()
+            };
+        finished(&self.opened).or_else(|| finished(&self.preloaded))
+    }
+
+    fn adopted(&self, key: OpenKey, now: i64) -> Option<Arc<Opened<R::Media>>> {
+        let flight = self.preloaded.get(&key)?;
+        match flight.peek() {
+            Some(Ok(opened)) if opened.usable(now) => {
+                let ready = Arc::clone(&opened);
+                drop(
+                    self.opened
+                        .renew(key, |known| known.usable(now), async move { Ok(ready) }),
+                );
+                self.preloaded.cancel(&key);
+                Some(opened)
+            }
+            Some(_) => None,
+            None => {
+                self.preloaded.cancel_running(&key);
+                None
+            }
+        }
     }
 
     pub fn has_ended(&self, id: &str) -> bool {
@@ -2046,8 +2033,9 @@ impl<R: Releases> Playback<R> {
         preload: bool,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (key, taste);
-        if !preload && self.releases.busy() && lock(&self.preloading).contains(&flight_key) {
-            self.opened.cancel(&flight_key);
+        if !preload && let Some(opened) = self.adopted(flight_key, now) {
+            opened.touch(now);
+            return Ok(opened);
         }
         let mut previous = None;
         if let Some(mut flight) = self.opened.get(&flight_key) {
@@ -2057,8 +2045,7 @@ impl<R: Releases> Playback<R> {
                     return Ok(opened);
                 }
                 Ok(Some(Ok(opened))) => previous = Some(opened),
-                Ok(Some(Err(failed))) if failed.preload && !preload => {}
-                Ok(Some(Err(failed))) => return Err(failed.reason),
+                Ok(Some(Err(reason))) => return Err(reason),
                 Ok(None) => {}
                 Err(_) => return Err(SLOW_OPEN.to_owned()),
             }
@@ -2101,12 +2088,7 @@ impl<R: Releases> Playback<R> {
         pick: Pick,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
-        let preload = lineup.preload;
-        let opened = match self.fly(lineup.clone(), pick.clone(), now).await? {
-            Err(failed) if failed.preload && !preload => self.fly(lineup, pick, now).await?,
-            joined => joined,
-        }
-        .map_err(|failed| failed.reason)?;
+        let opened = self.fly(lineup, pick, now).await?;
         opened.touch(now);
         Ok(opened)
     }
@@ -2116,34 +2098,26 @@ impl<R: Releases> Playback<R> {
         lineup: Lineup,
         pick: Pick,
         now: i64,
-    ) -> Result<Result<Arc<Opened<R::Media>>, Unopened>, String> {
+    ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (lineup.key, lineup.taste);
-        let releases = Arc::clone(&self.releases);
-        let preload = lineup.preload;
+        let flights = if lineup.preload {
+            &self.preloaded
+        } else {
+            &self.opened
+        };
         let work = open_release(
-            releases,
+            Arc::clone(&self.releases),
             self.marks.clone(),
             Arc::clone(&self.probes),
             lineup,
             pick,
             now,
         );
-        let preloading = Arc::clone(&self.preloading);
-        let mut flight = self
-            .opened
-            .renew(flight_key, |opened| opened.usable(now), async move {
-                let _preloading = preload.then(|| Preloading::new(&preloading, flight_key));
-                work.await.map_err(|reason| Unopened { reason, preload })
-            });
-        Ok(tokio::time::timeout(open_wait(), flight.wait())
+        let mut flight = flights.renew(flight_key, |opened| opened.usable(now), work);
+        tokio::time::timeout(open_wait(), flight.wait())
             .await
             .map_err(|_| SLOW_OPEN.to_owned())?
-            .unwrap_or_else(|| {
-                Err(Unopened {
-                    reason: "the open stopped".to_owned(),
-                    preload,
-                })
-            }))
+            .unwrap_or_else(|| Err(OPEN_STOPPED.to_owned()))
     }
 
     pub fn fail(&self, opened: &Opened<R::Media>, reason: &str) {
@@ -2736,6 +2710,16 @@ fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, S
     };
     let spare = matches!(lane, Lane::Spare);
     let flight = opened.attachments.start((), async move {
+        let _turn = if spare {
+            Some(
+                SPARE_ATTACHMENT_READS
+                    .acquire()
+                    .await
+                    .map_err(|error| error.to_string())?,
+            )
+        } else {
+            None
+        };
         let read = blocking(
             shared,
             (crabby_media::open_header, limit, lane),
@@ -2757,6 +2741,9 @@ fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, S
     });
     if spare {
         opened.spare_attachments.store(true, Ordering::Relaxed);
+        if opened.is_claimed() && opened.spare_attachments.swap(false, Ordering::Relaxed) {
+            opened.attachments.cancel(&());
+        }
     }
     flight
 }

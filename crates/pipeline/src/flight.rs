@@ -110,6 +110,19 @@ where
         drop(removed);
     }
 
+    pub fn cancel_running(&self, key: &K) {
+        let mut inner = lock(&self.inner);
+        if inner
+            .entries
+            .get(key)
+            .is_some_and(|entry| !entry.finished())
+        {
+            let removed = inner.entries.remove(key);
+            drop(inner);
+            drop(removed);
+        }
+    }
+
     pub fn start<F>(&self, key: K, work: F) -> Flight<V, E>
     where
         F: Future<Output = Result<V, E>> + Send + 'static,

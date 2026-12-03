@@ -164,7 +164,7 @@ impl Lanes {
         }
     }
 
-    pub fn busy(&self) -> bool {
+    fn busy(&self) -> bool {
         *self.busy.borrow() > 0
     }
 
