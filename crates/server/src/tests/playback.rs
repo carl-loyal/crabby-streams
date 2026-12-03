@@ -2824,6 +2824,7 @@ async fn the_start_of_a_known_release_is_read_before_it_is_offered() {
     let dead = checked(
         clip(0, Failure::Dead),
         Arc::new(crabby_pipeline::Spans::new(budget)),
+        crabby_egress::Priority::Playback,
     )
     .await
     .expect_err("a dead link");
@@ -2832,15 +2833,20 @@ async fn the_start_of_a_known_release_is_read_before_it_is_offered() {
     let expired = checked(
         clip(0, Failure::Expired),
         Arc::new(crabby_pipeline::Spans::new(budget)),
+        crabby_egress::Priority::Playback,
     )
     .await
     .expect_err("an expired link");
     assert!(expired.expired);
     let spans = Arc::new(crabby_pipeline::Spans::new(budget));
     let working = clip(CLIP.len(), Failure::Dead);
-    checked(Arc::clone(&working), Arc::clone(&spans))
-        .await
-        .expect("a working link");
+    checked(
+        Arc::clone(&working),
+        Arc::clone(&spans),
+        crabby_egress::Priority::Playback,
+    )
+    .await
+    .expect("a working link");
     assert!(spans.bytes() > 0);
     assert!(working.fetches.load(Ordering::SeqCst) > 0);
 }

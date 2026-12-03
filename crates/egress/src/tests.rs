@@ -13,6 +13,7 @@ use wreq::Method;
 use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use wreq_util::Profile;
 
+use crate::lanes::SPARE_QUIET;
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
     RateLimiter, Received, SubtitleHeaders, send_limited,
@@ -1678,6 +1679,34 @@ async fn background_requests_leave_lanes_for_playback() {
         .await
         .expect("a free background lane")
         .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
+async fn spare_requests_wait_until_other_requests_are_quiet() {
+    let lanes = test_lanes(PRIORITY_LANES);
+    let url = UNUSED_LANE_URL;
+    let spare = lanes.take(url, Priority::Spare).await.expect("a lane");
+    drop(spare);
+    for priority in [Priority::Playback, Priority::Background] {
+        let busy = lanes.take(url, priority).await.expect("a lane");
+        assert!(
+            tokio::time::timeout(SPARE_QUIET * 2, lanes.take(url, Priority::Spare))
+                .await
+                .is_err(),
+            "a spare request ran next to a {priority:?} request"
+        );
+        drop(busy);
+        assert!(
+            tokio::time::timeout(SPARE_QUIET / 2, lanes.take(url, Priority::Spare))
+                .await
+                .is_err(),
+            "a spare request ran right after a {priority:?} request"
+        );
+        tokio::time::timeout(SPARE_QUIET, lanes.take(url, Priority::Spare))
+            .await
+            .expect("a spare lane after a quiet time")
+            .expect("a lane");
+    }
 }
 
 async fn serve_refusing(refusals: usize, retry_after: Duration) -> (Arc<Sockets>, String) {

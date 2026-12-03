@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
@@ -19,6 +19,7 @@ pub(crate) const LONGEST_DRAIN_TIME: Duration = Duration::from_secs(4);
 const LONGEST_SHARED_PAUSE_WAIT: Duration = Duration::from_secs(10);
 pub(crate) const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const SHORTEST_RATE_SAMPLE: Duration = Duration::from_millis(500);
+pub(crate) const SPARE_QUIET: Duration = Duration::from_secs(1);
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -28,6 +29,7 @@ pub type Received = mpsc::UnboundedReceiver<Result<Bytes, Error>>;
 pub enum Priority {
     Playback,
     Background,
+    Spare,
 }
 
 struct Slot {
@@ -44,6 +46,26 @@ pub struct Lanes {
     background: Semaphore,
     limiter: RateLimiter,
     background_limiter: RateLimiter,
+    busy: watch::Sender<usize>,
+    quiet_since: Mutex<Option<Instant>>,
+}
+
+struct Busy<'a>(&'a Lanes);
+
+impl<'a> Busy<'a> {
+    fn new(lanes: &'a Lanes) -> Self {
+        lanes.busy.send_modify(|count| *count += 1);
+        Self(lanes)
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.quiet_since) = Some(Instant::now());
+        self.0
+            .busy
+            .send_modify(|count| *count = count.saturating_sub(1));
+    }
 }
 
 pub struct Lane<'a> {
@@ -51,6 +73,7 @@ pub struct Lane<'a> {
     slot: Option<Slot>,
     _permit: SemaphorePermit<'a>,
     background: Option<SemaphorePermit<'a>>,
+    _busy: Option<Busy<'a>>,
 }
 
 impl std::fmt::Debug for Lanes {
@@ -117,6 +140,8 @@ impl Lanes {
             background: Semaphore::new(background),
             limiter: RateLimiter::new(requests, window),
             background_limiter: RateLimiter::new(background_requests, window),
+            busy: watch::Sender::new(0),
+            quiet_since: Mutex::new(None),
         })
     }
 
@@ -131,9 +156,16 @@ impl Lanes {
     pub(crate) async fn take(&self, url: &str, priority: Priority) -> Result<Lane<'_>, Error> {
         let origin = origin(url)?;
         self.refuse_a_long_pause()?;
+        let busy = match priority {
+            Priority::Playback | Priority::Background => Some(Busy::new(self)),
+            Priority::Spare => {
+                self.until_quiet().await;
+                None
+            }
+        };
         let background = match priority {
             Priority::Playback => None,
-            Priority::Background => {
+            Priority::Background | Priority::Spare => {
                 Some(self.background.acquire().await.map_err(|_| Error::Closed)?)
             }
         };
@@ -154,6 +186,7 @@ impl Lanes {
             slot: Some(slot),
             _permit: permit,
             background,
+            _busy: busy,
         };
         if let Some(slot) = lane.slot.as_mut()
             && slot.origin.as_deref() != Some(origin.as_str())
@@ -173,6 +206,23 @@ impl Lanes {
             self.refuse_a_long_pause()?;
         }
         Ok(lane)
+    }
+
+    async fn until_quiet(&self) {
+        let mut busy = self.busy.subscribe();
+        loop {
+            if busy.wait_for(|count| *count == 0).await.is_err() {
+                return;
+            }
+            let Some(since) = *lock(&self.quiet_since) else {
+                return;
+            };
+            let quiet = since.elapsed();
+            if quiet >= SPARE_QUIET && *busy.borrow() == 0 {
+                return;
+            }
+            tokio::time::sleep(SPARE_QUIET.saturating_sub(quiet)).await;
+        }
     }
 
     fn refuse_a_long_pause(&self) -> Result<(), Error> {

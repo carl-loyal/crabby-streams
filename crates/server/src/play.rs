@@ -50,6 +50,7 @@ const DEFAULT_EPISODE_MINUTES: u32 = 45;
 const YEAR_DIGITS: usize = 4;
 pub(crate) const SEARCH_LANGUAGE: Language = Language::En;
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
+const SPARE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OPEN_LIFETIME_SECONDS: i64 = 30 * 60;
 const LINK_MARGIN_SECONDS: i64 = 5 * 60;
 const SEARCH_ALLOWANCE: Duration = Duration::from_secs(120);
@@ -1319,6 +1320,7 @@ fn probe<M: Upstream>(
     let reader = match lane {
         Lane::Open => reader,
         Lane::Warm => reader.background(),
+        Lane::Spare => reader.spare(),
     }
     .prefetching(tail);
     let demuxer = crabby_media::open(reader, flag).map_err(|error| match cause.take() {
@@ -1351,7 +1353,7 @@ async fn probed<M: Upstream>(
     let read = Arc::clone(&spans);
     let work =
         tokio::task::spawn_blocking(move || probe(upstream, spans, stop, runtime, recorded, lane));
-    match tokio::time::timeout(PROBE_LIMIT, work).await {
+    match tokio::time::timeout(lane.limit(), work).await {
         Ok(Ok(result)) => result,
         Ok(Err(error)) if error.is_cancelled() => Err(ProbeFailure::passing("the probe stopped")),
         Ok(Err(_)) => Err(ProbeFailure::unfinished(
@@ -1359,23 +1361,30 @@ async fn probed<M: Upstream>(
             PROBE_HOLD_SECONDS,
             &cause,
         )),
-        Err(_) => Err(ProbeFailure::unfinished(
-            &format!(
+        Err(_) => {
+            let reason = format!(
                 "the probe took too long after {} KiB",
                 read.bytes() / KIBIBYTE
-            ),
-            SLOW_PROBE_HOLD_SECONDS,
-            &cause,
-        )),
+            );
+            match lane {
+                Lane::Spare => Err(ProbeFailure::passing(&reason)),
+                Lane::Open | Lane::Warm => Err(ProbeFailure::unfinished(
+                    &reason,
+                    SLOW_PROBE_HOLD_SECONDS,
+                    &cause,
+                )),
+            }
+        }
     }
 }
 
 pub(crate) async fn checked<M: Upstream>(
     upstream: Arc<M>,
     spans: Arc<Spans>,
+    priority: Priority,
 ) -> Result<(), ProbeFailure> {
     let end = CHECK_BYTES.min(upstream.size());
-    let mut feed = Feed::start(upstream, None, 0, end, end);
+    let mut feed = Feed::start_with_priority(upstream, None, (0, end), end, priority);
     let read = async {
         while let Some(item) = feed.recv().await {
             let chunk = item?;
@@ -1383,12 +1392,14 @@ pub(crate) async fn checked<M: Upstream>(
         }
         Ok::<(), crabby_pipeline::Error>(())
     };
-    match tokio::time::timeout(PROBE_LIMIT, read).await {
+    let spare = priority == Priority::Spare;
+    let limit = if spare { SPARE_LIMIT } else { PROBE_LIMIT };
+    match tokio::time::timeout(limit, read).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(ProbeFailure::upstream(&error)),
         Err(_) => Err(ProbeFailure {
             reason: "the start of the file took too long".to_owned(),
-            hold: Some(SLOW_PROBE_HOLD_SECONDS),
+            hold: (!spare).then_some(SLOW_PROBE_HOLD_SECONDS),
             expired: false,
         }),
     }
@@ -1463,7 +1474,7 @@ async fn prefetch_resume<M: Upstream>(opened: &Opened<M>, resume: Duration) {
         Some(Arc::clone(&opened.spans)),
         (range.start, range.start + length),
         length,
-        Priority::Background,
+        Priority::Spare,
     );
     let fill = async {
         tokio::select! {
@@ -1489,14 +1500,39 @@ async fn prefetch_resume<M: Upstream>(opened: &Opened<M>, resume: Duration) {
 enum Lane {
     Open,
     Warm,
+    Spare,
 }
 
-fn warm<M: Upstream>(upstream: Arc<M>, spans: Arc<Spans>) {
+impl Lane {
+    const fn limit(self) -> Duration {
+        match self {
+            Self::Open | Self::Warm => PROBE_LIMIT,
+            Self::Spare => SPARE_LIMIT,
+        }
+    }
+
+    const fn priority(self) -> Priority {
+        match self {
+            Self::Open => Priority::Playback,
+            Self::Warm => Priority::Background,
+            Self::Spare => Priority::Spare,
+        }
+    }
+
+    const fn header(self) -> Self {
+        match self {
+            Self::Open | Self::Warm => Self::Warm,
+            Self::Spare => Self::Spare,
+        }
+    }
+}
+
+fn warm<M: Upstream>(upstream: Arc<M>, spans: Arc<Spans>, lane: Lane) {
     let Ok(runtime) = Handle::try_current() else {
         return;
     };
     drop(runtime.spawn(async move {
-        if let Err(failure) = probed(upstream, spans, Lane::Warm).await {
+        if let Err(failure) = probed(upstream, spans, lane).await {
             eprintln!(
                 "{}: the header of a known release cannot be read: {}",
                 crate::NAME,
@@ -1556,6 +1592,7 @@ async fn open_release<R: Releases>(
         timeline: Arc::clone(&timeline),
         wanted,
         now,
+        lane: if preload { Lane::Spare } else { Lane::Open },
     };
     let mut skipped = Vec::new();
     let mut last = String::new();
@@ -1698,6 +1735,7 @@ struct Opener<R> {
     timeline: Arc<Timeline>,
     wanted: Wanted,
     now: i64,
+    lane: Lane,
 }
 
 impl<R: Releases> Opener<R> {
@@ -1709,7 +1747,7 @@ impl<R: Releases> Opener<R> {
                 Arc::clone(&self.probes),
                 Arc::clone(&self.timeline),
                 (release.clone(), self.wanted, self.now),
-                Arc::clone(&spans),
+                (Arc::clone(&spans), self.lane),
             ))
             .id();
         Running {
@@ -1778,7 +1816,7 @@ async fn attempt<R: Releases>(
     probes: Arc<Probes>,
     timeline: Arc<Timeline>,
     (release, wanted, now): (Found, Wanted, i64),
-    fresh: Arc<Spans>,
+    (fresh, lane): (Arc<Spans>, Lane),
 ) -> Tried<R::Media> {
     let opening = match releases.open(&release, wanted, now).await {
         Ok(opening) => opening,
@@ -1806,13 +1844,13 @@ async fn attempt<R: Releases>(
             },
             spans,
         )),
-        Some(probed) => checked(Arc::clone(&upstream), Arc::clone(&fresh))
+        Some(probed) => checked(Arc::clone(&upstream), Arc::clone(&fresh), lane.priority())
             .await
             .map(|()| {
-                warm(Arc::clone(&upstream), Arc::clone(&fresh));
+                warm(Arc::clone(&upstream), Arc::clone(&fresh), lane.header());
                 (probed, fresh)
             }),
-        None => probed(Arc::clone(&upstream), Arc::clone(&fresh), Lane::Open)
+        None => probed(Arc::clone(&upstream), Arc::clone(&fresh), lane)
             .await
             .map(|probed| (probed, fresh)),
     };

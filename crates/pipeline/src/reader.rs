@@ -98,6 +98,11 @@ impl<U: Upstream> Reader<U> {
         self
     }
 
+    pub fn spare(mut self) -> Self {
+        self.priority = Priority::Spare;
+        self
+    }
+
     pub fn reporting(mut self, cause: Arc<Cause>) -> Self {
         self.cause = Some(cause);
         self
