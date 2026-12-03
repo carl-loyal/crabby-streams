@@ -403,7 +403,7 @@ impl Lanes {
             let left_to_give_way = gives_way_until.saturating_duration_since(Instant::now());
             let left_for_playback = (&self.limiter, PLAYBACK_RESERVED_REQUESTS);
             let limiters = if playing {
-                [(&self.background_limiter, 0), left_for_playback]
+                [(&self.background_limiter, 0), (&self.limiter, 0)]
             } else {
                 [left_for_playback, left_for_playback]
             };
