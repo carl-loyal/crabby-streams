@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -85,6 +85,7 @@ pub struct External {
     searches: Flights<(ItemKey, Language), Arc<Searched>, String>,
     scripts: Flights<(ItemKey, Language, Identity), Arc<Fetched>, String>,
     store: Option<Arc<Store>>,
+    browsing: Mutex<Option<SearchFlight>>,
 }
 
 pub fn providers(keys: SubtitleKeys) -> Result<Vec<Box<dyn Provider>>, crabby_subtitles::Error> {
@@ -505,6 +506,7 @@ impl External {
             searches: Flights::new(SEARCHES_KEPT),
             scripts: Flights::new(SCRIPTS_KEPT),
             store: None,
+            browsing: Mutex::new(None),
         }
     }
 
@@ -572,6 +574,20 @@ impl External {
             }),
             Saved::Missing => None,
         })
+    }
+
+    pub fn begin_while_browsing<S: Source + 'static>(
+        &self,
+        meta: &Arc<Meta<S>>,
+        key: ItemKey,
+        language: Language,
+        now: i64,
+    ) {
+        let mut browsing = self.browsing.lock().unwrap_or_else(PoisonError::into_inner);
+        if browsing.as_ref().is_some_and(Flight::is_running) {
+            return;
+        }
+        *browsing = self.begin(meta, key, language, now);
     }
 
     pub fn begin<S: Source + 'static>(

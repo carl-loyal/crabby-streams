@@ -794,7 +794,8 @@ pub async fn item<B: Backend>(
                     .saved_release(key, viewer.taste(), now)
                     .filter(|identity| app.subtitles.has_saved(key, viewer.language, identity));
                 if saved.is_none() {
-                    drop(app.subtitles.begin(&app.meta, key, viewer.language, now));
+                    app.subtitles
+                        .begin_while_browsing(&app.meta, key, viewer.language, now);
                 }
             }
             Json(item).into_response()

@@ -1505,6 +1505,31 @@ async fn opening_the_details_starts_the_subtitle_search_that_playback_uses() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn browsing_runs_one_subtitle_search_at_a_time() {
+    let (client, searches, _) = subtitle_client(Failing::Slow).await;
+    let details = |movie| {
+        let client = &client;
+        async move {
+            let answer = client
+                .fetch(
+                    "GET",
+                    &format!("/Items/{}", id(ItemKey::Movie(movie))),
+                    None,
+                )
+                .await;
+            assert_eq!(answer.status(), StatusCode::OK);
+        }
+    };
+    details(ARRIVAL).await;
+    details(BRAVE).await;
+    assert!(eventually(|| searches.load(Ordering::Relaxed) == 1).await);
+    tokio::time::sleep(SLOW_SUBTITLE_SEARCH * 2).await;
+    assert_eq!(searches.load(Ordering::Relaxed), 1);
+    details(BRAVE).await;
+    assert!(eventually(|| searches.load(Ordering::Relaxed) == 2).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_preloaded_release_starts_without_a_round_trip() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
@@ -2286,6 +2311,7 @@ const MILLISECONDS_PER_SECOND: u64 = 1_000;
 const CLOCK_SECONDS_PER_MINUTE: u64 = 60;
 const MINUTES_PER_HOUR: u64 = 60;
 const UNUSED_EXTERNAL_INDEX: usize = EXTERNAL_INDEX + 1;
+const SLOW_SUBTITLE_SEARCH: std::time::Duration = std::time::Duration::from_millis(500);
 
 struct Subtitles {
     searches: Arc<AtomicUsize>,
@@ -2301,6 +2327,7 @@ enum Failing {
     Search,
     Download,
     Weak,
+    Slow,
 }
 
 impl Provider for Subtitles {
@@ -2334,7 +2361,11 @@ impl Provider for Subtitles {
             hash_verifiable: false,
         };
         let broken = self.failing == Failing::Search;
+        let slow = self.failing == Failing::Slow;
         Box::pin(async move {
+            if slow {
+                tokio::time::sleep(SLOW_SUBTITLE_SEARCH).await;
+            }
             if broken {
                 return Err(crabby_subtitles::Error::Status(StatusCode::BAD_GATEWAY));
             }

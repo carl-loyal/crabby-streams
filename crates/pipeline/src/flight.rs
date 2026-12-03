@@ -58,6 +58,10 @@ impl<V: Clone, E: Clone> Flight<V, E> {
     pub fn peek(&self) -> Option<Result<V, E>> {
         self.0.borrow().clone()
     }
+
+    pub fn is_running(&self) -> bool {
+        self.0.borrow().is_none() && self.0.has_changed().is_ok()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
