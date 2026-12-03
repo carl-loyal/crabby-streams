@@ -233,14 +233,17 @@ impl MediaCache {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn start_holding(&self, name: &str) {
+        self.held().insert(name.to_owned(), VecDeque::new());
+    }
+
     pub fn hold(&self, name: &str, offset: u64, data: Bytes) {
         if data.is_empty() {
             return;
         }
-        self.held()
-            .entry(name.to_owned())
-            .or_default()
-            .push_back((offset, data));
+        if let Some(chunks) = self.held().get_mut(name) {
+            chunks.push_back((offset, data));
+        }
     }
 
     pub fn release(&self, name: &str, written_until: u64) {
@@ -253,9 +256,6 @@ impl MediaCache {
             .is_some_and(|(offset, data)| offset + data.len() as u64 <= written_until)
         {
             chunks.pop_front();
-        }
-        if chunks.is_empty() {
-            held.remove(name);
         }
     }
 
@@ -270,7 +270,8 @@ impl MediaCache {
         let (offset, data) = chunks.get(position.checked_sub(1)?)?;
         let skip = usize::try_from(at - offset).ok()?;
         let take = usize::try_from(end.saturating_sub(at)).unwrap_or(usize::MAX);
-        (skip < data.len() && take > 0).then(|| data.slice(skip..data.len().min(skip + take)))
+        (skip < data.len() && take > 0)
+            .then(|| data.slice(skip..data.len().min(skip.saturating_add(take))))
     }
 
     fn held_next_start(&self, name: &str, at: u64) -> Option<u64> {
@@ -329,13 +330,17 @@ impl MediaCache {
     }
 
     pub fn next_start(&self, name: &str, at: u64) -> Option<u64> {
-        let stored = self.index().folders.get(name).and_then(|folder| {
-            folder
-                .parts
-                .range(at.saturating_add(1)..)
-                .next()
-                .map(|(start, _)| *start)
-        });
+        self.index()
+            .folders
+            .get(name)?
+            .parts
+            .range(at.saturating_add(1)..)
+            .next()
+            .map(|(start, _)| *start)
+    }
+
+    pub fn next_readable(&self, name: &str, at: u64) -> Option<u64> {
+        let stored = self.next_start(name, at);
         let held = self.held_next_start(name, at);
         stored.into_iter().chain(held).min()
     }

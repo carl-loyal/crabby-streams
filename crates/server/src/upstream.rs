@@ -128,7 +128,7 @@ impl<C: Connect> Upstream for Media<C> {
             }
             let stop = stored
                 .cache
-                .next_start(&stored.name, at)
+                .next_readable(&stored.name, at)
                 .map_or(end, |next| next.min(end));
             self.fetch_source(sink, stop).await?;
             if sink.offset() < stop {

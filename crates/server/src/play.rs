@@ -1810,7 +1810,7 @@ async fn store_range<M: Upstream>(
         FILL_WINDOW_BYTES,
         Priority::Spare,
     );
-    let _held = Held(stored);
+    let _held = Held::new(stored);
     let mut start = range.start;
     let mut chunks = Vec::new();
     let mut failure = None;
@@ -1838,6 +1838,13 @@ async fn store_range<M: Upstream>(
 }
 
 struct Held<'a>(&'a (Arc<MediaCache>, String));
+
+impl<'a> Held<'a> {
+    fn new(stored: &'a (Arc<MediaCache>, String)) -> Self {
+        stored.0.start_holding(&stored.1);
+        Self(stored)
+    }
+}
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
