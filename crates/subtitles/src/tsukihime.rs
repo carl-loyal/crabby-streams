@@ -46,7 +46,7 @@ const VIDEO_EXTENSIONS: [&str; 8] = [
 ];
 const LONGEST_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
 const ANSWER_LIFETIME: Duration = Duration::from_secs(3600);
-const LISTING_LIFETIME: Duration = Duration::from_secs(5 * 60);
+const LISTING_LIFETIME: Duration = Duration::from_secs(4 * 60);
 const MOST_KEPT_ANSWER_BYTES: u64 = 2 * 1024 * 1024;
 const FAILED_PAUSE: Duration = Duration::from_secs(10 * 60);
 const MOVIE_MATCHES: [Match; 1] = [Match::Title];

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::OnceCell;
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 pub(crate) type Answer = Arc<Option<Value>>;
@@ -22,7 +23,46 @@ impl Known {
     }
 }
 
-type Cell = Arc<OnceCell<Known>>;
+#[derive(Default)]
+struct Waiting {
+    callers: usize,
+    fetches: Vec<AbortHandle>,
+}
+
+#[derive(Default)]
+struct Slot {
+    known: OnceCell<Known>,
+    waiting: Mutex<Waiting>,
+}
+
+impl Slot {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+type Cell = Arc<Slot>;
+
+struct Caller(Cell);
+
+impl Caller {
+    fn new(cell: Cell) -> Self {
+        cell.waiting().callers += 1;
+        Self(cell)
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        let mut waiting = self.0.waiting();
+        waiting.callers = waiting.callers.saturating_sub(1);
+        if waiting.callers == 0 {
+            for fetch in waiting.fetches.drain(..) {
+                fetch.abort();
+            }
+        }
+    }
+}
 
 pub(crate) struct Answers {
     most_bytes: u64,
@@ -45,23 +85,24 @@ impl Answers {
         let now = Instant::now();
         let mut cells = self.cells();
         if let Some(cell) = cells.get(path)
-            && cell.get().is_none_or(|known| known.is_fresh(now))
+            && cell.known.get().is_none_or(|known| known.is_fresh(now))
         {
             return Arc::clone(cell);
         }
         cells.retain(|_, cell| {
-            cell.get()
+            cell.known
+                .get()
                 .map_or(Arc::strong_count(cell) > 1, |known| known.is_fresh(now))
         });
         let mut bytes: u64 = cells
             .values()
-            .filter_map(|cell| cell.get())
+            .filter_map(|cell| cell.known.get())
             .map(|known| known.bytes)
             .sum();
         while bytes > self.most_bytes {
             let Some((oldest, freed)) = cells
                 .iter()
-                .filter_map(|(path, cell)| cell.get().map(|known| (path, known)))
+                .filter_map(|(path, cell)| cell.known.get().map(|known| (path, known)))
                 .min_by_key(|(_, known)| known.at)
                 .map(|(path, known)| (path.clone(), known.bytes))
             else {
@@ -86,23 +127,32 @@ impl Answers {
         E: Send + 'static,
     {
         let cell = self.cell(path);
-        if let Some(known) = cell.get() {
+        if let Some(known) = cell.known.get() {
             return Ok(Arc::clone(&known.answer));
         }
-        let finished = tokio::spawn(async move {
-            cell.get_or_try_init(|| async {
-                let (answer, bytes) = fetch.await?;
-                Ok(Known {
-                    at: Instant::now(),
-                    lifetime,
-                    answer: Arc::new(answer),
-                    bytes,
+        let caller = Caller::new(Arc::clone(&cell));
+        let most_bytes = self.most_bytes;
+        let task = tokio::spawn(async move {
+            cell.known
+                .get_or_try_init(|| async {
+                    let (answer, bytes) = fetch.await?;
+                    Ok(Known {
+                        at: Instant::now(),
+                        lifetime: if bytes > most_bytes {
+                            Duration::ZERO
+                        } else {
+                            lifetime
+                        },
+                        answer: Arc::new(answer),
+                        bytes,
+                    })
                 })
-            })
-            .await
-            .map(|known| Arc::clone(&known.answer))
-        })
-        .await;
+                .await
+                .map(|known| Arc::clone(&known.answer))
+        });
+        caller.0.waiting().fetches.push(task.abort_handle());
+        let finished = task.await;
+        drop(caller);
         match finished {
             Ok(answer) => answer,
             Err(error) if error.is_panic() => resume_unwind(error.into_panic()),
@@ -129,6 +179,7 @@ mod tests {
     struct Counted {
         answers: Answers,
         fetches: Arc<AtomicUsize>,
+        finished: Arc<AtomicUsize>,
     }
 
     impl Counted {
@@ -136,18 +187,30 @@ mod tests {
             Self {
                 answers: Answers::new(most_bytes),
                 fetches: Arc::new(AtomicUsize::new(0)),
+                finished: Arc::new(AtomicUsize::new(0)),
             }
         }
 
-        async fn get_for(&self, path: &str, lifetime: Duration) -> Result<Answer, ()> {
+        async fn get_sized(
+            &self,
+            path: &str,
+            lifetime: Duration,
+            bytes: u64,
+        ) -> Result<Answer, ()> {
             let fetches = Arc::clone(&self.fetches);
+            let finished = Arc::clone(&self.finished);
             let owned = path.to_owned();
             let fetch = async move {
                 fetches.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(FETCH_TIME).await;
-                Ok((Some(json!({ "path": owned })), ANSWER_BYTES))
+                finished.fetch_add(1, Ordering::SeqCst);
+                Ok((Some(json!({ "path": owned })), bytes))
             };
             self.answers.get_or_fetch(path, lifetime, fetch).await
+        }
+
+        async fn get_for(&self, path: &str, lifetime: Duration) -> Result<Answer, ()> {
+            self.get_sized(path, lifetime, ANSWER_BYTES).await
         }
 
         async fn get(&self, path: &str) -> Result<Answer, ()> {
@@ -156,6 +219,10 @@ mod tests {
 
         fn fetches(&self) -> usize {
             self.fetches.load(Ordering::SeqCst)
+        }
+
+        fn finished(&self) -> usize {
+            self.finished.load(Ordering::SeqCst)
         }
     }
 
@@ -227,16 +294,45 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cancelled_lookup_still_finishes_its_request_for_the_others() {
+    async fn an_answer_larger_than_all_room_is_not_kept() {
+        let counted = Counted::new(ROOM_FOR_TWO);
+        counted.get("/animes/1").await.expect("an answer");
+        counted
+            .get_sized(PATH, LIFETIME, ROOM_FOR_TWO + 1)
+            .await
+            .expect("an answer");
+        counted.get("/animes/1").await.expect("an answer");
+        counted
+            .get_sized(PATH, LIFETIME, ROOM_FOR_TWO + 1)
+            .await
+            .expect("an answer");
+        assert_eq!(counted.fetches(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_lookup_leaves_its_request_to_a_lookup_that_still_waits() {
         let counted = Counted::new(ROOM_FOR_TWO);
         let started = Instant::now();
+        let (cancelled, waited) = tokio::join!(
+            tokio::time::timeout(FETCH_TIME / 2, counted.get(PATH)),
+            counted.get(PATH)
+        );
+        assert!(cancelled.is_err());
+        waited.expect("an answer");
+        assert_eq!(Instant::now() - started, FETCH_TIME);
+        assert_eq!(counted.fetches(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lookup_that_nobody_waits_for_stops() {
+        let counted = Counted::new(ROOM_FOR_TWO);
         assert!(
             tokio::time::timeout(FETCH_TIME / 2, counted.get(PATH))
                 .await
                 .is_err()
         );
-        counted.get(PATH).await.expect("an answer");
-        assert_eq!(Instant::now() - started, FETCH_TIME);
+        tokio::time::sleep(FETCH_TIME * 2).await;
         assert_eq!(counted.fetches(), 1);
+        assert_eq!(counted.finished(), 0);
     }
 }
