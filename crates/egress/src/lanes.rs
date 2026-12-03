@@ -44,6 +44,7 @@ pub struct Lanes {
     free: Mutex<Vec<Slot>>,
     permits: Semaphore,
     background: Semaphore,
+    spare: Semaphore,
     limiter: RateLimiter,
     background_limiter: RateLimiter,
     busy: watch::Sender<usize>,
@@ -138,6 +139,7 @@ impl Lanes {
             free: Mutex::new(free),
             permits: Semaphore::new(count),
             background: Semaphore::new(background),
+            spare: Semaphore::new(background),
             limiter: RateLimiter::new(requests, window),
             background_limiter: RateLimiter::new(background_requests, window),
             busy: watch::Sender::new(0),
@@ -155,6 +157,19 @@ impl Lanes {
 
     pub(crate) async fn take(&self, url: &str, priority: Priority) -> Result<Lane<'_>, Error> {
         let origin = origin(url)?;
+        loop {
+            if let Some(lane) = self.take_once(&origin, priority).await? {
+                return Ok(lane);
+            }
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        *self.busy.borrow() > 0
+    }
+
+    async fn take_once(&self, origin: &str, priority: Priority) -> Result<Option<Lane<'_>>, Error> {
+        let spare = priority == Priority::Spare;
         self.refuse_a_long_pause()?;
         let busy = match priority {
             Priority::Playback | Priority::Background => Some(Busy::new(self)),
@@ -165,17 +180,21 @@ impl Lanes {
         };
         let background = match priority {
             Priority::Playback => None,
-            Priority::Background | Priority::Spare => {
+            Priority::Background => {
                 Some(self.background.acquire().await.map_err(|_| Error::Closed)?)
             }
+            Priority::Spare => Some(self.spare.acquire().await.map_err(|_| Error::Closed)?),
         };
         let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
+        if spare && self.busy() {
+            return Ok(None);
+        }
         self.refuse_a_long_pause()?;
         let slot = {
             let mut free = lock(&self.free);
             let position = free
                 .iter()
-                .position(|slot| slot.origin.as_deref() == Some(origin.as_str()))
+                .position(|slot| slot.origin.as_deref() == Some(origin))
                 .or_else(|| free.iter().position(|slot| slot.origin.is_none()))
                 .or_else(|| (!free.is_empty()).then_some(0))
                 .ok_or(Error::Closed)?;
@@ -189,10 +208,10 @@ impl Lanes {
             _busy: busy,
         };
         if let Some(slot) = lane.slot.as_mut()
-            && slot.origin.as_deref() != Some(origin.as_str())
+            && slot.origin.as_deref() != Some(origin)
         {
             slot.client = (self.make)(self.persona)?;
-            slot.origin = Some(origin);
+            slot.origin = Some(origin.to_owned());
         }
         let limiters: &[&RateLimiter] = if lane.background.is_some() {
             &[&self.background_limiter, &self.limiter]
@@ -205,7 +224,10 @@ impl Lanes {
         {
             self.refuse_a_long_pause()?;
         }
-        Ok(lane)
+        if spare && self.busy() {
+            return Ok(None);
+        }
+        Ok(Some(lane))
     }
 
     async fn until_quiet(&self) {

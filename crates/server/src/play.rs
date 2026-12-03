@@ -74,7 +74,7 @@ const IDLE_TRANSCODE_SECONDS: i64 = 120;
 const PERMIT_WAIT: Duration = Duration::from_secs(20);
 const INIT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_PRELOADS: usize = 4;
-const PRELOAD_HOLD: Duration = Duration::from_secs(120);
+const PRELOAD_HOLD: Duration = SPARE_LIMIT;
 const PRELOAD_RETRY_SECONDS: i64 = 10 * 60;
 const MAX_PRELOAD_FAILURES: usize = 256;
 const MAX_ENDED_SESSIONS: usize = 64;
@@ -127,6 +127,10 @@ pub trait Releases: Send + Sync + 'static {
     fn forget(&self, _: &Found, _: Wanted) {}
 
     fn touch(&self, _: &Found, _: i64) {}
+
+    fn busy(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -270,6 +274,10 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         self.resolver.forget(found, wanted);
     }
 
+    fn busy(&self) -> bool {
+        self.lanes.busy()
+    }
+
     fn touch(&self, found: &Found, now: i64) {
         let Ok(runtime) = Handle::try_current() else {
             return;
@@ -401,6 +409,7 @@ pub struct Opened<M> {
     kept: Arc<Mutex<Kept>>,
     pictures: Flights<usize, Bytes, String>,
     attachments: Flights<(), Attachments, String>,
+    spare_attachments: AtomicBool,
     fonts: tokio::sync::OnceCell<AttachedFonts>,
     claimed: watch::Sender<bool>,
 }
@@ -454,6 +463,9 @@ impl<M> Opened<M> {
 
     fn claim(&self) {
         self.claimed.send_replace(true);
+        if self.spare_attachments.swap(false, Ordering::Relaxed) {
+            self.attachments.cancel(&());
+        }
     }
 
     pub(crate) fn is_claimed(&self) -> bool {
@@ -790,7 +802,7 @@ type Open<M> = fn(Reader<M>, Arc<AtomicBool>) -> Result<Demuxer, crabby_media::E
 
 async fn blocking<M, T, F>(
     opened: Arc<Opened<M>>,
-    (open, limit): (Open<M>, Duration),
+    (open, limit, lane): (Open<M>, Duration, Lane),
     work: F,
 ) -> Result<T, String>
 where
@@ -803,13 +815,12 @@ where
     let runtime = Handle::current();
     let task = tokio::task::spawn_blocking(move || {
         let flag = stop.flag();
-        let reader = Reader::new(
+        let reader = lane.reader(Reader::new(
             Arc::clone(&opened.upstream),
             Arc::clone(&opened.spans),
             stop,
             runtime,
-        )
-        .background();
+        ));
         let mut demuxer = open(reader, Arc::clone(&flag)).map_err(|error| error.to_string())?;
         work(&mut demuxer, &flag)
     });
@@ -905,7 +916,7 @@ fn extraction<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> ScriptFligh
     opened.scripts.start(index, async move {
         blocking(
             shared,
-            (crabby_media::open, EXTRACTION_LIMIT),
+            (crabby_media::open, EXTRACTION_LIMIT, Lane::Warm),
             move |demuxer, cancel| {
                 read_indexed(demuxer, index, (&upstream, &spans, &kept), &runtime, cancel)
                     .map(|script| script.map(Arc::new))
@@ -921,7 +932,7 @@ fn whole_read<M: Upstream>(opened: &Arc<Opened<M>>, index: usize) -> ScriptFligh
     opened.scripts.renew(index, Option::is_some, async move {
         blocking(
             shared,
-            (crabby_media::open, SCRIPT_LIMIT),
+            (crabby_media::open, SCRIPT_LIMIT, Lane::Warm),
             move |demuxer, cancel| {
                 crabby_media::read_text(demuxer, index, cancel)
                     .map(|script| Some(Arc::new(script)))
@@ -1110,6 +1121,28 @@ pub struct Playback<R: Releases> {
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
+    preloading: Arc<Mutex<HashSet<OpenKey>>>,
+}
+
+struct Preloading {
+    keys: Arc<Mutex<HashSet<OpenKey>>>,
+    key: OpenKey,
+}
+
+impl Preloading {
+    fn new(keys: &Arc<Mutex<HashSet<OpenKey>>>, key: OpenKey) -> Self {
+        lock(keys).insert(key);
+        Self {
+            keys: Arc::clone(keys),
+            key,
+        }
+    }
+}
+
+impl Drop for Preloading {
+    fn drop(&mut self) {
+        lock(&self.keys).remove(&self.key);
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1317,12 +1350,7 @@ fn probe<M: Upstream>(
     let reader = Reader::new(upstream, spans, stop, runtime)
         .recording()
         .reporting(Arc::clone(&cause));
-    let reader = match lane {
-        Lane::Open => reader,
-        Lane::Warm => reader.background(),
-        Lane::Spare => reader.spare(),
-    }
-    .prefetching(tail);
+    let reader = lane.reader(reader).prefetching(tail);
     let demuxer = crabby_media::open(reader, flag).map_err(|error| match cause.take() {
         Some(upstream) => ProbeFailure::upstream(&upstream),
         None => ProbeFailure {
@@ -1525,6 +1553,14 @@ impl Lane {
             Self::Spare => Self::Spare,
         }
     }
+
+    fn reader<M: Upstream>(self, reader: Reader<M>) -> Reader<M> {
+        match self {
+            Self::Open => reader,
+            Self::Warm => reader.background(),
+            Self::Spare => reader.spare(),
+        }
+    }
 }
 
 fn warm<M: Upstream>(upstream: Arc<M>, spans: Arc<Spans>, lane: Lane) {
@@ -1610,7 +1646,7 @@ async fn open_release<R: Releases>(
             };
             running.push(opener.launch(&mut flight, release));
         }
-        let joined = if hedgeable(&running, &ranked, attempts) {
+        let joined = if !preload && hedgeable(&running, &ranked, attempts) {
             if let Ok(joined) = tokio::time::timeout(HEDGE_DELAY, flight.join_next_with_id()).await
             {
                 joined
@@ -1720,6 +1756,7 @@ async fn open_release<R: Releases>(
                     kept: Arc::default(),
                     pictures: Flights::new(MAX_PICTURES),
                     attachments: Flights::new(ATTACHMENT_SETS),
+                    spare_attachments: AtomicBool::new(false),
                     fonts: tokio::sync::OnceCell::new(),
                     claimed: watch::Sender::new(false),
                 }));
@@ -1884,6 +1921,7 @@ impl<R: Releases> Playback<R> {
             }),
             transcoders: Transcoders::default(),
             preloads: Arc::new(Semaphore::new(MAX_PRELOADS)),
+            preloading: Arc::default(),
         }
     }
 
@@ -1920,7 +1958,12 @@ impl<R: Releases> Playback<R> {
                     None
                 }
                 Ok(Err(error)) => Some(error),
-                Err(_) => Some(SLOW_OPEN.to_owned()),
+                Err(_) => {
+                    if lock(&playback.preloading).contains(&(key, taste)) {
+                        playback.opened.cancel(&(key, taste));
+                    }
+                    Some(SLOW_OPEN.to_owned())
+                }
             };
             if let Some(error) = failed {
                 eprintln!("{}: a preload failed: {error}", crate::NAME);
@@ -2003,6 +2046,9 @@ impl<R: Releases> Playback<R> {
         preload: bool,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (key, taste);
+        if !preload && self.releases.busy() && lock(&self.preloading).contains(&flight_key) {
+            self.opened.cancel(&flight_key);
+        }
         let mut previous = None;
         if let Some(mut flight) = self.opened.get(&flight_key) {
             match tokio::time::timeout(open_wait(), flight.wait()).await {
@@ -2082,9 +2128,11 @@ impl<R: Releases> Playback<R> {
             pick,
             now,
         );
+        let preloading = Arc::clone(&self.preloading);
         let mut flight = self
             .opened
             .renew(flight_key, |opened| opened.usable(now), async move {
+                let _preloading = preload.then(|| Preloading::new(&preloading, flight_key));
                 work.await.map_err(|reason| Unopened { reason, preload })
             });
         Ok(tokio::time::timeout(open_wait(), flight.wait())
@@ -2578,7 +2626,7 @@ impl<R: Releases> Playback<R> {
         let mut flight = opened.pictures.start(index, async move {
             blocking(
                 shared,
-                (crabby_media::open, SCRIPT_LIMIT),
+                (crabby_media::open, SCRIPT_LIMIT, Lane::Warm),
                 move |demuxer, cancel| {
                     crabby_media::extract_sup(demuxer, index, cancel)
                         .map_err(|error| error.to_string())
@@ -2681,13 +2729,22 @@ async fn font_names<M: Upstream>(opened: &Arc<Opened<M>>) -> Option<AttachedFont
 fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, String> {
     let shared = Arc::clone(opened);
     let held = Arc::downgrade(opened);
-    opened.attachments.start((), async move {
+    let (lane, limit) = if opened.is_claimed() {
+        (Lane::Warm, ATTACHMENT_LIMIT)
+    } else {
+        (Lane::Spare, SPARE_LIMIT)
+    };
+    let spare = matches!(lane, Lane::Spare);
+    let flight = opened.attachments.start((), async move {
         let read = blocking(
             shared,
-            (crabby_media::open_header, ATTACHMENT_LIMIT),
+            (crabby_media::open_header, limit, lane),
             |demuxer, _| Ok(Arc::new(demuxer.attachments())),
         )
         .await;
+        if spare && let Some(opened) = held.upgrade() {
+            opened.spare_attachments.store(false, Ordering::Relaxed);
+        }
         if read.is_ok() {
             tokio::spawn(async move {
                 tokio::time::sleep(ATTACHMENT_HOLD).await;
@@ -2697,7 +2754,11 @@ fn attachment_set<M: Upstream>(opened: &Arc<Opened<M>>) -> Flight<Attachments, S
             });
         }
         read
-    })
+    });
+    if spare {
+        opened.spare_attachments.store(true, Ordering::Relaxed);
+    }
+    flight
 }
 
 fn warm_fonts<M: Upstream>(opened: &Arc<Opened<M>>) {

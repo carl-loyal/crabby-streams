@@ -1709,6 +1709,44 @@ async fn spare_requests_wait_until_other_requests_are_quiet() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_queued_spare_request_gives_way_to_a_later_playback_request() {
+    let lanes = Arc::new(test_lanes(PRIORITY_LANES));
+    let url = UNUSED_LANE_URL;
+    let first = lanes.take(url, Priority::Spare).await.expect("a lane");
+    let _second = lanes.take(url, Priority::Spare).await.expect("a lane");
+    let queued = {
+        let lanes = Arc::clone(&lanes);
+        tokio::spawn(async move { lanes.take(url, Priority::Spare).await.map(drop) })
+    };
+    tokio::time::sleep(LANE_WAIT).await;
+    let playback = lanes.take(url, Priority::Playback).await.expect("a lane");
+    drop(first);
+    tokio::time::sleep(SPARE_QUIET * 2).await;
+    assert!(
+        !queued.is_finished(),
+        "a queued spare request ran while a playback request was busy"
+    );
+    drop(playback);
+    tokio::time::timeout(SPARE_QUIET * 2, queued)
+        .await
+        .expect("the spare request after a quiet time")
+        .expect("the task")
+        .expect("a lane");
+}
+
+#[tokio::test]
+async fn spare_requests_leave_the_background_lanes_free() {
+    let lanes = test_lanes(PRIORITY_LANES);
+    let url = UNUSED_LANE_URL;
+    let _first = lanes.take(url, Priority::Spare).await.expect("a lane");
+    let _second = lanes.take(url, Priority::Spare).await.expect("a lane");
+    tokio::time::timeout(LANE_WAIT, lanes.take(url, Priority::Background))
+        .await
+        .expect("a background lane next to spare requests")
+        .expect("a lane");
+}
+
 async fn serve_refusing(refusals: usize, retry_after: Duration) -> (Arc<Sockets>, String) {
     let sockets = Arc::new(Sockets::default());
     sockets.refusals.store(refusals, Ordering::SeqCst);

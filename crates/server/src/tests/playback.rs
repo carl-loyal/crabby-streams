@@ -164,6 +164,7 @@ pub struct Clips {
     always_expiring: AtomicBool,
     vanishing: AtomicBool,
     slow: AtomicBool,
+    lanes_busy: AtomicBool,
     stalled: AtomicBool,
     slow_link: AtomicBool,
     links_finished: AtomicUsize,
@@ -344,6 +345,10 @@ impl Releases for Clips {
             .lock()
             .expect("the touched releases")
             .push(found.title.clone());
+    }
+
+    fn busy(&self) -> bool {
+        self.lanes_busy.load(Ordering::SeqCst)
     }
 
     fn forget(&self, found: &Found, _: Wanted) {
@@ -1404,6 +1409,25 @@ async fn a_playback_that_joins_a_failed_preload_opens_the_release_itself() {
     let (_, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
     assert_eq!(releases.searched().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playback_does_not_wait_for_a_preload_while_the_lanes_are_busy() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.slow.store(true, Ordering::SeqCst);
+    releases.lanes_busy.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    assert!(eventually(|| releases.searches_started.load(Ordering::SeqCst) == 1).await);
+    releases.slow.store(false, Ordering::SeqCst);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(releases.searches_started.load(Ordering::SeqCst), 2);
+    assert_eq!(releases.searched().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
