@@ -511,7 +511,7 @@ where
             return Ok(());
         };
         let mut watch = rescue.map(|rescue| (Watch::new(), rescue));
-        deliver_head(sink, head, &pending, watch.as_mut()).await?;
+        deliver_head(sink, (head, &pending), &read, watch.as_mut()).await?;
     }
 }
 
@@ -560,13 +560,15 @@ async fn next_piece(copy: &mut Option<Copy>) -> Option<Bytes> {
     }
 }
 
-async fn deliver_head<S, G>(
+async fn deliver_head<R, F, S, G>(
     sink: &mut Sink,
-    head: Pending,
-    peers: &VecDeque<Pending>,
+    (head, peers): (Pending, &VecDeque<Pending>),
+    read: &R,
     mut watch: Option<&mut (Watch, &S)>,
 ) -> Result<(), Error>
 where
+    R: Fn(u64, usize, Pieces) -> F,
+    F: Future<Output = Result<(), Error>> + Send + 'static,
     S: Fn(u64, usize, Pieces) -> G,
     G: Future<Output = Result<(), Error>> + Send + 'static,
 {
@@ -584,6 +586,7 @@ where
     let mut original = Some(copy);
     let mut rescued: Option<Copy> = None;
     let mut failure = None;
+    let mut retired = false;
     while part.emitted < length {
         let event = tokio::select! {
             biased;
@@ -602,29 +605,33 @@ where
                 }
             }
             Event::Rescued(Some(piece)) => {
-                let Some(copy) = rescued.as_mut() else {
-                    continue;
-                };
-                if copy.at + piece.len() as u64 > length {
-                    rescued = None;
-                    continue;
-                }
-                part.emit(sink, &mut copy.at, piece).await?;
-                let ahead = copy.at;
-                if original
+                let overrun = rescued
                     .as_ref()
-                    .is_some_and(|original| ahead > original.at)
-                    && let Some(original) = original.take()
-                {
-                    original.progress.retire();
+                    .is_none_or(|copy| copy.at + piece.len() as u64 > length);
+                if overrun {
+                    rescued = None;
+                } else if let Some(copy) = rescued.as_mut() {
+                    part.emit(sink, &mut copy.at, piece).await?;
+                    let ahead = copy.at;
+                    if original
+                        .as_ref()
+                        .is_some_and(|original| ahead > original.at)
+                        && let Some(original) = original.take()
+                    {
+                        original.progress.retire();
+                        retired = true;
+                    }
                 }
             }
             Event::Rescued(None) => {
-                if let Some(copy) = rescued.take()
-                    && copy.progress.was_busy()
-                    && let Some((watch, _)) = watch.as_deref_mut()
-                {
-                    watch.spent = false;
+                if let Some(copy) = rescued.take() {
+                    if copy.progress.was_busy() {
+                        if let Some((watch, _)) = watch.as_deref_mut() {
+                            watch.spent = false;
+                        }
+                    } else if original.is_none() {
+                        failure = Some(copy.failure().await);
+                    }
                 }
             }
             Event::Tick => {
@@ -641,6 +648,15 @@ where
                     ));
                 }
             }
+        }
+        if retired && original.is_none() && rescued.is_none() && part.emitted < length {
+            retired = false;
+            let at = part.emitted;
+            let size = usize::try_from(length - at).map_err(|_| Error::OutOfRange)?;
+            original = Some(Copy::spawn(
+                |pieces| Task::spawn(read(start + at, size, pieces)),
+                at,
+            ));
         }
         if original.is_none() && rescued.is_none() && part.emitted < length {
             return Err(failure.unwrap_or(Error::Truncated));

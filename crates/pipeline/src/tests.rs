@@ -1240,6 +1240,10 @@ const PIECES_BEFORE_A_FAILURE: usize = 6;
 const RESCUED_IN: Duration = Duration::from_secs(4);
 const WAIT_FOR_A_RESCUE: Duration = Duration::from_secs(3);
 const LAST_PIECE_OF_A_PART: usize = 31;
+const PIECES_BEFORE_THE_STALL: usize = 16;
+const RESCUE_PIECES_BEFORE_A_FAILURE: usize = 4;
+const LONG_PART: u64 = 4 * MEBIBYTE;
+const QUICK_PIECE_DELAY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy)]
 struct Lag {
@@ -1256,6 +1260,7 @@ struct Lag {
     busy_rescues: usize,
     failing_rescue: bool,
     longer_rescue: bool,
+    rescue_fails_after: Option<usize>,
     rescues: bool,
 }
 
@@ -1273,6 +1278,7 @@ const SLOW_HEAD: Lag = Lag {
     busy_rescues: 0,
     failing_rescue: false,
     longer_rescue: false,
+    rescue_fails_after: None,
     rescues: true,
 };
 
@@ -1377,7 +1383,7 @@ impl Upstream for Lagging {
                     delay: lag.rescue,
                     record: true,
                     stall: None,
-                    fails_after: None,
+                    fails_after: lag.rescue_fails_after,
                 };
                 trickle(&pieces, lag_data(at, length), plan).await
             }
@@ -1481,7 +1487,7 @@ async fn a_long_stall_of_evenly_slow_parts_is_not_rescued() {
     let lag = Lag {
         head: EVEN_PIECE_DELAY,
         peers: EVEN_PIECE_DELAY,
-        head_stall: Some((16, LONG_STALL)),
+        head_stall: Some((PIECES_BEFORE_THE_STALL, LONG_STALL)),
         ..SLOW_HEAD
     };
     let (log, _) = run_lagging(lag).await;
@@ -1585,6 +1591,39 @@ async fn a_rescue_finishes_the_part_when_the_original_fails() {
     };
     let (log, _) = run_lagging(lag).await;
     assert_eq!(rescues(&log).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rescue_that_fails_after_it_overtook_the_original_is_read_again() {
+    let lag = Lag {
+        rescue_fails_after: Some(RESCUE_PIECES_BEFORE_A_FAILURE),
+        ..SLOW_HEAD
+    };
+    let (log, took) = run_lagging(lag).await;
+    assert_eq!(rescues(&log).len(), 1);
+    assert!(head_original(&log).is_retired());
+    let read_again = log
+        .originals
+        .lock()
+        .expect("the originals")
+        .iter()
+        .any(|(at, _)| *at > 0 && *at < LAG_PART);
+    assert!(read_again, "the rest of the head part was not read again");
+    assert!(
+        took < RESCUED_IN,
+        "the slow head part held the feed for {took:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_head_part_that_ends_within_two_seconds_is_not_rescued() {
+    let lag = Lag {
+        part: LONG_PART,
+        head: QUICK_PIECE_DELAY,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log), Vec::<u64>::new());
 }
 
 #[tokio::test(start_paused = true)]
