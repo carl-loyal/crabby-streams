@@ -1,7 +1,9 @@
 use std::fmt;
 
-use serde::de::{Error, Unexpected, Visitor};
+use serde::de::value::{MapDeserializer, SeqDeserializer};
+use serde::de::{Error, IntoDeserializer, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
 
 macro_rules! names {
     ($name:ident { $first:ident = $first_number:literal $(, $variant:ident = $number:literal)* $(,)? }) => {
@@ -231,8 +233,75 @@ fn required<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error
     Option::<bool>::deserialize(deserializer).map(|value| value.unwrap_or(true))
 }
 
+struct AnyCase(Value);
+
+impl IntoDeserializer<'_, serde_json::Error> for AnyCase {
+    type Deserializer = Self;
+
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+fn field_name(fields: &[&str], key: String) -> String {
+    fields
+        .iter()
+        .find(|field| field.eq_ignore_ascii_case(&key))
+        .map_or(key, |field| (*field).to_owned())
+}
+
+impl<'de> Deserializer<'de> for AnyCase {
+    type Error = serde_json::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.deserialize_struct("", &[], visitor)
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            Value::Null => visitor.visit_none(),
+            value => visitor.visit_some(Self(value)),
+        }
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            Value::Array(items) => {
+                visitor.visit_seq(SeqDeserializer::new(items.into_iter().map(Self)))
+            }
+            Value::Object(entries) => {
+                let entries: Map<String, Value> = entries
+                    .into_iter()
+                    .map(|(key, value)| (field_name(fields, key), value))
+                    .collect();
+                visitor.visit_map(MapDeserializer::new(
+                    entries.into_iter().map(|(key, value)| (key, Self(value))),
+                ))
+            }
+            value => value.deserialize_any(visitor),
+        }
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
+}
+
+impl<'de> Deserialize<'de> for DeviceProfile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Self::deserialize(AnyCase(value)).map_err(D::Error::custom)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
+#[serde(remote = "Self", rename_all = "PascalCase", default)]
 pub struct DeviceProfile {
     #[serde(deserialize_with = "text")]
     pub name: Option<String>,

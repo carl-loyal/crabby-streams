@@ -252,6 +252,53 @@ fn enum_numbers_read_as_jellyfin_reads_them() {
 }
 
 #[test]
+fn keys_in_any_letter_case_read_as_jellyfin_reads_them() {
+    let profile: DeviceProfile = serde_json::from_str(
+        r#"{"name": "camel", "maxStreamingBitrate": 20000000,
+            "directPlayProfiles": [{"container": "webm", "type": "Video", "videoCodec": "vp9"}],
+            "TRANSCODINGPROFILES": [{"container": "ts", "type": "Video", "videoCodec": "h264",
+                "audioCodec": "aac", "protocol": "hls", "maxAudioChannels": "2"}],
+            "codecProfiles": [{"type": "Video", "codec": "h264", "conditions": [
+                {"condition": "LessThanEqual", "property": "Width", "value": "1280",
+                 "isRequired": false}]}],
+            "subtitleProfiles": [{"format": "srt", "method": "External"}]}"#,
+    )
+    .expect("a profile");
+    assert_eq!(profile.name.as_deref(), Some("camel"));
+    assert_eq!(profile.max_streaming_bitrate, Some(20_000_000));
+    assert_eq!(profile.direct_play_profiles[0].container, "webm");
+    let transcoding = &profile.transcoding_profiles[0];
+    assert_eq!(transcoding.protocol, Protocol::Hls);
+    assert_eq!(transcoding.max_audio_channels.as_deref(), Some("2"));
+    let condition = &profile.codec_profiles[0].conditions[0];
+    assert_eq!(condition.property, Property::Width);
+    assert!(!condition.is_required);
+    assert_eq!(
+        profile.subtitle_profiles[0].method,
+        DeliveryMethod::External
+    );
+    let info = media(
+        MKV,
+        6_000_000,
+        vec![
+            video("h264", "High", 1080, Range::Sdr),
+            audio(1, "truehd", "eng", 8),
+        ],
+    );
+    let decision = decide(&info, &Request::new(&profile)).expect("playable");
+    assert_eq!(decision.method, Method::Transcode);
+    let output = decision.output.expect("an output");
+    assert_ne!(output.video, VideoPlan::Copy);
+    assert!(matches!(
+        output.audio,
+        Some((1, AudioPlan::Encode { channels: 2, .. }))
+    ));
+    let twice: DeviceProfile =
+        serde_json::from_str(r#"{"Name": "pascal", "name": "camel"}"#).expect("a profile");
+    assert!(twice.name.is_some());
+}
+
+#[test]
 fn a_compatible_file_plays_directly() {
     let info = media(
         MP4,
