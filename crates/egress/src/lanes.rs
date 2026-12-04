@@ -454,7 +454,10 @@ impl Lanes {
             Err(TryAcquireError::NoPermits) => {
                 let waiting = Waiting::new(self);
                 let mut acquire = pin!(self.permits.acquire());
-                let asked = poll_fn(|context| Poll::Ready(acquire.as_mut().poll(context))).await;
+                let asked = tokio::task::unconstrained(poll_fn(|context| {
+                    Poll::Ready(acquire.as_mut().poll(context))
+                }))
+                .await;
                 let permit = match asked {
                     Poll::Ready(permit) => permit,
                     Poll::Pending => {
@@ -539,8 +542,8 @@ impl Lanes {
                 }
                 tokio::select! {
                     biased;
-                    () = acquire_leaving(&limiters) => true,
                     _ = changed.changed() => false,
+                    () = acquire_leaving(&limiters) => true,
                 }
             };
             if let Ok(true) = tokio::time::timeout(PAUSE_CHECK_INTERVAL, granted).await {

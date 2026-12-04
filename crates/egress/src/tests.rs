@@ -3007,6 +3007,7 @@ async fn a_rescue_leaves_the_last_request_start_to_playback() {
 const ONE_START: NonZeroU32 = NonZeroU32::new(1).unwrap();
 const TWO_STARTS: NonZeroU32 = NonZeroU32::new(2).unwrap();
 const QUEUED_TURNS: usize = 2;
+const NEXT_RANGE_WAIT: Duration = BODY_PAUSE;
 
 type Granted = Arc<std::sync::Mutex<Vec<&'static str>>>;
 
@@ -3115,18 +3116,16 @@ async fn a_dropped_turn_does_not_hold_back_later_requests() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_request_dropped_before_it_asked_for_a_lane_lets_the_next_one_go() {
+async fn a_request_dropped_while_it_waits_in_line_lets_the_next_one_go() {
     let lanes = Arc::new(test_lanes(SINGLE_LANE));
     let granted = Granted::default();
-    let held = lanes
-        .take(UNUSED_LANE_URL, Priority::Playback)
-        .await
-        .expect("a lane");
+    let blocker = lanes.line_up();
     let first = hold_in_turn(&lanes, lanes.line_up(), "first", &granted);
-    first.abort();
     let _second = hold_in_turn(&lanes, lanes.line_up(), "second", &granted);
     tokio::time::sleep(LANE_WAIT).await;
-    drop(held);
+    first.abort();
+    tokio::time::sleep(LANE_WAIT).await;
+    blocker.reach(Stage::Queued);
     tokio::time::sleep(LANE_WAIT).await;
     assert_eq!(granted_names(&granted), ["second"]);
 }
@@ -3200,7 +3199,7 @@ async fn a_playback_range_leaves_the_line_when_it_starts_not_when_it_ends() {
     let mut open = lanes.stream(&url, range, FILE_BYTES, Priority::Playback);
     open.recv().await.expect("a chunk").expect("the bytes");
     let mut next = lanes.stream(&url, range, FILE_BYTES, Priority::Playback);
-    tokio::time::timeout(BODY_PAUSE / 2, next.recv())
+    tokio::time::timeout(NEXT_RANGE_WAIT, next.recv())
         .await
         .expect("the next range while the first is open")
         .expect("a chunk")

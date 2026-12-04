@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank(u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +52,6 @@ impl Line {
     pub(crate) fn join_at(self: &Arc<Self>, rank: Rank) -> Turn {
         let key = (rank.0, self.next_entry.fetch_add(1, Ordering::SeqCst));
         self.entries().insert(key, Stage::Lane);
-        self.tell();
         Turn {
             line: Arc::clone(self),
             key,
