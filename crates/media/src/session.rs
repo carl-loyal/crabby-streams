@@ -57,7 +57,12 @@ struct Written {
 
 impl Written {
     fn expected_length(&self) -> usize {
-        let largest = self.recent_lengths.iter().copied().max().unwrap_or(0);
+        let largest = self
+            .recent_lengths
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or_default();
         largest.saturating_add(largest / HEADROOM_DIVISOR)
     }
 }

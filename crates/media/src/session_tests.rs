@@ -580,6 +580,9 @@ fn the_decision_and_the_plan_use_the_hardware_encoders_that_open() {
 const MUXER_CHUNK_BYTES: usize = 64 * 1024;
 const SEGMENT_BYTES: usize = 1_000_000;
 const SLIGHTLY_MORE_BYTES: usize = 700;
+const DOUBLED: usize = 2;
+const SMALL_SEGMENT_BYTES: usize = 100_000;
+const RECENT_TAKES: usize = 4;
 
 fn write_segment(sink: &Sink, length: usize) {
     let mut writer = sink.clone();
@@ -614,7 +617,7 @@ fn a_slightly_larger_segment_fits_without_a_bigger_buffer() {
         SEGMENT_BYTES + SLIGHTLY_MORE_BYTES - MUXER_CHUNK_BYTES,
     );
     assert_eq!(sink.capacity(), reserved);
-    assert!(reserved < 2 * SEGMENT_BYTES);
+    assert!(reserved < DOUBLED * SEGMENT_BYTES);
 }
 
 #[test]
@@ -624,6 +627,22 @@ fn a_take_with_nothing_written_reserves_no_buffer() {
     drop(sink.take());
     assert!(sink.take().is_empty());
     assert_eq!(sink.capacity(), 0);
+    write_segment(&sink, MUXER_CHUNK_BYTES);
+    assert!(sink.capacity() >= SEGMENT_BYTES);
+}
+
+#[test]
+fn a_large_segment_stops_sizing_the_buffer_after_four_smaller_ones() {
+    let sink = Sink::default();
+    write_segment(&sink, SEGMENT_BYTES);
+    drop(sink.take());
+    for _ in 0..RECENT_TAKES {
+        write_segment(&sink, SMALL_SEGMENT_BYTES);
+        drop(sink.take());
+    }
+    write_segment(&sink, MUXER_CHUNK_BYTES);
+    assert!(sink.capacity() < SEGMENT_BYTES);
+    assert!(sink.capacity() >= SMALL_SEGMENT_BYTES);
 }
 
 const BOX_HEADER_BYTES: usize = 8;
