@@ -154,6 +154,54 @@ fn profiles_read_as_jellyfin_sends_them() {
 }
 
 #[test]
+fn numbers_and_flags_in_text_fields_read_as_jellyfin_reads_them() {
+    let profile: DeviceProfile = serde_json::from_str(
+        r#"{"Name": null, "MaxStreamingBitrate": 20000000,
+            "DirectPlayProfiles": [{"Container": "mp4", "Type": "Video", "VideoCodec": "h264"}],
+            "TranscodingProfiles": [{"Container": "ts", "Type": "Video", "VideoCodec": "h264",
+                "AudioCodec": "aac", "Context": "Streaming", "Protocol": "hls",
+                "MaxAudioChannels": 6, "MinSegments": 1, "BreakOnNonKeyFrames": true}],
+            "CodecProfiles": [{"Type": "Video", "Codec": "h264", "Conditions": [
+                {"Condition": "LessThanEqual", "Property": "Width", "Value": 3840},
+                {"Condition": "Equals", "Property": "IsAnamorphic", "Value": false, "IsRequired": false}]}]}"#,
+    )
+    .expect("a profile");
+    assert_eq!(profile.name, None);
+    assert_eq!(
+        profile.transcoding_profiles[0]
+            .max_audio_channels
+            .as_deref(),
+        Some("6")
+    );
+    let conditions = &profile.codec_profiles[0].conditions;
+    assert_eq!(conditions[0].value.as_deref(), Some("3840"));
+    assert_eq!(conditions[1].value.as_deref(), Some("false"));
+    let info = media(
+        MKV,
+        6_000_000,
+        vec![
+            video("h264", "High", 1080, Range::Sdr),
+            audio(1, "truehd", "eng", 8),
+        ],
+    );
+    let decision = decide(&info, &Request::new(&profile)).expect("playable");
+    assert_eq!(decision.method, Method::Transcode);
+    let output = decision.output.expect("an output");
+    assert_eq!(output.video, VideoPlan::Copy);
+    assert!(matches!(
+        output.audio,
+        Some((
+            1,
+            AudioPlan::Encode {
+                codec: AudioCodec::Aac,
+                channels: 6,
+                ..
+            }
+        ))
+    ));
+}
+
+#[test]
 fn a_compatible_file_plays_directly() {
     let info = media(
         MP4,

@@ -149,6 +149,60 @@ impl<'de> Visitor<'de> for Lenient {
     }
 }
 
+struct Text;
+
+impl<'de> Visitor<'de> for Text {
+    type Value = Option<String>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a text, a number or a boolean")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Some(value.to_owned()))
+    }
+
+    fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(Some(value))
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(Some(value.to_string()))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(Some(value.to_string()))
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(Some(value.to_string()))
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(Some(value.to_string()))
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    deserializer.deserialize_any(Text)
+}
+
+fn text_or_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    text(deserializer).map(Option::unwrap_or_default)
+}
+
 fn amount<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
     deserializer.deserialize_any(Lenient)
 }
@@ -168,6 +222,7 @@ fn required<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct DeviceProfile {
+    #[serde(deserialize_with = "text")]
     pub name: Option<String>,
     #[serde(deserialize_with = "amount")]
     pub max_streaming_bitrate: Option<u64>,
@@ -186,9 +241,11 @@ pub struct DeviceProfile {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct DirectPlayProfile {
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "text_or_empty")]
     pub container: String,
+    #[serde(deserialize_with = "text")]
     pub audio_codec: Option<String>,
+    #[serde(deserialize_with = "text")]
     pub video_codec: Option<String>,
     #[serde(rename = "Type")]
     pub kind: ProfileType,
@@ -197,18 +254,19 @@ pub struct DirectPlayProfile {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct TranscodingProfile {
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "text_or_empty")]
     pub container: String,
     #[serde(rename = "Type")]
     pub kind: ProfileType,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "text_or_empty")]
     pub video_codec: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "text_or_empty")]
     pub audio_codec: String,
     pub protocol: Protocol,
     pub context: Context,
     #[serde(deserialize_with = "nullable")]
     pub enable_subtitles_in_manifest: bool,
+    #[serde(deserialize_with = "text")]
     pub max_audio_channels: Option<String>,
     #[serde(deserialize_with = "small")]
     pub min_segments: u32,
@@ -226,6 +284,7 @@ pub struct ContainerProfile {
     pub kind: ProfileType,
     #[serde(deserialize_with = "nullable")]
     pub conditions: Vec<ProfileCondition>,
+    #[serde(deserialize_with = "text")]
     pub container: Option<String>,
 }
 
@@ -238,7 +297,9 @@ pub struct CodecProfile {
     pub conditions: Vec<ProfileCondition>,
     #[serde(deserialize_with = "nullable")]
     pub apply_conditions: Vec<ProfileCondition>,
+    #[serde(deserialize_with = "text")]
     pub codec: Option<String>,
+    #[serde(deserialize_with = "text")]
     pub container: Option<String>,
 }
 
@@ -247,6 +308,7 @@ pub struct CodecProfile {
 pub struct ProfileCondition {
     pub condition: ConditionType,
     pub property: Property,
+    #[serde(deserialize_with = "text")]
     pub value: Option<String>,
     #[serde(deserialize_with = "required")]
     pub is_required: bool,
@@ -266,9 +328,12 @@ impl Default for ProfileCondition {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct SubtitleProfile {
+    #[serde(deserialize_with = "text")]
     pub format: Option<String>,
     pub method: DeliveryMethod,
+    #[serde(deserialize_with = "text")]
     pub language: Option<String>,
+    #[serde(deserialize_with = "text")]
     pub container: Option<String>,
 }
 
