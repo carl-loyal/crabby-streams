@@ -3,6 +3,7 @@
 mod app;
 mod browse;
 mod browser;
+mod cors;
 mod external;
 mod ids;
 mod images;
@@ -342,6 +343,7 @@ fn router<B: Backend>(app: App<B>) -> Router {
         .post("/link/revoke", link::revoke::<Transport<B>>)
         .post("/link/logout", link::logout::<Transport<B>>)
         .finish(app)
+        .layer(axum::middleware::from_fn(cors::cors))
 }
 
 async fn stopped(mut stop: watch::Receiver<bool>) {

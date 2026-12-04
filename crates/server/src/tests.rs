@@ -1169,6 +1169,116 @@ async fn jellyfin_desktop_finds_the_server_before_the_web_login() {
     assert_eq!(location(&page), public_login());
 }
 
+const CLIENT_ORIGIN: &str = "http://tauri.localhost";
+const ASKED_HEADERS: &str = "authorization, content-type";
+
+fn preflight(path: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::OPTIONS)
+        .uri(path)
+        .header(header::ORIGIN, CLIENT_ORIGIN)
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, ASKED_HEADERS)
+        .body(Body::empty())
+        .expect("a request")
+}
+
+fn from_origin(mut request: Request<Body>) -> Request<Body> {
+    request.headers_mut().insert(
+        header::ORIGIN,
+        header::HeaderValue::from_static(CLIENT_ORIGIN),
+    );
+    request
+}
+
+fn any_origin(response: &Response) -> bool {
+    response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_some_and(|value| value == "*")
+}
+
+#[tokio::test]
+async fn a_client_on_another_origin_passes_the_preflight_and_reads_the_api() {
+    let harness = Harness::new().await;
+    for path in [
+        "/Items/0123456789abcdef0123456789abcdef/PlaybackInfo",
+        "/Users/AuthenticateWithQuickConnect",
+        "/System/Info/Public",
+        "/Not/A/Jellyfin/Path",
+    ] {
+        let response = harness.send(preflight(path)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path}");
+        assert!(any_origin(&response), "{path}");
+        let headers = response.headers();
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_METHODS], "POST");
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_HEADERS], ASKED_HEADERS);
+        assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    }
+    let token = harness.token("other-origin").await;
+    let views = harness
+        .send(from_origin(signed(
+            "GET",
+            "/UserViews",
+            &web_header(&token, "other-origin"),
+            Body::empty(),
+        )))
+        .await;
+    assert_eq!(views.status(), StatusCode::OK);
+    assert!(any_origin(&views));
+    assert!(
+        !views
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+    );
+    let refused = harness
+        .send(from_origin(
+            Request::get("/UserViews")
+                .body(Body::empty())
+                .expect("a request"),
+        ))
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(any_origin(&refused));
+    let public = harness
+        .send(from_origin(
+            Request::get("/System/Info/Public")
+                .body(Body::empty())
+                .expect("a request"),
+        ))
+        .await;
+    assert_eq!(public.status(), StatusCode::OK);
+    assert!(any_origin(&public));
+}
+
+#[tokio::test]
+async fn the_link_helper_does_not_answer_other_origins() {
+    let harness = Harness::new().await;
+    for path in ["/link", "/link/revoke", "/LINK/Revoke", "/link/web/token"] {
+        let response = harness.send(preflight(path)).await;
+        assert_ne!(response.status(), StatusCode::NO_CONTENT, "{path}");
+        assert!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "{path}"
+        );
+    }
+    let home = harness
+        .send(from_origin(
+            Request::get("/link")
+                .body(Body::empty())
+                .expect("a request"),
+        ))
+        .await;
+    assert!(
+        home.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn an_android_web_view_keeps_the_quick_connect_login() {
     let harness = Harness::new().await;
