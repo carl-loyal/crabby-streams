@@ -8,10 +8,11 @@ use crabby_media::Segment;
 use tokio::runtime::Handle;
 
 use crabby_config::media;
+use crabby_egress::{Lanes, Persona, Priority};
 
 use crate::upstream::{
-    LARGEST_PART_BYTES, NO_RESCUE, Pieces, Progress, Rate, WINDOW_SLACK_BYTES, largest_part,
-    ordered, part_end, ramped,
+    Cdn, LARGEST_PART_BYTES, NO_RESCUE, Pieces, Progress, Rate, WINDOW_SLACK_BYTES, largest_part,
+    line_up, ordered, part_end, ramped,
 };
 use crate::window::Parts;
 use crate::{
@@ -1310,6 +1311,7 @@ impl Drop for Alive {
 struct Lagging {
     lag: Lag,
     log: Arc<LagLog>,
+    lanes: Lanes,
 }
 
 struct Pacing {
@@ -1395,6 +1397,7 @@ impl Upstream for Lagging {
             |at, _| Ok(at + lag.part),
             |at, length, pieces| {
                 let log = Arc::clone(&self.log);
+                drop(line_up(&self.lanes, pieces.progress()));
                 async move {
                     let _alive = Alive::new(&log);
                     log.originals
@@ -1426,6 +1429,7 @@ fn lagging(lag: Lag) -> (Arc<Lagging>, Arc<LagLog>) {
     let upstream = Arc::new(Lagging {
         lag,
         log: Arc::clone(&log),
+        lanes: Lanes::new(Persona::Browser, SINGLE_LANE).expect("make the lanes"),
     });
     (upstream, log)
 }
@@ -1607,8 +1611,16 @@ async fn a_rescue_that_fails_after_it_overtook_the_original_is_read_again() {
         .lock()
         .expect("the originals")
         .iter()
-        .any(|(at, _)| *at > 0 && *at < LAG_PART);
-    assert!(read_again, "the rest of the head part was not read again");
+        .find(|(at, _)| *at > 0 && *at < LAG_PART)
+        .map(|(_, progress)| progress.rank());
+    let Some(rank) = read_again else {
+        panic!("the rest of the head part was not read again");
+    };
+    assert_eq!(
+        rank,
+        head_original(&log).rank(),
+        "the read-again of the head part lost the head's place in line"
+    );
     assert!(
         took < RESCUED_IN,
         "the slow head part held the feed for {took:?}"
@@ -1643,4 +1655,44 @@ async fn dropping_a_feed_during_a_rescue_stops_both_reads() {
     let started = log.started.load(Ordering::SeqCst);
     let ended = log.ended.load(Ordering::SeqCst);
     assert_eq!(started, ended, "{started} reads started, {ended} ended");
+}
+
+const SINGLE_LANE: usize = 1;
+const CDN_TEST_URL: &str = "https://cdn.invalid/file";
+const CDN_TEST_PART: usize = 1024;
+
+fn cdn_for_line_tests() -> (Arc<Lanes>, Cdn) {
+    let lanes = Arc::new(Lanes::new(Persona::Browser, SINGLE_LANE).expect("make the lanes"));
+    let cdn = Cdn::new(Arc::clone(&lanes), CDN_TEST_URL, LAG_FILE as u64);
+    (lanes, cdn)
+}
+
+fn unread_pieces() -> Pieces {
+    let (sender, _) = tokio::sync::mpsc::unbounded_channel();
+    Pieces::new(sender)
+}
+
+#[tokio::test]
+async fn a_playback_part_lines_up_for_a_lane_when_it_is_made_not_when_it_runs() {
+    let (lanes, cdn) = cdn_for_line_tests();
+    let part = cdn
+        .clone()
+        .part(0, CDN_TEST_PART, unread_pieces(), Priority::Playback);
+    assert_eq!(lanes.turns_in_line(), 1);
+    drop(part);
+    assert_eq!(lanes.turns_in_line(), 0);
+    let background = cdn.part(0, CDN_TEST_PART, unread_pieces(), Priority::Background);
+    assert_eq!(lanes.turns_in_line(), 0);
+    drop(background);
+}
+
+#[tokio::test]
+async fn a_part_read_again_lines_up_with_the_rank_it_had() {
+    let (lanes, cdn) = cdn_for_line_tests();
+    let rank = lanes.line_up().rank();
+    let _later = lanes.line_up();
+    let pieces = unread_pieces();
+    pieces.progress().keep_rank(rank);
+    let _part = cdn.part(0, CDN_TEST_PART, pieces, Priority::Playback);
+    assert_eq!(lanes.lowest_rank_in_line(), Some(rank));
 }

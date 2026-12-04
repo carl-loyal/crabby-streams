@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -9,7 +9,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use bytes::Bytes;
 use crabby_config::media;
-use crabby_egress::{Lanes, Priority};
+use crabby_egress::{Lanes, Priority, Rank, Turn};
 use crabby_usenet::{Connect, Media, Pool};
 
 use crate::Error;
@@ -58,6 +58,7 @@ pub(crate) struct Progress {
     own: Mutex<Own>,
     retire: Arc<AtomicBool>,
     busy: AtomicBool,
+    rank: OnceLock<Rank>,
 }
 
 impl Progress {
@@ -93,6 +94,22 @@ impl Progress {
     fn was_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
     }
+
+    pub(crate) fn rank(&self) -> Option<Rank> {
+        self.rank.get().copied()
+    }
+
+    pub(crate) fn keep_rank(&self, rank: Rank) {
+        let _ = self.rank.set(rank);
+    }
+}
+
+pub(crate) fn line_up(lanes: &Lanes, progress: &Progress) -> Turn {
+    let turn = progress
+        .rank()
+        .map_or_else(|| lanes.line_up(), |rank| lanes.line_up_at(rank));
+    progress.keep_rank(turn.rank());
+    turn
 }
 
 #[derive(Clone, Debug)]
@@ -171,12 +188,12 @@ impl Cdn {
         (pieces, owner): (&Pieces, Option<&Owner>),
         at: &mut u64,
         end: u64,
-        priority: Priority,
+        (priority, turn): (Priority, Option<Turn>),
     ) -> Result<(), Error> {
         let retire = Arc::clone(&pieces.progress().retire);
         let received =
             self.lanes
-                .stream_retiring(&self.url, (*at, end), self.size, priority, retire, None);
+                .stream_retiring(&self.url, (*at, end), self.size, priority, retire, turn);
         self.receive(received, (pieces, owner), at).await
     }
 
@@ -221,17 +238,30 @@ impl Cdn {
         self.receive(received, (&pieces, None), &mut at).await
     }
 
-    async fn part(
+    pub(crate) fn part(
         self,
         start: u64,
         length: usize,
         pieces: Pieces,
         priority: Priority,
+    ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        let turn =
+            (priority == Priority::Playback).then(|| line_up(&self.lanes, pieces.progress()));
+        self.read_part(start, length, pieces, (priority, turn))
+    }
+
+    async fn read_part(
+        self,
+        start: u64,
+        length: usize,
+        pieces: Pieces,
+        (priority, mut turn): (Priority, Option<Turn>),
     ) -> Result<(), Error> {
         let end = start.saturating_add(length as u64);
         let mut at = start;
         let mut owner = match self.inflight.part(start, end, priority) {
             Part::Follow(shared) => {
+                drop(turn.take());
                 at = shared.follow(start, end, &pieces).await?;
                 None
             }
@@ -240,8 +270,11 @@ impl Cdn {
         let mut failures = 0;
         while at < end {
             let before = at;
+            let next = turn.take().or_else(|| {
+                (priority == Priority::Playback).then(|| line_up(&self.lanes, pieces.progress()))
+            });
             let result = self
-                .range((&pieces, owner.as_ref()), &mut at, end, priority)
+                .range((&pieces, owner.as_ref()), &mut at, end, (priority, next))
                 .await;
             if at < end {
                 owner = None;
@@ -431,12 +464,15 @@ struct Copy {
 }
 
 impl Copy {
-    fn spawn<W>(work: W, at: u64) -> Self
+    fn spawn<W>(work: W, at: u64, rank: Option<Rank>) -> Self
     where
         W: FnOnce(Pieces) -> Task<Result<(), Error>>,
     {
         let (sender, pieces) = mpsc::unbounded_channel();
         let progress = Arc::new(Progress::default());
+        if let Some(rank) = rank {
+            progress.keep_rank(rank);
+        }
         let task = work(Pieces {
             sender,
             progress: Arc::clone(&progress),
@@ -503,7 +539,7 @@ where
                 reservation,
                 start,
                 length,
-                copy: Copy::spawn(|pieces| Task::spawn(read(start, size, pieces)), 0),
+                copy: Copy::spawn(|pieces| Task::spawn(read(start, size, pieces)), 0, None),
             });
             next = stop;
         }
@@ -583,6 +619,7 @@ where
         length,
         emitted: 0,
     };
+    let rank = copy.progress.rank();
     let mut original = Some(copy);
     let mut rescued: Option<Copy> = None;
     let mut failure = None;
@@ -645,6 +682,7 @@ where
                     rescued = Some(Copy::spawn(
                         |pieces| Task::spawn(rescue(start + at, size, pieces)),
                         at,
+                        None,
                     ));
                 }
             }
@@ -656,6 +694,7 @@ where
             original = Some(Copy::spawn(
                 |pieces| Task::spawn(read(start + at, size, pieces)),
                 at,
+                rank,
             ));
         }
         if original.is_none() && rescued.is_none() && part.emitted < length {
