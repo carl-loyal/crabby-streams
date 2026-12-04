@@ -196,7 +196,8 @@ mod tests {
         owner.publish(&piece(1));
         let shared = followed(inflight.part(START, END, Priority::Playback));
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let following = tokio::spawn(async move { shared.follow(START, END, &sender).await });
+        let following =
+            tokio::spawn(async move { shared.follow(START, END, &Pieces::new(sender)).await });
         tokio::time::sleep(WAIT).await;
         owner.publish(&piece(2));
         owner.publish(&piece(3));
@@ -253,7 +254,7 @@ mod tests {
         drop(playback);
         assert_eq!(
             follower
-                .follow(START, END, &sender)
+                .follow(START, END, &Pieces::new(sender))
                 .await
                 .expect("a follow"),
             START + PIECE as u64
@@ -299,7 +300,8 @@ mod tests {
         owner.publish(&piece(1));
         let shared = followed(inflight.part(START, END, Priority::Playback));
         let (sender, _receiver) = mpsc::unbounded_channel();
-        let following = tokio::spawn(async move { shared.follow(START, END, &sender).await });
+        let following =
+            tokio::spawn(async move { shared.follow(START, END, &Pieces::new(sender)).await });
         tokio::time::sleep(WAIT).await;
         drop(owner);
         assert_eq!(
@@ -318,7 +320,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         assert_eq!(
             shared
-                .follow(START, START + 150, &sender)
+                .follow(START, START + 150, &Pieces::new(sender))
                 .await
                 .expect("a follow"),
             START + 150

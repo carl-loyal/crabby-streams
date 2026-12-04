@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 use bytes::Bytes;
 use crabby_config::media;
@@ -15,7 +15,7 @@ use crabby_usenet::{Connect, Media, Pool};
 use crate::Error;
 use crate::inflight::{Inflight, Owner, Part};
 use crate::stop::Task;
-use crate::window::{Parts, Sink, Upstream};
+use crate::window::{Parts, Reservation, Sink, Upstream};
 
 const MAX_FAILED_ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -30,6 +30,94 @@ pub(crate) const LARGEST_PART_BYTES: u64 = 6 * PART_SIZE_STEP;
 pub(crate) const WINDOW_SLACK_BYTES: u64 = 8 * PART_SIZE_STEP;
 const SLOW_START_DIVISOR: u64 = 2;
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
+const RESCUE_CHECK: Duration = Duration::from_millis(250);
+const RESCUE_RATE_WINDOW: Duration = Duration::from_secs(1);
+const RESCUE_SAMPLES: usize = 8;
+const HEAD_WARMUP: Duration = Duration::from_millis(1500);
+const LAG_FACTOR: u64 = 4;
+const SMALLEST_RESCUED_REST: u64 = 1024 * 1024;
+const LONGEST_HEAD_LAG_SECONDS: u64 = 2;
+const SMALLEST_PEER_SAMPLE: u64 = 1024 * 1024;
+const SHORTEST_PEER_SPAN: Duration = Duration::from_millis(100);
+const RESCUE_CONFIRMATIONS: u32 = 2;
+
+fn per_second(bytes: u64, elapsed: Duration) -> u64 {
+    let nanos = elapsed.as_nanos().max(1);
+    u64::try_from(u128::from(bytes) * NANOS_PER_SECOND / nanos).unwrap_or(u64::MAX)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Own {
+    bytes: u64,
+    first: Option<Instant>,
+    last: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Progress {
+    own: Mutex<Own>,
+    retire: Arc<AtomicBool>,
+    busy: AtomicBool,
+}
+
+impl Progress {
+    fn lock(&self) -> MutexGuard<'_, Own> {
+        self.own.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn record(&self, bytes: u64) {
+        let now = Instant::now();
+        let mut own = self.lock();
+        own.bytes += bytes;
+        own.first.get_or_insert(now);
+        own.last = Some(now);
+    }
+
+    fn own(&self) -> Own {
+        *self.lock()
+    }
+
+    pub(crate) fn retire(&self) {
+        self.retire.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retire.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn mark_busy(&self) {
+        self.busy.store(true, Ordering::SeqCst);
+    }
+
+    fn was_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Pieces {
+    sender: mpsc::UnboundedSender<Bytes>,
+    progress: Arc<Progress>,
+}
+
+impl Pieces {
+    #[cfg(test)]
+    pub(crate) fn new(sender: mpsc::UnboundedSender<Bytes>) -> Self {
+        Self {
+            sender,
+            progress: Arc::default(),
+        }
+    }
+
+    pub(crate) fn send(&self, data: Bytes) -> Result<(), mpsc::error::SendError<Bytes>> {
+        self.sender.send(data)
+    }
+
+    pub(crate) fn progress(&self) -> &Arc<Progress> {
+        &self.progress
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Rate(AtomicU64);
@@ -85,16 +173,33 @@ impl Cdn {
         end: u64,
         priority: Priority,
     ) -> Result<(), Error> {
-        let mut received = self
-            .lanes
-            .stream(&self.url, (*at, end), self.size, priority);
+        let retire = Arc::clone(&pieces.progress().retire);
+        let received =
+            self.lanes
+                .stream_retiring(&self.url, (*at, end), self.size, priority, retire);
+        self.receive(received, (pieces, owner), at).await
+    }
+
+    async fn receive(
+        &self,
+        mut received: crabby_egress::Received,
+        (pieces, owner): (&Pieces, Option<&Owner>),
+        at: &mut u64,
+    ) -> Result<(), Error> {
         let mut first = None;
         let mut bytes = 0;
         while let Some(data) = received.recv().await {
-            let data = data?;
+            let data = match data {
+                Err(crabby_egress::Error::Busy) => {
+                    pieces.progress().mark_busy();
+                    return Ok(());
+                }
+                other => other?,
+            };
             first.get_or_insert_with(Instant::now);
             bytes += data.len() as u64;
             *at += data.len() as u64;
+            pieces.progress().record(data.len() as u64);
             if let Some(owner) = owner {
                 owner.publish(&data);
             }
@@ -104,6 +209,16 @@ impl Cdn {
             self.rate.record(bytes, first.elapsed());
         }
         Ok(())
+    }
+
+    async fn rescue(self, start: u64, length: usize, pieces: Pieces) -> Result<(), Error> {
+        let end = start.saturating_add(length as u64);
+        let retire = Arc::clone(&pieces.progress().retire);
+        let received = self
+            .lanes
+            .rescue(&self.url, (start, end), self.size, retire);
+        let mut at = start;
+        self.receive(received, (&pieces, None), &mut at).await
     }
 
     async fn part(
@@ -224,12 +339,16 @@ impl Upstream for Cdn {
                 held_back,
             )
         };
+        let rescue = |at, length, pieces| self.clone().rescue(at, length, pieces);
         ramped(
             sink,
             (first_end, end),
             parallel,
             |at, delivered| Ok(part_end(start, (at, delivered), window, (parts, largest()))),
-            |at, length, pieces| self.clone().part(at, length, pieces, priority),
+            (
+                |at, length, pieces| self.clone().part(at, length, pieces, priority),
+                (priority == Priority::Playback).then_some(&rescue),
+            ),
         )
         .await
     }
@@ -269,48 +388,97 @@ impl<C: Connect> Upstream for Nntp<C> {
                     pieces.send(data).map_err(|_| Error::Stopped)
                 }
             },
+            NO_RESCUE,
         )
         .await
     }
 }
 
-pub(crate) type Pieces = mpsc::UnboundedSender<Bytes>;
+pub(crate) type NoRescue = fn(u64, usize, Pieces) -> std::future::Ready<Result<(), Error>>;
+pub(crate) const NO_RESCUE: Option<&NoRescue> = None;
 
-pub(crate) async fn ramped<B, R, F>(
+pub(crate) async fn ramped<B, R, F, S, G>(
     sink: &mut Sink,
     (first_end, end): (u64, u64),
     parallel: usize,
     boundary: B,
-    read: R,
+    (read, rescue): (R, Option<&S>),
 ) -> Result<(), Error>
 where
     B: Fn(u64, u64) -> Result<u64, Error>,
     R: Fn(u64, usize, Pieces) -> F,
     F: Future<Output = Result<(), Error>> + Send + 'static,
+    S: Fn(u64, usize, Pieces) -> G,
+    G: Future<Output = Result<(), Error>> + Send + 'static,
 {
     let start = sink.offset();
     let unread_before = sink.unread();
-    ordered(sink, first_end, 1, |_, _| Ok(first_end), &read).await?;
+    ordered(sink, first_end, 1, |_, _| Ok(first_end), &read, None::<&S>).await?;
     if sink.offset() >= end {
         return Ok(());
     }
     let first_part_left = first_end.saturating_sub(start) / RAMP_UNREAD_DIVISOR;
     sink.unread_at_most(unread_before.saturating_add(first_part_left))
         .await?;
-    ordered(sink, end, parallel, boundary, read).await
+    ordered(sink, end, parallel, boundary, read, rescue).await
 }
 
-pub(crate) async fn ordered<B, R, F>(
+struct Copy {
+    task: Task<Result<(), Error>>,
+    pieces: mpsc::UnboundedReceiver<Bytes>,
+    progress: Arc<Progress>,
+    at: u64,
+}
+
+impl Copy {
+    fn spawn<W>(work: W, at: u64) -> Self
+    where
+        W: FnOnce(Pieces) -> Task<Result<(), Error>>,
+    {
+        let (sender, pieces) = mpsc::unbounded_channel();
+        let progress = Arc::new(Progress::default());
+        let task = work(Pieces {
+            sender,
+            progress: Arc::clone(&progress),
+        });
+        Self {
+            task,
+            pieces,
+            progress,
+            at,
+        }
+    }
+
+    async fn failure(self) -> Error {
+        match self.task.join().await {
+            None => Error::Upstream("a read task failed".to_owned()),
+            Some(Err(error)) => error,
+            Some(Ok(())) => Error::Truncated,
+        }
+    }
+}
+
+struct Pending {
+    reservation: Reservation,
+    start: u64,
+    length: u64,
+    copy: Copy,
+}
+
+pub(crate) async fn ordered<B, R, F, S, G>(
     sink: &mut Sink,
     end: u64,
     parallel: usize,
     boundary: B,
     read: R,
+    rescue: Option<&S>,
 ) -> Result<(), Error>
 where
     B: Fn(u64, u64) -> Result<u64, Error>,
     R: Fn(u64, usize, Pieces) -> F,
     F: Future<Output = Result<(), Error>> + Send + 'static,
+    S: Fn(u64, usize, Pieces) -> G,
+    G: Future<Output = Result<(), Error>> + Send + 'static,
 {
     let parallel = parallel.max(1);
     let mut pending = VecDeque::with_capacity(parallel);
@@ -330,43 +498,235 @@ where
                 break;
             };
             let size = usize::try_from(length).map_err(|_| Error::OutOfRange)?;
-            let (sender, receiver) = mpsc::unbounded_channel();
-            pending.push_back((
+            let start = next;
+            pending.push_back(Pending {
                 reservation,
+                start,
                 length,
-                Task::spawn(read(next, size, sender)),
-                receiver,
-            ));
+                copy: Copy::spawn(|pieces| Task::spawn(read(start, size, pieces)), 0),
+            });
             next = stop;
         }
-        let Some((reservation, length, task, mut pieces)) = pending.pop_front() else {
+        let Some(head) = pending.pop_front() else {
             return Ok(());
         };
-        let mut reservation = Some(reservation);
-        let mut received = 0u64;
-        while received < length {
-            let Some(piece) = pieces.recv().await else {
-                task.join()
-                    .await
-                    .ok_or_else(|| Error::Upstream("a read task failed".to_owned()))??;
-                return Err(Error::Truncated);
-            };
-            if piece.is_empty() {
-                continue;
+        let mut watch = rescue.map(|rescue| (Watch::new(), rescue));
+        deliver_head(sink, head, &pending, watch.as_mut()).await?;
+    }
+}
+
+struct Head {
+    reservation: Option<Reservation>,
+    length: u64,
+    emitted: u64,
+}
+
+impl Head {
+    async fn emit(&mut self, sink: &mut Sink, at: &mut u64, piece: Bytes) -> Result<(), Error> {
+        let from = *at;
+        *at += piece.len() as u64;
+        if *at > self.length {
+            return Err(Error::Truncated);
+        }
+        if *at <= self.emitted {
+            return Ok(());
+        }
+        let skipped = usize::try_from(self.emitted.checked_sub(from).ok_or(Error::Layout)?)
+            .map_err(|_| Error::OutOfRange)?;
+        let piece = piece.slice(skipped..);
+        self.emitted += piece.len() as u64;
+        let share = if self.emitted == self.length {
+            self.reservation.take()
+        } else {
+            self.reservation
+                .as_mut()
+                .and_then(|whole| whole.split(piece.len() as u64))
+        }
+        .ok_or(Error::OutOfRange)?;
+        sink.send(share, piece).await
+    }
+}
+
+enum Event {
+    Original(Option<Bytes>),
+    Rescued(Option<Bytes>),
+    Tick,
+}
+
+async fn next_piece(copy: &mut Option<Copy>) -> Option<Bytes> {
+    match copy {
+        Some(copy) => copy.pieces.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn deliver_head<S, G>(
+    sink: &mut Sink,
+    head: Pending,
+    peers: &VecDeque<Pending>,
+    mut watch: Option<&mut (Watch, &S)>,
+) -> Result<(), Error>
+where
+    S: Fn(u64, usize, Pieces) -> G,
+    G: Future<Output = Result<(), Error>> + Send + 'static,
+{
+    let Pending {
+        reservation,
+        start,
+        length,
+        copy,
+    } = head;
+    let mut part = Head {
+        reservation: Some(reservation),
+        length,
+        emitted: 0,
+    };
+    let mut original = Some(copy);
+    let mut rescued: Option<Copy> = None;
+    let mut failure = None;
+    while part.emitted < length {
+        let event = tokio::select! {
+            biased;
+            piece = next_piece(&mut original) => Event::Original(piece),
+            piece = next_piece(&mut rescued) => Event::Rescued(piece),
+            () = Watch::tick(watch.as_deref_mut()) => Event::Tick,
+        };
+        match event {
+            Event::Original(Some(piece)) => {
+                let copy = original.as_mut().ok_or(Error::Layout)?;
+                part.emit(sink, &mut copy.at, piece).await?;
             }
-            received += piece.len() as u64;
-            if received > length {
-                return Err(Error::Truncated);
+            Event::Original(None) => {
+                if let Some(copy) = original.take() {
+                    failure = Some(copy.failure().await);
+                }
             }
-            let share = if received == length {
-                reservation.take()
-            } else {
-                reservation
-                    .as_mut()
-                    .and_then(|whole| whole.split(piece.len() as u64))
+            Event::Rescued(Some(piece)) => {
+                let Some(copy) = rescued.as_mut() else {
+                    continue;
+                };
+                if copy.at + piece.len() as u64 > length {
+                    rescued = None;
+                    continue;
+                }
+                part.emit(sink, &mut copy.at, piece).await?;
+                let ahead = copy.at;
+                if original
+                    .as_ref()
+                    .is_some_and(|original| ahead > original.at)
+                    && let Some(original) = original.take()
+                {
+                    original.progress.retire();
+                }
             }
-            .ok_or(Error::OutOfRange)?;
-            sink.send(share, piece).await?;
+            Event::Rescued(None) => {
+                if let Some(copy) = rescued.take()
+                    && copy.progress.was_busy()
+                    && let Some((watch, _)) = watch.as_deref_mut()
+                {
+                    watch.spent = false;
+                }
+            }
+            Event::Tick => {
+                if let (Some((watch, rescue)), Some(copy)) =
+                    (watch.as_deref_mut(), original.as_ref())
+                    && watch.wants_rescue(&copy.progress.own(), peers, length - part.emitted)
+                {
+                    watch.spent = true;
+                    let at = part.emitted;
+                    let size = usize::try_from(length - at).map_err(|_| Error::OutOfRange)?;
+                    rescued = Some(Copy::spawn(
+                        |pieces| Task::spawn(rescue(start + at, size, pieces)),
+                        at,
+                    ));
+                }
+            }
+        }
+        if original.is_none() && rescued.is_none() && part.emitted < length {
+            return Err(failure.unwrap_or(Error::Truncated));
         }
     }
+    Ok(())
+}
+
+struct Watch {
+    interval: Interval,
+    samples: [Option<(Instant, u64)>; RESCUE_SAMPLES],
+    next: usize,
+    confirmed: u32,
+    spent: bool,
+}
+
+impl Watch {
+    fn new() -> Self {
+        let mut interval = tokio::time::interval(RESCUE_CHECK);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        Self {
+            interval,
+            samples: [None; RESCUE_SAMPLES],
+            next: 0,
+            confirmed: 0,
+            spent: false,
+        }
+    }
+
+    async fn tick<S>(watch: Option<&mut (Self, S)>) {
+        match watch {
+            Some((watch, _)) if !watch.spent => {
+                watch.interval.tick().await;
+            }
+            _ => std::future::pending().await,
+        }
+    }
+
+    fn wants_rescue(&mut self, head: &Own, peers: &VecDeque<Pending>, remaining: u64) -> bool {
+        let now = Instant::now();
+        let lags = self.lags(now, head, peers, remaining);
+        self.samples[self.next] = Some((now, head.bytes));
+        self.next = (self.next + 1) % RESCUE_SAMPLES;
+        self.confirmed = if lags { self.confirmed + 1 } else { 0 };
+        self.confirmed >= RESCUE_CONFIRMATIONS
+    }
+
+    fn lags(&self, now: Instant, head: &Own, peers: &VecDeque<Pending>, remaining: u64) -> bool {
+        let Some(first) = head.first else {
+            return false;
+        };
+        let lived = now.saturating_duration_since(first);
+        if lived < HEAD_WARMUP || remaining < SMALLEST_RESCUED_REST {
+            return false;
+        }
+        let Some((then, bytes_then)) = self
+            .samples
+            .iter()
+            .flatten()
+            .filter(|(at, _)| now.saturating_duration_since(*at) >= RESCUE_RATE_WINDOW)
+            .max_by_key(|(at, _)| *at)
+        else {
+            return false;
+        };
+        let recent = per_second(
+            head.bytes.saturating_sub(*bytes_then),
+            now.saturating_duration_since(*then),
+        );
+        let whole = per_second(head.bytes, lived);
+        let Some(peer) = peers
+            .iter()
+            .filter_map(|peer| finished_rate(peer.length, &peer.copy.progress.own()))
+            .max()
+        else {
+            return false;
+        };
+        peer >= recent.saturating_mul(LAG_FACTOR)
+            && peer >= whole.saturating_mul(LAG_FACTOR)
+            && remaining >= recent.saturating_mul(LONGEST_HEAD_LAG_SECONDS)
+    }
+}
+
+fn finished_rate(length: u64, own: &Own) -> Option<u64> {
+    if length < SMALLEST_PEER_SAMPLE || own.bytes < length {
+        return None;
+    }
+    let span = own.last?.saturating_duration_since(own.first?);
+    Some(per_second(own.bytes, span.max(SHORTEST_PEER_SPAN)))
 }

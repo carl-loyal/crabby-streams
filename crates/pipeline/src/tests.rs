@@ -10,7 +10,8 @@ use tokio::runtime::Handle;
 use crabby_config::media;
 
 use crate::upstream::{
-    LARGEST_PART_BYTES, Rate, WINDOW_SLACK_BYTES, largest_part, ordered, part_end, ramped,
+    LARGEST_PART_BYTES, NO_RESCUE, Pieces, Progress, Rate, WINDOW_SLACK_BYTES, largest_part,
+    ordered, part_end, ramped,
 };
 use crate::window::Parts;
 use crate::{
@@ -344,6 +345,7 @@ impl Upstream for Articles {
                     Ok(())
                 }
             },
+            NO_RESCUE,
         )
         .await
     }
@@ -390,21 +392,24 @@ impl Upstream for Ramp {
             (first_end, end),
             RAMP_PARALLEL,
             |at, _| Ok(at + RAMP_PART_BYTES),
-            |at, length, sender| {
-                self.started.fetch_add(1, Ordering::SeqCst);
-                let active = Arc::clone(&self.active);
-                let most = Arc::clone(&self.most);
-                async move {
-                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    most.fetch_max(now, Ordering::SeqCst);
-                    tokio::time::sleep(SETTLE / 2).await;
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    let at = usize::try_from(at).expect("an offset");
-                    sender
-                        .send(pattern(FILE_BYTES).slice(at..at + length))
-                        .map_err(|_| Error::Stopped)
-                }
-            },
+            (
+                |at, length, sender| {
+                    self.started.fetch_add(1, Ordering::SeqCst);
+                    let active = Arc::clone(&self.active);
+                    let most = Arc::clone(&self.most);
+                    async move {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(SETTLE / 2).await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        let at = usize::try_from(at).expect("an offset");
+                        sender
+                            .send(pattern(FILE_BYTES).slice(at..at + length))
+                            .map_err(|_| Error::Stopped)
+                    }
+                },
+                NO_RESCUE,
+            ),
         )
         .await
     }
@@ -569,6 +574,7 @@ impl Upstream for Boundaries {
                     .slice(..length);
                 sender.send(part).map_err(|_| Error::Stopped)
             },
+            NO_RESCUE,
         )
         .await
     }
@@ -684,6 +690,7 @@ impl Upstream for Trickle {
                     .send(data.slice(CHUNK_BYTES..length))
                     .map_err(|_| Error::Stopped)
             },
+            NO_RESCUE,
         )
         .await
     }
@@ -1217,4 +1224,384 @@ fn errors_name_the_release_faults() {
     cause.record(&lost);
     assert_eq!(cause.take(), Some(lost));
     assert_eq!(cause.take(), None);
+}
+
+const LAG_PIECE: usize = 64 * 1024;
+const LAG_PART: u64 = 2 * MEBIBYTE;
+const LAG_PARALLEL: usize = 3;
+const LAG_FILE: usize = 6 * 1024 * 1024;
+const SLOW_PIECE_DELAY: Duration = Duration::from_millis(500);
+const EVEN_PIECE_DELAY: Duration = Duration::from_millis(250);
+const NO_DELAY: Duration = Duration::ZERO;
+const LATE_HEAD: Duration = Duration::from_secs(6);
+const LONG_STALL: Duration = Duration::from_secs(5);
+const LATE_RESCUE: Duration = Duration::from_secs(2);
+const PIECES_BEFORE_A_FAILURE: usize = 6;
+const RESCUED_IN: Duration = Duration::from_secs(4);
+const WAIT_FOR_A_RESCUE: Duration = Duration::from_secs(3);
+const LAST_PIECE_OF_A_PART: usize = 31;
+
+#[derive(Clone, Copy)]
+struct Lag {
+    part: u64,
+    head: Duration,
+    peers: Duration,
+    rescue: Duration,
+    head_starts_after: Duration,
+    rescue_starts_after: Duration,
+    head_stall: Option<(usize, Duration)>,
+    peer_stall: Option<(usize, Duration)>,
+    head_fails_after: Option<usize>,
+    peers_record: bool,
+    busy_rescues: usize,
+    failing_rescue: bool,
+    longer_rescue: bool,
+    rescues: bool,
+}
+
+const SLOW_HEAD: Lag = Lag {
+    part: LAG_PART,
+    head: SLOW_PIECE_DELAY,
+    peers: NO_DELAY,
+    rescue: NO_DELAY,
+    head_starts_after: Duration::ZERO,
+    rescue_starts_after: Duration::ZERO,
+    head_stall: None,
+    peer_stall: None,
+    head_fails_after: None,
+    peers_record: true,
+    busy_rescues: 0,
+    failing_rescue: false,
+    longer_rescue: false,
+    rescues: true,
+};
+
+#[derive(Default)]
+struct LagLog {
+    rescues: Mutex<Vec<u64>>,
+    originals: Mutex<Vec<(u64, Arc<Progress>)>>,
+    rescued: Mutex<Vec<Arc<Progress>>>,
+    busy_left: AtomicUsize,
+    started: AtomicUsize,
+    ended: AtomicUsize,
+}
+
+struct Alive(Arc<LagLog>);
+
+impl Alive {
+    fn new(log: &Arc<LagLog>) -> Self {
+        log.started.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(log))
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.ended.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct Lagging {
+    lag: Lag,
+    log: Arc<LagLog>,
+}
+
+struct Pacing {
+    delay: Duration,
+    record: bool,
+    stall: Option<(usize, Duration)>,
+    fails_after: Option<usize>,
+}
+
+async fn trickle(pieces: &Pieces, data: Bytes, trickle: Pacing) -> Result<(), Error> {
+    for (index, start) in (0..data.len()).step_by(LAG_PIECE).enumerate() {
+        if trickle.fails_after == Some(index) {
+            return Err(Error::Upstream("the test connection broke".to_owned()));
+        }
+        if let Some((after, pause)) = trickle.stall
+            && after == index
+        {
+            tokio::time::sleep(pause).await;
+        }
+        tokio::time::sleep(trickle.delay).await;
+        let piece = data.slice(start..(start + LAG_PIECE).min(data.len()));
+        if trickle.record {
+            pieces.progress().record(piece.len() as u64);
+        }
+        pieces.send(piece).map_err(|_| Error::Stopped)?;
+    }
+    Ok(())
+}
+
+fn lag_data(at: u64, length: usize) -> Bytes {
+    let at = usize::try_from(at).expect("an offset");
+    pattern(LAG_FILE).slice(at..(at + length).min(LAG_FILE))
+}
+
+impl Upstream for Lagging {
+    fn size(&self) -> u64 {
+        LAG_FILE as u64
+    }
+
+    async fn fetch(&self, sink: &mut Sink, end: u64) -> Result<(), Error> {
+        let lag = self.lag;
+        let rescue = |at: u64, length: usize, pieces: Pieces| {
+            let log = Arc::clone(&self.log);
+            async move {
+                let _alive = Alive::new(&log);
+                log.rescues.lock().expect("the rescues").push(at);
+                log.rescued
+                    .lock()
+                    .expect("the rescues")
+                    .push(Arc::clone(pieces.progress()));
+                let busy = log
+                    .busy_left
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok();
+                if busy {
+                    pieces.progress().mark_busy();
+                    return Ok(());
+                }
+                if lag.failing_rescue {
+                    return Err(Error::Upstream("the test rescue broke".to_owned()));
+                }
+                tokio::time::sleep(lag.rescue_starts_after).await;
+                if lag.longer_rescue {
+                    let longer = lag_data(at, length + 1);
+                    pieces.progress().record(longer.len() as u64);
+                    return pieces.send(longer).map_err(|_| Error::Stopped);
+                }
+                let plan = Pacing {
+                    delay: lag.rescue,
+                    record: true,
+                    stall: None,
+                    fails_after: None,
+                };
+                trickle(&pieces, lag_data(at, length), plan).await
+            }
+        };
+        ordered(
+            sink,
+            end,
+            LAG_PARALLEL,
+            |at, _| Ok(at + lag.part),
+            |at, length, pieces| {
+                let log = Arc::clone(&self.log);
+                async move {
+                    let _alive = Alive::new(&log);
+                    log.originals
+                        .lock()
+                        .expect("the originals")
+                        .push((at, Arc::clone(pieces.progress())));
+                    let head = at == 0;
+                    if head {
+                        tokio::time::sleep(lag.head_starts_after).await;
+                    }
+                    let plan = Pacing {
+                        delay: if head { lag.head } else { lag.peers },
+                        record: head || lag.peers_record,
+                        stall: if head { lag.head_stall } else { lag.peer_stall },
+                        fails_after: lag.head_fails_after.filter(|_| head),
+                    };
+                    trickle(&pieces, lag_data(at, length), plan).await
+                }
+            },
+            lag.rescues.then_some(&rescue),
+        )
+        .await
+    }
+}
+
+fn lagging(lag: Lag) -> (Arc<Lagging>, Arc<LagLog>) {
+    let log = Arc::new(LagLog::default());
+    log.busy_left.store(lag.busy_rescues, Ordering::SeqCst);
+    let upstream = Arc::new(Lagging {
+        lag,
+        log: Arc::clone(&log),
+    });
+    (upstream, log)
+}
+
+fn lag_feed(upstream: &Arc<Lagging>) -> Feed {
+    let file = LAG_FILE as u64;
+    Feed::start(Arc::clone(upstream), None, 0, file, file)
+}
+
+async fn run_lagging(lag: Lag) -> (Arc<LagLog>, Duration) {
+    let (upstream, log) = lagging(lag);
+    let began = tokio::time::Instant::now();
+    let chunks = collect(lag_feed(&upstream)).await.expect("the chunks");
+    assert_eq!(chunks.concat(), pattern(LAG_FILE));
+    (log, began.elapsed())
+}
+
+fn rescues(log: &LagLog) -> Vec<u64> {
+    log.rescues.lock().expect("the rescues").clone()
+}
+
+fn head_original(log: &LagLog) -> Arc<Progress> {
+    log.originals
+        .lock()
+        .expect("the originals")
+        .iter()
+        .find(|(at, _)| *at == 0)
+        .map(|(_, progress)| Arc::clone(progress))
+        .expect("the head part")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_head_part_far_behind_finished_peers_is_rescued_on_another_lane() {
+    let (log, took) = run_lagging(SLOW_HEAD).await;
+    let rescued = rescues(&log);
+    assert_eq!(rescued.len(), 1, "{rescued:?}");
+    assert!(rescued[0] > 0 && rescued[0] < LAG_PART, "{rescued:?}");
+    assert!(
+        took < RESCUED_IN,
+        "the slow head part held the feed for {took:?}"
+    );
+    assert!(head_original(&log).is_retired());
+}
+
+#[tokio::test(start_paused = true)]
+async fn evenly_slow_parts_are_not_rescued_when_the_head_started_late() {
+    let lag = Lag {
+        head: EVEN_PIECE_DELAY,
+        peers: EVEN_PIECE_DELAY,
+        head_starts_after: LATE_HEAD,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log), Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_stall_of_evenly_slow_parts_is_not_rescued() {
+    let lag = Lag {
+        head: EVEN_PIECE_DELAY,
+        peers: EVEN_PIECE_DELAY,
+        head_stall: Some((16, LONG_STALL)),
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log), Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fast_peers_that_have_not_finished_are_no_reason_for_a_rescue() {
+    let lag = Lag {
+        peer_stall: Some((LAST_PIECE_OF_A_PART, LONG_STALL * 4)),
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log), Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn peers_that_only_followed_other_reads_are_no_reason_for_a_rescue() {
+    let lag = Lag {
+        peers_record: false,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log), Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_rest_of_a_slow_head_part_is_not_rescued() {
+    let lag = Lag {
+        part: MEBIBYTE,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log), Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn feeds_without_a_rescue_never_ask_for_one() {
+    let lag = Lag {
+        rescues: false,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log), Vec::<u64>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rescue_without_a_free_lane_is_asked_again_later() {
+    let lag = Lag {
+        busy_rescues: 1,
+        ..SLOW_HEAD
+    };
+    let (log, took) = run_lagging(lag).await;
+    assert_eq!(rescues(&log).len(), 2);
+    assert!(
+        took < RESCUED_IN,
+        "the slow head part held the feed for {took:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rescue_slower_than_the_original_is_dropped_without_a_retire() {
+    let lag = Lag {
+        rescue: SLOW_PIECE_DELAY * 4,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log).len(), 1);
+    assert!(!head_original(&log).is_retired());
+    let rescued = log.rescued.lock().expect("the rescues")[0].clone();
+    assert!(!rescued.is_retired(), "a rescue that lost was retired");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_rescue_leaves_the_original_to_finish() {
+    let lag = Lag {
+        failing_rescue: true,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rescue_with_more_bytes_than_asked_is_ignored() {
+    let lag = Lag {
+        longer_rescue: true,
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log).len(), 1);
+    assert!(!head_original(&log).is_retired());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rescue_finishes_the_part_when_the_original_fails() {
+    let lag = Lag {
+        rescue_starts_after: LATE_RESCUE,
+        head_fails_after: Some(PIECES_BEFORE_A_FAILURE),
+        ..SLOW_HEAD
+    };
+    let (log, _) = run_lagging(lag).await;
+    assert_eq!(rescues(&log).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_a_feed_during_a_rescue_stops_both_reads() {
+    let lag = Lag {
+        rescue: SLOW_PIECE_DELAY * 4,
+        ..SLOW_HEAD
+    };
+    let (upstream, log) = lagging(lag);
+    let mut feed = lag_feed(&upstream);
+    let first = feed.recv().await.expect("a chunk").expect("no error");
+    drop(first);
+    tokio::time::sleep(WAIT_FOR_A_RESCUE).await;
+    assert_eq!(rescues(&log).len(), 1);
+    drop(feed);
+    tokio::time::sleep(SETTLE).await;
+    let started = log.started.load(Ordering::SeqCst);
+    let ended = log.ended.load(Ordering::SeqCst);
+    assert_eq!(started, ended, "{started} reads started, {ended} ended");
 }
