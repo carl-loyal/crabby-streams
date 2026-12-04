@@ -4,7 +4,7 @@ use serde::de::{Error, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 
 macro_rules! names {
-    ($name:ident { $first:ident $(, $variant:ident)* $(,)? }) => {
+    ($name:ident { $first:ident = $first_number:literal $(, $variant:ident = $number:literal)* $(,)? }) => {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub enum $name {
             #[default]
@@ -18,7 +18,16 @@ macro_rules! names {
                 [Self::$first $(, Self::$variant)*]
                     .into_iter()
                     .find(|value| value.name().eq_ignore_ascii_case(text))
+                    .or_else(|| text.trim().parse().ok().map(Self::numbered))
                     .unwrap_or(Self::Other)
+            }
+
+            pub const fn numbered(number: i64) -> Self {
+                match number {
+                    $first_number => Self::$first,
+                    $($number => Self::$variant,)*
+                    _ => Self::Other,
+                }
             }
 
             pub const fn name(self) -> &'static str {
@@ -32,7 +41,7 @@ macro_rules! names {
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let text = Option::<String>::deserialize(deserializer)?;
+                let text = text(deserializer)?;
                 Ok(text.map_or_else(Self::default, |text| Self::parse(&text)))
             }
         }
@@ -40,60 +49,63 @@ macro_rules! names {
 }
 
 names!(ProfileType {
-    Audio,
-    Video,
-    Photo,
-    Subtitle,
-    Lyric
+    Audio = 0,
+    Video = 1,
+    Photo = 2,
+    Subtitle = 3,
+    Lyric = 4,
 });
 names!(CodecType {
-    Video,
-    VideoAudio,
-    Audio
+    Video = 0,
+    VideoAudio = 1,
+    Audio = 2,
 });
-names!(Protocol { Http, Hls });
-names!(Context { Streaming, Static });
+names!(Protocol { Http = 0, Hls = 1 });
+names!(Context {
+    Streaming = 0,
+    Static = 1,
+});
 names!(DeliveryMethod {
-    Encode,
-    Embed,
-    External,
-    Hls,
-    Drop
+    Encode = 0,
+    Embed = 1,
+    External = 2,
+    Hls = 3,
+    Drop = 4,
 });
 names!(ConditionType {
-    Equals,
-    NotEquals,
-    LessThanEqual,
-    GreaterThanEqual,
-    EqualsAny
+    Equals = 0,
+    NotEquals = 1,
+    LessThanEqual = 2,
+    GreaterThanEqual = 3,
+    EqualsAny = 4,
 });
 names!(Property {
-    AudioChannels,
-    AudioBitrate,
-    AudioProfile,
-    Width,
-    Height,
-    Has64BitOffsets,
-    PacketLength,
-    VideoBitDepth,
-    VideoBitrate,
-    VideoFramerate,
-    VideoLevel,
-    VideoProfile,
-    VideoTimestamp,
-    IsAnamorphic,
-    RefFrames,
-    NumAudioStreams,
-    NumVideoStreams,
-    IsSecondaryAudio,
-    VideoCodecTag,
-    IsAvc,
-    IsInterlaced,
-    AudioSampleRate,
-    AudioBitDepth,
-    VideoRangeType,
-    NumStreams,
-    VideoRotation,
+    AudioChannels = 0,
+    AudioBitrate = 1,
+    AudioProfile = 2,
+    Width = 3,
+    Height = 4,
+    Has64BitOffsets = 5,
+    PacketLength = 6,
+    VideoBitDepth = 7,
+    VideoBitrate = 8,
+    VideoFramerate = 9,
+    VideoLevel = 10,
+    VideoProfile = 11,
+    VideoTimestamp = 12,
+    IsAnamorphic = 13,
+    RefFrames = 14,
+    NumAudioStreams = 16,
+    NumVideoStreams = 17,
+    IsSecondaryAudio = 18,
+    VideoCodecTag = 19,
+    IsAvc = 20,
+    IsInterlaced = 21,
+    AudioSampleRate = 22,
+    AudioBitDepth = 23,
+    VideoRangeType = 24,
+    NumStreams = 25,
+    VideoRotation = 26,
 });
 
 fn nullable<'de, D, T>(deserializer: D) -> Result<T, D::Error>

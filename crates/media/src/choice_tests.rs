@@ -3,9 +3,10 @@ use std::time::Duration;
 use crabby_config::{AnimeAudio, Encoder, Language};
 
 use crate::{
-    Allow, Audio, AudioCodec, AudioPlan, ConditionType, DeliveryMethod, DeviceProfile, Kind,
-    MediaInfo, Method, Preference, Property, Range, Reason, Request, Segments, StreamInfo,
-    Subtitle, VideoCodec, VideoPlan, decide, default_tracks, same_language,
+    Allow, Audio, AudioCodec, AudioPlan, CodecType, ConditionType, Context, DeliveryMethod,
+    DeviceProfile, Kind, MediaInfo, Method, Preference, ProfileType, Property, Protocol, Range,
+    Reason, Request, Segments, StreamInfo, Subtitle, VideoCodec, VideoPlan, decide, default_tracks,
+    same_language,
 };
 
 pub const BROWSER: &str = r#"{
@@ -199,6 +200,55 @@ fn numbers_and_flags_in_text_fields_read_as_jellyfin_reads_them() {
             }
         ))
     ));
+}
+
+#[test]
+fn enum_numbers_read_as_jellyfin_reads_them() {
+    let profile: DeviceProfile = serde_json::from_str(
+        r#"{"DirectPlayProfiles": [{"Container": "mp4", "Type": 1, "VideoCodec": "h264"}],
+            "TranscodingProfiles": [{"Container": "ts", "Type": "1", "VideoCodec": "h264",
+                "AudioCodec": "aac", "Context": 1, "Protocol": 1}],
+            "CodecProfiles": [{"Type": 2, "Codec": "aac", "Conditions": [
+                {"Condition": 2, "Property": 16, "Value": "1"},
+                {"Condition": " 3 ", "Property": 26, "Value": "0"},
+                {"Condition": 9, "Property": 15, "Value": "0"}]}],
+            "SubtitleProfiles": [{"Format": "srt", "Method": 2}]}"#,
+    )
+    .expect("a profile");
+    assert_eq!(profile.direct_play_profiles[0].kind, ProfileType::Video);
+    let transcoding = &profile.transcoding_profiles[0];
+    assert_eq!(transcoding.kind, ProfileType::Video);
+    assert_eq!(transcoding.context, Context::Static);
+    assert_eq!(transcoding.protocol, Protocol::Hls);
+    let codec = &profile.codec_profiles[0];
+    assert_eq!(codec.kind, CodecType::Audio);
+    let read: Vec<_> = codec
+        .conditions
+        .iter()
+        .map(|condition| (condition.condition, condition.property))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (ConditionType::LessThanEqual, Property::NumAudioStreams),
+            (ConditionType::GreaterThanEqual, Property::VideoRotation),
+            (ConditionType::Other, Property::Other),
+        ]
+    );
+    assert_eq!(
+        profile.subtitle_profiles[0].method,
+        DeliveryMethod::External
+    );
+    let info = media(
+        MP4,
+        6_000_000,
+        vec![
+            video("h264", "High", 1080, Range::Sdr),
+            audio(1, "aac", "eng", 2),
+        ],
+    );
+    let decision = decide(&info, &Request::new(&profile)).expect("playable");
+    assert_eq!(decision.method, Method::DirectPlay);
 }
 
 #[test]
