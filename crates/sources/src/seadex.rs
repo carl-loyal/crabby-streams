@@ -151,7 +151,7 @@ struct TorrentRecord<'a> {
     #[serde(borrow, default)]
     release_group: Cow<'a, str>,
     #[serde(default)]
-    tags: Vec<Cow<'a, str>>,
+    tags: Vec<String>,
     #[serde(borrow, default)]
     files: Vec<FileRecord<'a>>,
 }
