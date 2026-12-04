@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use crabby_config::{Encoder, media};
 use ffmpeg::codec::threading;
 use ffmpeg::format::context::{Output as Muxer, StreamIo};
@@ -23,6 +23,8 @@ use crate::{Demuxer, Error, ffi};
 
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
 const IO_BUFFER_BYTES: usize = 64 * 1024;
+const RECENT_LENGTHS: usize = 4;
+const HEADROOM_DIVISOR: usize = 4;
 const AUDIO_SAMPLE_RATE: i32 = 48_000;
 const MAX_QUEUED_PACKETS: usize = 1024;
 const MAX_HELD_PACKETS: usize = 4096;
@@ -45,15 +47,31 @@ const MP4_FLAGS: &str = "frag_custom+empty_moov+default_base_moof+skip_trailer+f
 const CUT_TOLERANCE_MICROS: i64 = 2_000;
 const H264_LEVEL_DIGITS: i32 = 10;
 
+#[derive(Default)]
+struct Written {
+    data: Vec<u8>,
+    recent_lengths: [usize; RECENT_LENGTHS],
+    next_length: usize,
+}
+
+impl Written {
+    fn expected_length(&self) -> usize {
+        let largest = self.recent_lengths.iter().copied().max().unwrap_or(0);
+        largest.saturating_add(largest / HEADROOM_DIVISOR)
+    }
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Sink(Arc<Mutex<BytesMut>>);
+pub(crate) struct Sink(Arc<Mutex<Written>>);
 
 impl Write for Sink {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(data);
+        let mut written = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if written.data.capacity() == 0 {
+            let expected = written.expected_length().max(data.len());
+            written.data.reserve_exact(expected);
+        }
+        written.data.extend_from_slice(data);
         Ok(data.len())
     }
 
@@ -64,10 +82,21 @@ impl Write for Sink {
 
 impl Sink {
     pub(crate) fn take(&self) -> Bytes {
-        let mut buffer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let taken = buffer.split().freeze();
-        buffer.reserve(taken.len());
-        taken
+        let mut written = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let data = std::mem::take(&mut written.data);
+        let slot = written.next_length;
+        written.recent_lengths[slot] = data.len();
+        written.next_length = (slot + 1) % RECENT_LENGTHS;
+        Bytes::from(data.into_boxed_slice())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .data
+            .capacity()
     }
 }
 

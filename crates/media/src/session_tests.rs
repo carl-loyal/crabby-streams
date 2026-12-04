@@ -1,11 +1,11 @@
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crabby_config::Encoder;
 
-use crate::session::monotonic;
+use crate::session::{Sink, monotonic};
 use crate::synthetic::{Spec, build};
 use crate::*;
 
@@ -575,4 +575,53 @@ fn the_decision_and_the_plan_use_the_hardware_encoders_that_open() {
         plan_encoder(Encoder::Software, VideoCodec::Hevc, unused),
         Encoder::Software
     );
+}
+
+const MUXER_CHUNK_BYTES: usize = 64 * 1024;
+const SEGMENT_BYTES: usize = 1_000_000;
+const SLIGHTLY_MORE_BYTES: usize = 700;
+
+fn write_segment(sink: &Sink, length: usize) {
+    let mut writer = sink.clone();
+    for chunk in vec![1_u8; length].chunks(MUXER_CHUNK_BYTES) {
+        writer.write_all(chunk).expect("a write");
+    }
+}
+
+#[test]
+fn a_taken_segment_owns_exactly_its_bytes() {
+    let sink = Sink::default();
+    write_segment(&sink, SEGMENT_BYTES);
+    let first = sink.take();
+    write_segment(&sink, SEGMENT_BYTES + SLIGHTLY_MORE_BYTES);
+    let second = sink.take();
+    for segment in [first, second] {
+        let length = segment.len();
+        let owned = segment.try_into_mut().expect("the only reference");
+        assert_eq!(owned.capacity(), length);
+    }
+}
+
+#[test]
+fn a_slightly_larger_segment_fits_without_a_bigger_buffer() {
+    let sink = Sink::default();
+    write_segment(&sink, SEGMENT_BYTES);
+    drop(sink.take());
+    write_segment(&sink, MUXER_CHUNK_BYTES);
+    let reserved = sink.capacity();
+    write_segment(
+        &sink,
+        SEGMENT_BYTES + SLIGHTLY_MORE_BYTES - MUXER_CHUNK_BYTES,
+    );
+    assert_eq!(sink.capacity(), reserved);
+    assert!(reserved < 2 * SEGMENT_BYTES);
+}
+
+#[test]
+fn a_take_with_nothing_written_reserves_no_buffer() {
+    let sink = Sink::default();
+    write_segment(&sink, SEGMENT_BYTES);
+    drop(sink.take());
+    assert!(sink.take().is_empty());
+    assert_eq!(sink.capacity(), 0);
 }
