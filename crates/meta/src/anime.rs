@@ -153,9 +153,9 @@ fn episode_offset(field: Option<Field<SeasonNumbers>>) -> Option<u16> {
 
 impl Mapping {
     pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        let mut entries = serde_json::Deserializer::from_slice(bytes);
-        let mut mapping = entries.deserialize_seq(EntriesVisitor)?;
-        entries.end()?;
+        let mut json = serde_json::Deserializer::from_slice(bytes);
+        let mut mapping = json.deserialize_seq(EntriesVisitor)?;
+        json.end()?;
         for entries in mapping.shows.values_mut() {
             entries.sort_by_key(|entry| (entry.season, entry.offset, !entry.series));
         }
