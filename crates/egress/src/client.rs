@@ -159,6 +159,7 @@ pub enum Error {
     Range,
     Truncated,
     Closed,
+    Busy,
 }
 
 impl From<wreq::Error> for Error {
@@ -202,6 +203,7 @@ impl fmt::Display for Error {
             Self::Range => formatter.write_str("the server did not send the requested range"),
             Self::Truncated => formatter.write_str("the response ended before the requested range"),
             Self::Closed => formatter.write_str("the connection lanes are closed"),
+            Self::Busy => formatter.write_str("no connection lane or request start is free now"),
             Self::RateLimited(wait) => write!(
                 formatter,
                 "the server limits the requests for {} seconds",

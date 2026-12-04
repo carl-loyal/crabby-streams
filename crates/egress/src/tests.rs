@@ -14,7 +14,8 @@ use wreq::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, USER_AGENT}
 use wreq_util::Profile;
 
 use crate::lanes::{
-    PLAYBACK_RESERVED_REQUESTS, PLAYBACK_START_WINDOWS, SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES,
+    PLAYBACK_RESERVED_REQUESTS, PLAYBACK_START_WINDOWS, RESCUE_RESERVED_REQUESTS,
+    SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES,
 };
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
@@ -2918,4 +2919,85 @@ async fn a_header_key_does_not_go_to_a_public_request() {
     let head = request.await.expect("read the request");
     assert!(!head.contains("api-key"), "{head}");
     assert!(!head.contains(SECRET), "{head}");
+}
+
+async fn first_answer(mut received: Received) -> Option<Result<crate::Bytes, Error>> {
+    tokio::time::timeout(LANE_WAIT, received.recv())
+        .await
+        .expect("an answer at once")
+}
+
+fn rescue(lanes: &Arc<Lanes>, url: &str) -> Received {
+    lanes.rescue(url, (0, RANGE_BYTES), FILE_BYTES, Arc::default())
+}
+
+#[tokio::test]
+async fn a_retired_range_left_by_its_reader_is_not_read_to_the_end() {
+    let (sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let retire = Arc::new(AtomicBool::new(false));
+    let range = (0, RANGE_BYTES);
+    let mut received = lanes.stream_retiring(
+        &url,
+        range,
+        FILE_BYTES,
+        Priority::Playback,
+        Arc::clone(&retire),
+    );
+    received.recv().await.expect("a chunk").expect("the bytes");
+    retire.store(true, Ordering::SeqCst);
+    drop(received);
+    read_all(lanes.stream(&url, range, FILE_BYTES, Priority::Playback)).await;
+    let opened = sockets.opened.load(Ordering::SeqCst);
+    assert_eq!(
+        opened, 2,
+        "the retired range was read to the end to keep its socket"
+    );
+}
+
+#[tokio::test]
+async fn only_one_rescue_runs_at_a_time() {
+    let (_sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+    let lanes = Arc::new(test_lanes(LANE_COUNT));
+    let mut running = rescue(&lanes, &url);
+    running.recv().await.expect("a chunk").expect("the bytes");
+    let refused = first_answer(rescue(&lanes, &url)).await;
+    assert!(matches!(refused, Some(Err(Error::Busy))), "{refused:?}");
+    read_all(running).await;
+    tokio::time::sleep(TIMER_SLACK).await;
+    read_all(rescue(&lanes, &url)).await;
+}
+
+#[tokio::test]
+async fn a_rescue_does_not_wait_for_a_lane() {
+    let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let held = lanes.take(&url, Priority::Playback).await.expect("a lane");
+    let refused = first_answer(rescue(&lanes, &url)).await;
+    assert!(matches!(refused, Some(Err(Error::Busy))), "{refused:?}");
+    drop(held);
+    read_all(rescue(&lanes, &url)).await;
+}
+
+#[tokio::test]
+async fn a_rescue_leaves_the_last_request_start_to_playback() {
+    let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
+    let pace = (SHARED_PACE, LONG_RETRY_AFTER);
+    let lanes = Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, SHARE_TEST_LANES, pace)
+            .expect("make the lanes"),
+    );
+    let before_the_rescue = SHARED_PACE.get() as usize - RESCUE_RESERVED_REQUESTS - 1;
+    for _ in 0..before_the_rescue {
+        range_on_a_new_lane(&lanes, &url, Priority::Playback).await;
+    }
+    read_all(rescue(&lanes, &url)).await;
+    let refused = first_answer(rescue(&lanes, &url)).await;
+    assert!(matches!(refused, Some(Err(Error::Busy))), "{refused:?}");
+    tokio::time::timeout(
+        LANE_WAIT,
+        range_on_a_new_lane(&lanes, &url, Priority::Playback),
+    )
+    .await
+    .expect("the kept start went to playback");
 }

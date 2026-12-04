@@ -1,5 +1,5 @@
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use tokio::sync::{Semaphore, SemaphorePermit, TryAcquireError, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
-use crate::limiter::{RateLimiter, acquire_leaving};
+use crate::limiter::{RateLimiter, acquire_leaving, try_acquire_leaving};
 
 const BACKGROUND_SHARE_DIVISOR: usize = 2;
 const MIN_BACKGROUND_LANES: usize = 1;
@@ -24,6 +24,7 @@ pub(crate) const SPARE_RESERVE_LANES: usize = 2;
 pub(crate) const SMALLEST_YIELDED_REST: u64 = 512 * 1024;
 pub(crate) const PLAYBACK_RESERVED_REQUESTS: usize = 2;
 pub(crate) const PLAYBACK_START_WINDOWS: u32 = 2;
+pub(crate) const RESCUE_RESERVED_REQUESTS: usize = 1;
 
 type Make = fn(Persona) -> Result<Anonymous, Error>;
 
@@ -60,6 +61,7 @@ pub struct Lanes {
     playing: AtomicUsize,
     awaiting_start: AtomicUsize,
     played_from: Mutex<Option<Instant>>,
+    rescuing: AtomicBool,
 }
 
 struct Starting<'a>(&'a Lanes);
@@ -76,6 +78,24 @@ impl Drop for Starting<'_> {
     fn drop(&mut self) {
         self.0.awaiting_start.fetch_sub(1, Ordering::SeqCst);
         self.0.busy.send_modify(|_| {});
+    }
+}
+
+struct Rescuing<'a>(&'a Lanes);
+
+impl<'a> Rescuing<'a> {
+    fn claim(lanes: &'a Lanes) -> Option<Self> {
+        lanes
+            .rescuing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self(lanes))
+    }
+}
+
+impl Drop for Rescuing<'_> {
+    fn drop(&mut self) {
+        self.0.rescuing.store(false, Ordering::SeqCst);
     }
 }
 
@@ -158,6 +178,7 @@ pub struct Lane<'a> {
     _busy: Option<Busy<'a>>,
     spare: Option<Spare<'a>>,
     gave_way: bool,
+    retired: bool,
 }
 
 impl std::fmt::Debug for Lanes {
@@ -234,6 +255,7 @@ impl Lanes {
             playing: AtomicUsize::new(0),
             awaiting_start: AtomicUsize::new(0),
             played_from: Mutex::new(None),
+            rescuing: AtomicBool::new(false),
         })
     }
 
@@ -338,31 +360,17 @@ impl Lanes {
             None
         };
         self.refuse_a_long_pause()?;
-        let slot = {
-            let mut free = lock(&self.free);
-            let position = free
-                .iter()
-                .position(|slot| slot.origin.as_deref() == Some(origin))
-                .or_else(|| free.iter().position(|slot| slot.origin.is_none()))
-                .or_else(|| (!free.is_empty()).then_some(0))
-                .ok_or(Error::Closed)?;
-            free.remove(position)
-        };
         let mut lane = Lane {
             lanes: self,
-            slot: Some(slot),
+            slot: Some(self.free_slot(origin)?),
             _permit: permit,
             background,
             _busy: busy,
             spare: claimed,
             gave_way: false,
+            retired: false,
         };
-        if let Some(slot) = lane.slot.as_mut()
-            && slot.origin.as_deref() != Some(origin)
-        {
-            slot.client = (self.make)(self.persona)?;
-            slot.origin = Some(origin.to_owned());
-        }
+        self.aim(&mut lane, origin)?;
         let shared = lane.background.is_some();
         let granted = async {
             if shared {
@@ -383,6 +391,48 @@ impl Lanes {
         } else {
             granted.await?;
         }
+        Ok(Some(lane))
+    }
+
+    fn free_slot(&self, origin: &str) -> Result<Slot, Error> {
+        let mut free = lock(&self.free);
+        let position = free
+            .iter()
+            .position(|slot| slot.origin.as_deref() == Some(origin))
+            .or_else(|| free.iter().position(|slot| slot.origin.is_none()))
+            .or_else(|| (!free.is_empty()).then_some(0))
+            .ok_or(Error::Closed)?;
+        Ok(free.remove(position))
+    }
+
+    fn aim(&self, lane: &mut Lane<'_>, origin: &str) -> Result<(), Error> {
+        if let Some(slot) = lane.slot.as_mut()
+            && slot.origin.as_deref() != Some(origin)
+        {
+            slot.client = (self.make)(self.persona)?;
+            slot.origin = Some(origin.to_owned());
+        }
+        Ok(())
+    }
+
+    fn take_a_rescue_lane(&self, origin: &str) -> Result<Option<Lane<'_>>, Error> {
+        let Ok(permit) = self.permits.try_acquire() else {
+            return Ok(None);
+        };
+        if !try_acquire_leaving(&[(&self.limiter, RESCUE_RESERVED_REQUESTS)]) {
+            return Ok(None);
+        }
+        let mut lane = Lane {
+            lanes: self,
+            slot: Some(self.free_slot(origin)?),
+            _permit: permit,
+            background: None,
+            _busy: Some(Busy::new(self)),
+            spare: None,
+            gave_way: false,
+            retired: false,
+        };
+        self.aim(&mut lane, origin)?;
         Ok(Some(lane))
     }
 
@@ -478,16 +528,60 @@ impl Lanes {
     pub fn stream(
         self: &Arc<Self>,
         url: &str,
-        (start, end): (u64, u64),
+        range: (u64, u64),
         size: u64,
         priority: Priority,
+    ) -> Received {
+        self.stream_retiring(url, range, size, priority, Arc::default())
+    }
+
+    pub fn stream_retiring(
+        self: &Arc<Self>,
+        url: &str,
+        range: (u64, u64),
+        size: u64,
+        priority: Priority,
+        retire: Arc<AtomicBool>,
     ) -> Received {
         let (sender, receiver) = mpsc::unbounded_channel();
         let lanes = Arc::clone(self);
         let url = url.to_owned();
         tokio::spawn(async move {
-            let range = (start, end);
-            if let Err(error) = lanes.deliver(&url, range, size, priority, &sender).await {
+            let ask = (range, size, priority);
+            if let Err(error) = lanes.deliver(&url, ask, &sender, &retire).await {
+                let _ = sender.send(Err(error));
+            }
+        });
+        receiver
+    }
+
+    pub fn rescue(
+        self: &Arc<Self>,
+        url: &str,
+        (start, end): (u64, u64),
+        size: u64,
+        retire: Arc<AtomicBool>,
+    ) -> Received {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let lanes = Arc::clone(self);
+        let url = url.to_owned();
+        tokio::spawn(async move {
+            let result = async {
+                let origin = origin(&url)?;
+                let Some(_rescuing) = Rescuing::claim(&lanes) else {
+                    return Err(Error::Busy);
+                };
+                let Some(mut lane) = lanes.take_a_rescue_lane(&origin)? else {
+                    return Err(Error::Busy);
+                };
+                let body = lane.range(&url, start, end, size).await?;
+                if let Sent::Retired = lanes.send(body, false, &sender, &retire).await? {
+                    lane.retired = true;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
                 let _ = sender.send(Err(error));
             }
         });
@@ -497,10 +591,9 @@ impl Lanes {
     async fn deliver(
         &self,
         url: &str,
-        (start, end): (u64, u64),
-        size: u64,
-        priority: Priority,
+        ((start, end), size, priority): ((u64, u64), u64, Priority),
         sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
+        retire: &AtomicBool,
     ) -> Result<(), Error> {
         loop {
             let mut lane = tokio::select! {
@@ -525,10 +618,17 @@ impl Lanes {
             } else {
                 lane.range(url, start, end, size).await?
             };
-            match self.send(body, lane.spare.is_some(), sender).await? {
+            match self
+                .send(body, lane.spare.is_some(), sender, retire)
+                .await?
+            {
                 Sent::YieldedBeforeAnyByte => lane.gave_way = true,
                 Sent::GaveWay => {
                     lane.gave_way = true;
+                    return Ok(());
+                }
+                Sent::Retired => {
+                    lane.retired = true;
                     return Ok(());
                 }
                 Sent::Done => return Ok(()),
@@ -541,11 +641,15 @@ impl Lanes {
         mut body: Body,
         spare: bool,
         sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
+        retire: &AtomicBool,
     ) -> Result<Sent, Error> {
         let started = Instant::now();
         let mut received = 0_u64;
         let mut drain_until = None;
         loop {
+            if drain_until.is_some() && retire.load(Ordering::SeqCst) {
+                return Ok(Sent::Retired);
+            }
             if drain_until.is_some() && body.remaining() > LONGEST_DRAINED_REST {
                 return Ok(Sent::Done);
             }
@@ -566,8 +670,8 @@ impl Lanes {
                     }
                     chunk = body.next() => chunk,
                     () = sender.closed() => {
-                        if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
-                            return Ok(Sent::Done);
+                        if let Some(left) = leave(retire, received, started.elapsed(), body.remaining()) {
+                            return Ok(left);
                         }
                         drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
                         continue;
@@ -586,8 +690,8 @@ impl Lanes {
                 continue;
             }
             if sender.send(Ok(chunk)).is_err() {
-                if too_slow_to_drain(received, started.elapsed(), body.remaining()) {
-                    return Ok(Sent::Done);
+                if let Some(left) = leave(retire, received, started.elapsed(), body.remaining()) {
+                    return Ok(left);
                 }
                 drain_until = Some(Instant::now() + LONGEST_DRAIN_TIME);
             }
@@ -597,8 +701,16 @@ impl Lanes {
 
 enum Sent {
     Done,
+    Retired,
     YieldedBeforeAnyByte,
     GaveWay,
+}
+
+fn leave(retire: &AtomicBool, received: u64, elapsed: Duration, remaining: u64) -> Option<Sent> {
+    if retire.load(Ordering::SeqCst) {
+        return Some(Sent::Retired);
+    }
+    too_slow_to_drain(received, elapsed, remaining).then_some(Sent::Done)
 }
 
 fn too_slow_to_drain(received: u64, elapsed: Duration, remaining: u64) -> bool {
@@ -630,7 +742,10 @@ impl Lane<'_> {
 
 impl Drop for Lane<'_> {
     fn drop(&mut self) {
-        if let Some(slot) = self.slot.take() {
+        if let Some(mut slot) = self.slot.take() {
+            if self.retired {
+                slot.origin = None;
+            }
             lock(&self.lanes.free).push(slot);
         }
         if !self.gave_way {

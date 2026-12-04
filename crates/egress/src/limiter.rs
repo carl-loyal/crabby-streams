@@ -151,7 +151,11 @@ pub async fn acquire_leaving(limiters: &[(&RateLimiter, usize)]) {
 }
 
 pub fn try_acquire_all(limiters: &[&RateLimiter]) -> bool {
-    grant_all(&without_reserve(limiters), Instant::now()).is_none()
+    try_acquire_leaving(&without_reserve(limiters))
+}
+
+pub(crate) fn try_acquire_leaving(limiters: &[(&RateLimiter, usize)]) -> bool {
+    grant_all(limiters, Instant::now()).is_none()
 }
 
 pub fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
