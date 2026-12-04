@@ -261,7 +261,9 @@ pub fn open_input(
     for parameters in &unknown {
         unsafe { (**parameters).codec_id = sys::AVCodecID::AV_CODEC_ID_BIN_DATA };
     }
+    let detached = detach_attachment_data(context);
     let found = unsafe { sys::avformat_find_stream_info(context, std::ptr::null_mut()) };
+    restore_attachment_data(&detached);
     for parameters in &unknown {
         unsafe { (**parameters).codec_id = sys::AVCodecID::AV_CODEC_ID_NONE };
     }
@@ -274,6 +276,51 @@ pub fn open_input(
         });
     }
     Ok(unsafe { Input::wrap_with_custom_io_and_interrupt(context, io, interrupt.guard) })
+}
+
+struct Detached {
+    parameters: *mut sys::AVCodecParameters,
+    data: *mut u8,
+    size: i32,
+}
+
+fn detach_attachment_data(context: *mut sys::AVFormatContext) -> Vec<Detached> {
+    let count = usize::try_from(unsafe { (*context).nb_streams }).unwrap_or(0);
+    if count == 0 {
+        return Vec::new();
+    }
+    let streams = unsafe { std::slice::from_raw_parts((*context).streams, count) };
+    streams
+        .iter()
+        .map(|stream| unsafe { (**stream).codecpar })
+        .filter(|parameters| unsafe {
+            (**parameters).codec_type == sys::AVMediaType::AVMEDIA_TYPE_ATTACHMENT
+                && !(**parameters).extradata.is_null()
+        })
+        .map(|parameters| unsafe {
+            let detached = Detached {
+                parameters,
+                data: (*parameters).extradata,
+                size: (*parameters).extradata_size,
+            };
+            (*parameters).extradata = std::ptr::null_mut();
+            (*parameters).extradata_size = 0;
+            detached
+        })
+        .collect()
+}
+
+fn restore_attachment_data(detached: &[Detached]) {
+    for entry in detached {
+        unsafe {
+            let parameters = entry.parameters;
+            if !(*parameters).extradata.is_null() {
+                sys::av_freep((&raw mut (*parameters).extradata).cast());
+            }
+            (*parameters).extradata = entry.data;
+            (*parameters).extradata_size = entry.size;
+        }
+    }
 }
 
 fn unknown_attachments(context: *mut sys::AVFormatContext) -> Vec<*mut sys::AVCodecParameters> {
