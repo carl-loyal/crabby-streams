@@ -652,7 +652,7 @@ fn top_level_boxes(data: &[u8]) -> Vec<&[u8]> {
     let mut rest = data;
     while rest.len() >= BOX_HEADER_BYTES {
         let size = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
-        boxes.push(&rest[4..BOX_HEADER_BYTES]);
+        boxes.push(box_type(rest));
         if size < BOX_HEADER_BYTES || size > rest.len() {
             break;
         }
@@ -668,10 +668,17 @@ fn a_long_fmp4_segment_is_written_as_several_fragments() {
     let profile = crate::choice_tests::browser();
     let decision = decide(&info, &Request::new(&profile)).expect("playable");
     let output = decision.output.expect("an output");
-    let (_, segments) = run(&source, &output, &[Duration::ZERO], 0);
+    let (init, segments) = run(&source, &output, &[Duration::ZERO], 0);
     assert_eq!(segments.len(), 1);
     let boxes = top_level_boxes(&segments[0].data);
     let fragments = boxes.iter().filter(|kind| **kind == b"moof").count();
     assert!(fragments >= 2, "{fragments} fragments");
     assert_eq!(boxes.first().copied(), Some(&b"moof"[..]));
+    let remuxed = demuxer(&joined(init, &segments)).info();
+    assert_eq!(kinds(&remuxed), vec!["h264", "aac"]);
+    let played = remuxed.duration.expect("a duration");
+    let expected = info.duration.expect("a duration");
+    assert!(played.abs_diff(expected) < DURATION_TOLERANCE, "{played:?}");
 }
+
+const DURATION_TOLERANCE: Duration = Duration::from_millis(100);

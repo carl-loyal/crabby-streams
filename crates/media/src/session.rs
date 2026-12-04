@@ -44,7 +44,8 @@ const QSV_PIXELS: (&str, format::Pixel) = ("nv12", format::Pixel::NV12);
 const HEVC_TAG: [u8; 4] = *b"hvc1";
 const NO_TAG: [u8; 4] = [0; 4];
 const MP4_FLAGS: &str = "frag_custom+empty_moov+default_base_moof+skip_trailer+frag_discont";
-const FRAGMENT_MICROSECONDS: &str = "1000000";
+const FRAGMENT_DURATION_MICROS: &str = "1000000";
+const FRAGMENT_MAX_BYTES: &str = "4194304";
 const CUT_TOLERANCE_MICROS: i64 = 2_000;
 const H264_LEVEL_DIGITS: i32 = 10;
 
@@ -910,7 +911,8 @@ impl Session {
         let mut options = Dictionary::new();
         if output.segments == Segments::Fmp4 {
             options.set("movflags", MP4_FLAGS);
-            options.set("frag_duration", FRAGMENT_MICROSECONDS);
+            options.set("frag_duration", FRAGMENT_DURATION_MICROS);
+            options.set("frag_size", FRAGMENT_MAX_BYTES);
             options.set("avoid_negative_ts", "disabled");
         }
         muxer.write_header_with(options)?;
