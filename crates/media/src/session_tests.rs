@@ -625,3 +625,34 @@ fn a_take_with_nothing_written_reserves_no_buffer() {
     assert!(sink.take().is_empty());
     assert_eq!(sink.capacity(), 0);
 }
+
+const BOX_HEADER_BYTES: usize = 8;
+
+fn top_level_boxes(data: &[u8]) -> Vec<&[u8]> {
+    let mut boxes = Vec::new();
+    let mut rest = data;
+    while rest.len() >= BOX_HEADER_BYTES {
+        let size = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        boxes.push(&rest[4..BOX_HEADER_BYTES]);
+        if size < BOX_HEADER_BYTES || size > rest.len() {
+            break;
+        }
+        rest = &rest[size..];
+    }
+    boxes
+}
+
+#[test]
+fn a_long_fmp4_segment_is_written_as_several_fragments() {
+    let source = build(&Spec::h264());
+    let info = demuxer(&source).info();
+    let profile = crate::choice_tests::browser();
+    let decision = decide(&info, &Request::new(&profile)).expect("playable");
+    let output = decision.output.expect("an output");
+    let (_, segments) = run(&source, &output, &[Duration::ZERO], 0);
+    assert_eq!(segments.len(), 1);
+    let boxes = top_level_boxes(&segments[0].data);
+    let fragments = boxes.iter().filter(|kind| **kind == b"moof").count();
+    assert!(fragments >= 2, "{fragments} fragments");
+    assert_eq!(boxes.first().copied(), Some(&b"moof"[..]));
+}
