@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crabby_config::anime::{GENRE, KEYWORDS, ORIGINAL_LANGUAGES};
-use serde::de::IgnoredAny;
+use serde::de::{Deserializer as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +112,26 @@ struct Entry {
     episode_offset: Option<Field<SeasonNumbers>>,
 }
 
+struct EntriesVisitor;
+
+impl<'de> Visitor<'de> for EntriesVisitor {
+    type Value = Mapping;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a list of anime entries")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<Mapping, A::Error> {
+        let mut mapping = Mapping::default();
+        while let Some(entry) = entries.next_element::<Field<Entry>>()? {
+            if let Field::Known(entry) = entry {
+                mapping.add(entry);
+            }
+        }
+        Ok(mapping)
+    }
+}
+
 const SERIES_TYPES: [&str; 2] = ["TV", "ONA"];
 const SPECIALS: u16 = 0;
 
@@ -133,45 +153,44 @@ fn episode_offset(field: Option<Field<SeasonNumbers>>) -> Option<u16> {
 
 impl Mapping {
     pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        let entries: Vec<Field<Entry>> = serde_json::from_slice(bytes)?;
-        let mut mapping = Self::default();
-        for entry in entries {
-            let Field::Known(entry) = entry else {
-                continue;
-            };
-            let Some(tmdb) = Field::known(entry.themoviedb_id) else {
-                continue;
-            };
-            let series =
-                Field::known(entry.kind).is_some_and(|kind| SERIES_TYPES.contains(&kind.as_str()));
-            let ids = AnimeIds {
-                anidb: Field::known(entry.anidb_id),
-                anilist: Field::known(entry.anilist_id),
-                mal: Field::known(entry.mal_id),
-                kitsu: Field::known(entry.kitsu_id),
-                tvdb: Field::known(entry.tvdb_id),
-                imdb: Field::known(entry.imdb_id).and_then(|ids| ids.into_iter().next()),
-            };
-            if let Some(show) = Field::known(tmdb.tv) {
-                let Some(season) = season_key(entry.season) else {
-                    continue;
-                };
-                mapping.shows.entry(show).or_default().push(SeasonEntry {
-                    season,
-                    offset: episode_offset(entry.episode_offset),
-                    series,
-                    ids,
-                });
-            } else if let Some(movies) = Field::known(tmdb.movie) {
-                for movie in movies {
-                    mapping.movies.entry(movie).or_insert_with(|| ids.clone());
-                }
-            }
-        }
+        let mut entries = serde_json::Deserializer::from_slice(bytes);
+        let mut mapping = entries.deserialize_seq(EntriesVisitor)?;
+        entries.end()?;
         for entries in mapping.shows.values_mut() {
             entries.sort_by_key(|entry| (entry.season, entry.offset, !entry.series));
         }
         Ok(mapping)
+    }
+
+    fn add(&mut self, entry: Entry) {
+        let Some(tmdb) = Field::known(entry.themoviedb_id) else {
+            return;
+        };
+        let series =
+            Field::known(entry.kind).is_some_and(|kind| SERIES_TYPES.contains(&kind.as_str()));
+        let ids = AnimeIds {
+            anidb: Field::known(entry.anidb_id),
+            anilist: Field::known(entry.anilist_id),
+            mal: Field::known(entry.mal_id),
+            kitsu: Field::known(entry.kitsu_id),
+            tvdb: Field::known(entry.tvdb_id),
+            imdb: Field::known(entry.imdb_id).and_then(|ids| ids.into_iter().next()),
+        };
+        if let Some(show) = Field::known(tmdb.tv) {
+            let Some(season) = season_key(entry.season) else {
+                return;
+            };
+            self.shows.entry(show).or_default().push(SeasonEntry {
+                season,
+                offset: episode_offset(entry.episode_offset),
+                series,
+                ids,
+            });
+        } else if let Some(movies) = Field::known(tmdb.movie) {
+            for movie in movies {
+                self.movies.entry(movie).or_insert_with(|| ids.clone());
+            }
+        }
     }
 
     pub fn len(&self) -> usize {

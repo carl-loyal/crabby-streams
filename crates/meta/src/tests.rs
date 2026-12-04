@@ -287,6 +287,7 @@ fn the_mapping_gives_ids_and_episodes() {
     assert!(mapping.episode(100, 2, 1).is_none());
     assert!(mapping.show(999).is_none());
     assert!(Mapping::parse(b"{}").is_err());
+    assert!(Mapping::parse(b"[] []").is_err());
 }
 
 const UNCLEAR_MAPPING: &str = r#"[
@@ -2746,4 +2747,16 @@ async fn an_empty_localized_title_sorts_by_the_english_title() {
         .map(|item| (item.title.as_str(), item.sort_name.as_str()))
         .collect();
     assert_eq!(names, vec![("Mango", "mango"), ("Zebra", "zebra")]);
+}
+
+#[test]
+fn the_mapping_falls_back_to_the_earliest_season_of_a_show() {
+    let mapping = Mapping::parse(
+        br#"[
+          {"type": "OVA", "anidb_id": 33, "themoviedb_id": {"tv": 400}, "season": {"tmdb": 3}},
+          {"type": "OVA", "anidb_id": 22, "themoviedb_id": {"tv": 400}, "season": {"tmdb": 2}}
+        ]"#,
+    )
+    .expect("a mapping");
+    assert_eq!(mapping.show(400).and_then(|ids| ids.anidb), Some(22));
 }
