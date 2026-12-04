@@ -1,6 +1,9 @@
+use std::future::poll_fn;
 use std::num::NonZeroU32;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -9,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::client::{Anonymous, Body, Error, Persona, parse};
 use crate::limiter::{RateLimiter, acquire_leaving, try_acquire_leaving};
+use crate::line::{Line, Rank, Stage, Turn};
 
 const BACKGROUND_SHARE_DIVISOR: usize = 2;
 const MIN_BACKGROUND_LANES: usize = 1;
@@ -62,6 +66,7 @@ pub struct Lanes {
     awaiting_start: AtomicUsize,
     played_from: Mutex<Option<Instant>>,
     rescuing: AtomicBool,
+    line: Arc<Line>,
 }
 
 struct Starting<'a>(&'a Lanes);
@@ -256,6 +261,7 @@ impl Lanes {
             awaiting_start: AtomicUsize::new(0),
             played_from: Mutex::new(None),
             rescuing: AtomicBool::new(false),
+            line: Arc::default(),
         })
     }
 
@@ -265,6 +271,30 @@ impl Lanes {
         }
         self.busy.send_modify(|_| {});
         Playing(self)
+    }
+
+    pub fn line_up(&self) -> Turn {
+        self.line.join()
+    }
+
+    pub fn line_up_at(&self, rank: Rank) -> Turn {
+        self.line.join_at(rank)
+    }
+
+    pub fn turns_in_line(&self) -> usize {
+        self.line.len()
+    }
+
+    pub fn lowest_rank_in_line(&self) -> Option<Rank> {
+        self.line.lowest_rank()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owed_and_waiting(&self) -> (usize, usize) {
+        (
+            self.owed.load(Ordering::SeqCst),
+            self.waiting.load(Ordering::SeqCst),
+        )
     }
 
     pub fn is_playing(&self) -> bool {
@@ -283,10 +313,23 @@ impl Lanes {
         self.count == 0
     }
 
+    #[cfg(test)]
     pub(crate) async fn take(&self, url: &str, priority: Priority) -> Result<Lane<'_>, Error> {
+        self.take_in_line(url, priority, None).await
+    }
+
+    pub(crate) async fn take_in_line(
+        &self,
+        url: &str,
+        priority: Priority,
+        turn: Option<&Turn>,
+    ) -> Result<Lane<'_>, Error> {
         let origin = origin(url)?;
+        let playback = priority == Priority::Playback;
+        let fresh = (playback && turn.is_none()).then(|| self.line_up());
+        let turn = turn.or(fresh.as_ref()).filter(|_| playback);
         loop {
-            if let Some(lane) = self.take_once(&origin, priority).await? {
+            if let Some(lane) = self.take_once(&origin, priority, turn).await? {
                 return Ok(lane);
             }
         }
@@ -324,7 +367,12 @@ impl Lanes {
         }
     }
 
-    async fn take_once(&self, origin: &str, priority: Priority) -> Result<Option<Lane<'_>>, Error> {
+    async fn take_once(
+        &self,
+        origin: &str,
+        priority: Priority,
+        turn: Option<&Turn>,
+    ) -> Result<Option<Lane<'_>>, Error> {
         let spare = priority == Priority::Spare;
         self.refuse_a_long_pause()?;
         let busy = match priority {
@@ -341,14 +389,18 @@ impl Lanes {
             }
             Priority::Spare => Some(self.spare.acquire().await.map_err(|_| Error::Closed)?),
         };
-        let permit = match self.permits.try_acquire() {
-            Ok(permit) => permit,
-            Err(TryAcquireError::Closed) => return Err(Error::Closed),
-            Err(TryAcquireError::NoPermits) => {
-                let waiting = (!spare).then(|| Waiting::new(self));
-                let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
-                drop(waiting);
-                permit
+        let permit = if let Some(turn) = turn {
+            self.permit_in_line(turn).await?
+        } else {
+            match self.permits.try_acquire() {
+                Ok(permit) => permit,
+                Err(TryAcquireError::Closed) => return Err(Error::Closed),
+                Err(TryAcquireError::NoPermits) => {
+                    let waiting = (!spare).then(|| Waiting::new(self));
+                    let permit = self.permits.acquire().await.map_err(|_| Error::Closed)?;
+                    drop(waiting);
+                    permit
+                }
             }
         };
         let claimed = if spare {
@@ -376,7 +428,7 @@ impl Lanes {
             if shared {
                 self.until_a_shared_start().await
             } else {
-                self.until_a_playback_start().await
+                self.until_a_playback_start(turn).await
             }
         };
         if spare {
@@ -392,6 +444,41 @@ impl Lanes {
             granted.await?;
         }
         Ok(Some(lane))
+    }
+
+    async fn permit_in_line(&self, turn: &Turn) -> Result<SemaphorePermit<'_>, Error> {
+        self.until_in_turn(|| turn.may_ask_for_a_lane()).await?;
+        let permit = match self.permits.try_acquire() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) => return Err(Error::Closed),
+            Err(TryAcquireError::NoPermits) => {
+                let waiting = Waiting::new(self);
+                let mut acquire = pin!(self.permits.acquire());
+                let asked = poll_fn(|context| Poll::Ready(acquire.as_mut().poll(context))).await;
+                let permit = match asked {
+                    Poll::Ready(permit) => permit,
+                    Poll::Pending => {
+                        turn.reach(Stage::Queued);
+                        acquire.await
+                    }
+                };
+                drop(waiting);
+                permit.map_err(|_| Error::Closed)?
+            }
+        };
+        turn.reach(Stage::Start);
+        Ok(permit)
+    }
+
+    async fn until_in_turn(&self, in_turn: impl Fn() -> bool) -> Result<(), Error> {
+        loop {
+            let mut changed = self.line.subscribe();
+            if in_turn() {
+                return Ok(());
+            }
+            let _ = tokio::time::timeout(PAUSE_CHECK_INTERVAL, changed.changed()).await;
+            self.refuse_a_long_pause()?;
+        }
     }
 
     fn free_slot(&self, origin: &str) -> Result<Slot, Error> {
@@ -438,16 +525,29 @@ impl Lanes {
         Ok(Some(lane))
     }
 
-    async fn until_a_playback_start(&self) -> Result<(), Error> {
+    async fn until_a_playback_start(&self, turn: Option<&Turn>) -> Result<(), Error> {
         let _starting = Starting::new(self);
-        let limiters = [(&self.limiter, 0)];
-        while tokio::time::timeout(PAUSE_CHECK_INTERVAL, acquire_leaving(&limiters))
-            .await
-            .is_err()
-        {
+        let capacity = usize::try_from(self.pace.0.get()).unwrap_or(usize::MAX);
+        loop {
+            let mut changed = self.line.subscribe();
+            let owed_before = turn.map_or(0, Turn::starts_owed_before);
+            let limiters = [(&self.limiter, owed_before)];
+            let granted = async {
+                if owed_before >= capacity {
+                    let _ = changed.changed().await;
+                    return false;
+                }
+                tokio::select! {
+                    biased;
+                    () = acquire_leaving(&limiters) => true,
+                    _ = changed.changed() => false,
+                }
+            };
+            if let Ok(true) = tokio::time::timeout(PAUSE_CHECK_INTERVAL, granted).await {
+                return Ok(());
+            }
             self.refuse_a_long_pause()?;
         }
-        Ok(())
     }
 
     async fn until_a_shared_start(&self) -> Result<(), Error> {
@@ -534,7 +634,7 @@ impl Lanes {
         size: u64,
         priority: Priority,
     ) -> Received {
-        self.stream_retiring(url, range, size, priority, Arc::default())
+        self.stream_retiring(url, range, size, priority, Arc::default(), None)
     }
 
     pub fn stream_retiring(
@@ -544,13 +644,18 @@ impl Lanes {
         size: u64,
         priority: Priority,
         retire: Arc<AtomicBool>,
+        turn: Option<Turn>,
     ) -> Received {
+        let turn = match priority {
+            Priority::Playback => Some(turn.unwrap_or_else(|| self.line_up())),
+            Priority::Background | Priority::Spare => None,
+        };
         let (sender, receiver) = mpsc::unbounded_channel();
         let lanes = Arc::clone(self);
         let url = url.to_owned();
         tokio::spawn(async move {
             let ask = (range, size, priority);
-            if let Err(error) = lanes.deliver(&url, ask, &sender, &retire).await {
+            if let Err(error) = lanes.deliver(&url, ask, (&sender, &retire), turn).await {
                 let _ = sender.send(Err(error));
             }
         });
@@ -594,15 +699,16 @@ impl Lanes {
         &self,
         url: &str,
         ((start, end), size, priority): ((u64, u64), u64, Priority),
-        sender: &mpsc::UnboundedSender<Result<Bytes, Error>>,
-        retire: &AtomicBool,
+        (sender, retire): (&mpsc::UnboundedSender<Result<Bytes, Error>>, &AtomicBool),
+        mut turn: Option<Turn>,
     ) -> Result<(), Error> {
         loop {
             let mut lane = tokio::select! {
                 biased;
                 () = sender.closed() => return Ok(()),
-                lane = self.take(url, priority) => lane?,
+                lane = self.take_in_line(url, priority, turn.as_ref()) => lane?,
             };
+            drop(turn.take());
             if sender.is_closed() {
                 return Ok(());
             }

@@ -176,7 +176,7 @@ impl Cdn {
         let retire = Arc::clone(&pieces.progress().retire);
         let received =
             self.lanes
-                .stream_retiring(&self.url, (*at, end), self.size, priority, retire);
+                .stream_retiring(&self.url, (*at, end), self.size, priority, retire, None);
         self.receive(received, (pieces, owner), at).await
     }
 

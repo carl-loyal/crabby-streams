@@ -17,9 +17,10 @@ use crate::lanes::{
     PLAYBACK_RESERVED_REQUESTS, PLAYBACK_START_WINDOWS, RESCUE_RESERVED_REQUESTS,
     SMALLEST_YIELDED_REST, SPARE_RESERVE_LANES,
 };
+use crate::line::Stage;
 use crate::{
     AddressOrder, Anonymous, Credentialed, Error, Lanes, PROFILE, Persona, Placement, Priority,
-    RateLimiter, Received, SubtitleHeaders, send_limited,
+    RateLimiter, Received, SubtitleHeaders, Turn, send_limited,
 };
 
 const SECRET: &str = "secret-value-for-the-test";
@@ -2943,6 +2944,7 @@ async fn a_retired_range_left_by_its_reader_is_not_read_to_the_end() {
         FILE_BYTES,
         Priority::Playback,
         Arc::clone(&retire),
+        None,
     );
     received.recv().await.expect("a chunk").expect("the bytes");
     retire.store(true, Ordering::SeqCst);
@@ -3000,4 +3002,245 @@ async fn a_rescue_leaves_the_last_request_start_to_playback() {
     )
     .await
     .expect("the kept start went to playback");
+}
+
+const ONE_START: NonZeroU32 = NonZeroU32::new(1).unwrap();
+const TWO_STARTS: NonZeroU32 = NonZeroU32::new(2).unwrap();
+const QUEUED_TURNS: usize = 2;
+
+type Granted = Arc<std::sync::Mutex<Vec<&'static str>>>;
+
+fn paced_lanes(count: usize, starts: NonZeroU32, window: Duration) -> Arc<Lanes> {
+    Arc::new(
+        Lanes::for_plain_http_tests(Persona::Browser, count, (starts, window))
+            .expect("make the lanes"),
+    )
+}
+
+fn granted_names(granted: &Granted) -> Vec<&'static str> {
+    granted.lock().expect("the granted names").clone()
+}
+
+fn hold_in_turn(
+    lanes: &Arc<Lanes>,
+    turn: Turn,
+    name: &'static str,
+    granted: &Granted,
+) -> JoinHandle<()> {
+    let lanes = Arc::clone(lanes);
+    let granted = Arc::clone(granted);
+    tokio::spawn(async move {
+        let _lane = lanes
+            .take_in_line(UNUSED_LANE_URL, Priority::Playback, Some(&turn))
+            .await
+            .expect("a lane");
+        drop(turn);
+        granted.lock().expect("the granted names").push(name);
+        std::future::pending::<()>().await;
+    })
+}
+
+async fn use_the_start(lanes: &Lanes) {
+    drop(
+        lanes
+            .take(UNUSED_LANE_URL, Priority::Playback)
+            .await
+            .expect("a lane"),
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn playback_requests_get_lanes_in_the_order_they_lined_up() {
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let granted = Granted::default();
+    let held = lanes
+        .take(UNUSED_LANE_URL, Priority::Playback)
+        .await
+        .expect("a lane");
+    let first = lanes.line_up();
+    let second = lanes.line_up();
+    let _second = hold_in_turn(&lanes, second, "second", &granted);
+    tokio::time::sleep(LANE_WAIT).await;
+    let _first = hold_in_turn(&lanes, first, "first", &granted);
+    tokio::time::sleep(LANE_WAIT).await;
+    drop(held);
+    tokio::time::sleep(LANE_WAIT).await;
+    assert_eq!(granted_names(&granted), ["first"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_playback_request_leaves_the_start_to_an_earlier_one_that_waits_for_it() {
+    let lanes = paced_lanes(PRIORITY_LANES, ONE_START, LIMITER_WINDOW);
+    let granted = Granted::default();
+    use_the_start(&lanes).await;
+    let first = lanes.line_up();
+    first.reach(Stage::Start);
+    let _second = hold_in_turn(&lanes, lanes.line_up(), "second", &granted);
+    tokio::time::sleep(LIMITER_WINDOW + TIMER_SLACK).await;
+    assert_eq!(granted_names(&granted), Vec::<&str>::new());
+    drop(first);
+    tokio::time::sleep(LANE_WAIT).await;
+    assert_eq!(granted_names(&granted), ["second"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_request_with_an_old_rank_does_not_hold_back_one_that_has_a_lane() {
+    let lanes = paced_lanes(SINGLE_LANE, ONE_START, LIMITER_WINDOW);
+    let granted = Granted::default();
+    use_the_start(&lanes).await;
+    let rank = lanes.line_up().rank();
+    let later = hold_in_turn(&lanes, lanes.line_up(), "later", &granted);
+    tokio::time::sleep(TIMER_SLACK).await;
+    let _again = hold_in_turn(&lanes, lanes.line_up_at(rank), "again", &granted);
+    tokio::time::sleep(LIMITER_WINDOW).await;
+    assert_eq!(granted_names(&granted), ["later"]);
+    later.abort();
+    tokio::time::sleep(LIMITER_WINDOW + TIMER_SLACK).await;
+    assert_eq!(granted_names(&granted), ["later", "again"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_turn_does_not_hold_back_later_requests() {
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    drop(lanes.line_up());
+    let later = lanes.line_up();
+    tokio::time::timeout(
+        LANE_WAIT,
+        lanes.take_in_line(UNUSED_LANE_URL, Priority::Playback, Some(&later)),
+    )
+    .await
+    .expect("a lane at once")
+    .map(drop)
+    .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_dropped_before_it_asked_for_a_lane_lets_the_next_one_go() {
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let granted = Granted::default();
+    let held = lanes
+        .take(UNUSED_LANE_URL, Priority::Playback)
+        .await
+        .expect("a lane");
+    let first = hold_in_turn(&lanes, lanes.line_up(), "first", &granted);
+    first.abort();
+    let _second = hold_in_turn(&lanes, lanes.line_up(), "second", &granted);
+    tokio::time::sleep(LANE_WAIT).await;
+    drop(held);
+    tokio::time::sleep(LANE_WAIT).await;
+    assert_eq!(granted_names(&granted), ["second"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn background_requests_do_not_wait_in_the_playback_line() {
+    let lanes = Arc::new(test_lanes(PRIORITY_LANES));
+    let _waiting = lanes.line_up();
+    tokio::time::timeout(LANE_WAIT, lanes.take(UNUSED_LANE_URL, Priority::Background))
+        .await
+        .expect("a lane at once")
+        .map(drop)
+        .expect("a lane");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_playback_ranges_keep_a_turn_and_they_take_it_before_they_run() {
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let range = (0, RANGE_BYTES);
+    let turn = lanes.line_up();
+    let _background = lanes.stream_retiring(
+        UNUSED_LANE_URL,
+        range,
+        FILE_BYTES,
+        Priority::Background,
+        Arc::default(),
+        Some(turn),
+    );
+    assert_eq!(lanes.turns_in_line(), 0);
+    let _playback = lanes.stream(UNUSED_LANE_URL, range, FILE_BYTES, Priority::Playback);
+    assert_eq!(lanes.turns_in_line(), 1);
+}
+
+#[tokio::test]
+async fn playback_ranges_are_answered_in_the_order_they_lined_up() {
+    let (_sockets, url) = serve_refusing(0, Duration::ZERO).await;
+    let lanes = Arc::new(test_lanes(SINGLE_LANE));
+    let range = (0, RANGE_BYTES);
+    let held = lanes.take(&url, Priority::Playback).await.expect("a lane");
+    let first = lanes.line_up();
+    let second = lanes.line_up();
+    let ranged = |turn| {
+        lanes.stream_retiring(
+            &url,
+            range,
+            FILE_BYTES,
+            Priority::Playback,
+            Arc::default(),
+            Some(turn),
+        )
+    };
+    let mut later = ranged(second);
+    tokio::time::sleep(LANE_WAIT).await;
+    let mut earlier = ranged(first);
+    tokio::time::sleep(LANE_WAIT).await;
+    drop(held);
+    earlier.recv().await.expect("a chunk").expect("the bytes");
+    assert!(
+        later.try_recv().is_err(),
+        "the range that lined up later was answered first"
+    );
+    read_all(earlier).await;
+    read_all(later).await;
+}
+
+#[tokio::test]
+async fn a_playback_range_leaves_the_line_when_it_starts_not_when_it_ends() {
+    let (_sockets, url) = pausing_server(RANGE_BYTES, FILE_BYTES).await;
+    let lanes = paced_lanes(LANE_COUNT, TWO_STARTS, LONG_RETRY_AFTER);
+    let range = (0, RANGE_BYTES);
+    let mut open = lanes.stream(&url, range, FILE_BYTES, Priority::Playback);
+    open.recv().await.expect("a chunk").expect("the bytes");
+    let mut next = lanes.stream(&url, range, FILE_BYTES, Priority::Playback);
+    tokio::time::timeout(BODY_PAUSE / 2, next.recv())
+        .await
+        .expect("the next range while the first is open")
+        .expect("a chunk")
+        .expect("the bytes");
+    read_all(open).await;
+    read_all(next).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_playback_request_queued_for_a_lane_is_owed_one() {
+    let lanes = Arc::new(test_lanes(LANE_COUNT));
+    let granted = Granted::default();
+    let mut held = Vec::new();
+    for _ in 0..LANE_COUNT {
+        held.push(
+            lanes
+                .take(UNUSED_LANE_URL, Priority::Playback)
+                .await
+                .expect("a lane"),
+        );
+    }
+    let _queued: Vec<_> = (0..QUEUED_TURNS)
+        .map(|_| hold_in_turn(&lanes, lanes.line_up(), "queued", &granted))
+        .collect();
+    tokio::time::sleep(LANE_WAIT).await;
+    assert_eq!(lanes.owed_and_waiting(), (QUEUED_TURNS, QUEUED_TURNS));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_playback_request_does_not_wait_for_earlier_ones_while_starts_are_left_for_them() {
+    let lanes = paced_lanes(PRIORITY_LANES, TWO_STARTS, LONG_RETRY_AFTER);
+    let earlier = lanes.line_up();
+    earlier.reach(Stage::Start);
+    let later = lanes.line_up();
+    tokio::time::timeout(
+        LANE_WAIT,
+        lanes.take_in_line(UNUSED_LANE_URL, Priority::Playback, Some(&later)),
+    )
+    .await
+    .expect("a start at once")
+    .map(drop)
+    .expect("a lane");
 }
