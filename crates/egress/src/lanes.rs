@@ -416,8 +416,10 @@ impl Lanes {
     }
 
     fn take_a_rescue_lane(&self, origin: &str) -> Result<Option<Lane<'_>>, Error> {
-        let Ok(permit) = self.permits.try_acquire() else {
-            return Ok(None);
+        let permit = match self.permits.try_acquire() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) => return Err(Error::Closed),
+            Err(TryAcquireError::NoPermits) => return Ok(None),
         };
         if !try_acquire_leaving(&[(&self.limiter, RESCUE_RESERVED_REQUESTS)]) {
             return Ok(None);
