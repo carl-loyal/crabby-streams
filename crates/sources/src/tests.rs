@@ -3310,7 +3310,7 @@ fn pick_torrent(
         hash.and_then(InfoHash::parse),
         group,
         (best, false),
-        files.iter().map(seadex::File::as_ref),
+        files.iter().map(seadex::File::file_ref),
     )
 }
 

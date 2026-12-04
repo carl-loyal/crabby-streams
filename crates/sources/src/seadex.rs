@@ -40,7 +40,7 @@ pub struct File {
 }
 
 impl File {
-    pub fn as_ref(&self) -> FileRef<'_> {
+    pub fn file_ref(&self) -> FileRef<'_> {
         FileRef {
             name: &self.name,
             size: self.size,
@@ -150,7 +150,7 @@ struct TorrentRecord<'a> {
     dual_audio: bool,
     #[serde(borrow, default)]
     release_group: Cow<'a, str>,
-    #[serde(borrow, default)]
+    #[serde(default)]
     tags: Vec<Cow<'a, str>>,
     #[serde(borrow, default)]
     files: Vec<FileRecord<'a>>,
