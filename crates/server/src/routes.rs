@@ -139,6 +139,7 @@ fn legacy_target(rest: &[&str]) -> Option<String> {
     match (lower.as_slice(), rest) {
         (["configuration"], _) => Some("/Users/Configuration".to_owned()),
         (["groupingoptions"], _) => Some("/UserViews/GroupingOptions".to_owned()),
+        (["views"], _) => Some("/UserViews".to_owned()),
         (["items"], _) => Some("/Items".to_owned()),
         (["items", "latest"], _) => Some("/Items/Latest".to_owned()),
         (["items", "resume"], _) => Some("/UserItems/Resume".to_owned()),

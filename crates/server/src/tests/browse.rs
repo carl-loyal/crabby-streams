@@ -720,6 +720,9 @@ async fn the_legacy_user_paths_of_jellyfin_web_reach_the_same_items() {
     let modern = client.get(&format!("/Items/{arrival}")).await;
     let legacy = client.get(&format!("/users/{user}/items/{arrival}")).await;
     assert_eq!(legacy["Name"], modern["Name"]);
+    let views = client.get("/UserViews").await;
+    assert!(!views["Items"].as_array().expect("views").is_empty());
+    assert_eq!(client.get(&format!("/Users/{user}/Views")).await, views);
     let (status, _) = client
         .call(
             "POST",
@@ -739,6 +742,7 @@ async fn the_legacy_user_paths_of_jellyfin_web_reach_the_same_items() {
     let other = "0123456789abcdef0123456789abcdef";
     for path in [
         format!("/Users/{other}/Items/{arrival}"),
+        format!("/Users/{other}/Views"),
         format!("/Items/{arrival}?userId={other}"),
         format!("/Users/{other}/Items/{arrival}?userId={user}"),
         format!("/Items/{arrival}?userId={other}&userId={user}"),
