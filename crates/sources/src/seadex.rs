@@ -1,10 +1,13 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use crabby_config::seadex::{ALTERNATIVE_SCORE, API_URL, BEST_SCORE};
+use crabby_egress::Bytes;
 use crabby_parse::parse_episode_title;
 use crabby_trash::{Pick, Standing};
 use serde::Deserialize;
+use serde::de::{Deserializer as _, SeqAccess, Visitor};
 
 use crate::Error;
 use crate::http::{Call, Http, Route};
@@ -36,69 +39,132 @@ pub struct File {
     pub size: u64,
 }
 
+impl File {
+    pub fn as_ref(&self) -> FileRef<'_> {
+        FileRef {
+            name: &self.name,
+            size: self.size,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRef<'a> {
+    pub name: &'a str,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Torrent {
     pub hash: Option<InfoHash>,
-    pub group: String,
+    pub group: Box<str>,
     pub best: bool,
     pub dual_audio: bool,
-    pub files: Vec<File>,
+    names: Box<str>,
+    name_ends: Box<[u32]>,
+    sizes: Box<[u64]>,
 }
 
 impl Torrent {
+    pub fn new<'a>(
+        hash: Option<InfoHash>,
+        group: &str,
+        (best, dual_audio): (bool, bool),
+        files: impl Iterator<Item = FileRef<'a>> + Clone,
+    ) -> Self {
+        let mut names = String::with_capacity(files.clone().map(|file| file.name.len()).sum());
+        let count = files.clone().count();
+        let mut name_ends = Vec::with_capacity(count);
+        let mut sizes = Vec::with_capacity(count);
+        for file in files {
+            names.push_str(file.name);
+            name_ends.push(u32::try_from(names.len()).unwrap_or(u32::MAX));
+            sizes.push(file.size);
+        }
+        Self {
+            hash,
+            group: group.into(),
+            best,
+            dual_audio,
+            names: names.into_boxed_str(),
+            name_ends: name_ends.into_boxed_slice(),
+            sizes: sizes.into_boxed_slice(),
+        }
+    }
+
     pub fn size(&self) -> u64 {
-        self.files
+        self.sizes
             .iter()
-            .fold(0, |total, file| total.saturating_add(file.size))
+            .fold(0, |total, size| total.saturating_add(*size))
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.sizes.len()
+    }
+
+    pub fn file(&self, position: usize) -> Option<FileRef<'_>> {
+        let end = usize::try_from(*self.name_ends.get(position)?).ok()?;
+        let start = match position.checked_sub(1) {
+            Some(previous) => usize::try_from(self.name_ends[previous]).ok()?,
+            None => 0,
+        };
+        Some(FileRef {
+            name: self.names.get(start..end)?,
+            size: self.sizes[position],
+        })
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = FileRef<'_>> {
+        (0..self.file_count()).filter_map(|position| self.file(position))
     }
 }
 
 #[derive(Deserialize)]
-struct Page {
-    #[serde(default)]
-    items: Vec<EntryRecord>,
+struct Page<'a> {
+    #[serde(borrow, default)]
+    items: Vec<EntryRecord<'a>>,
 }
 
 #[derive(Deserialize)]
-struct EntryRecord {
+struct EntryRecord<'a> {
     #[serde(rename = "alID", default)]
     anilist: u32,
-    #[serde(default)]
-    expand: Option<Expand>,
+    #[serde(borrow, default)]
+    expand: Option<Expand<'a>>,
 }
 
 #[derive(Deserialize)]
-struct Expand {
-    #[serde(default)]
-    trs: Vec<TorrentRecord>,
+struct Expand<'a> {
+    #[serde(borrow, default)]
+    trs: Vec<TorrentRecord<'a>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TorrentRecord {
-    #[serde(default)]
-    info_hash: String,
+struct TorrentRecord<'a> {
+    #[serde(borrow, default)]
+    info_hash: Cow<'a, str>,
     #[serde(default)]
     is_best: bool,
     #[serde(default)]
     dual_audio: bool,
-    #[serde(default)]
-    release_group: String,
-    #[serde(default)]
-    tags: Vec<String>,
-    #[serde(default)]
-    files: Vec<FileRecord>,
+    #[serde(borrow, default)]
+    release_group: Cow<'a, str>,
+    #[serde(borrow, default)]
+    tags: Vec<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    files: Vec<FileRecord<'a>>,
 }
 
 #[derive(Deserialize)]
-struct FileRecord {
-    #[serde(default)]
-    name: String,
+struct FileRecord<'a> {
+    #[serde(borrow, default)]
+    name: Cow<'a, str>,
     #[serde(default)]
     length: u64,
 }
 
-impl TorrentRecord {
+impl TorrentRecord<'_> {
     fn torrent(self) -> Option<Torrent> {
         if self
             .tags
@@ -107,21 +173,18 @@ impl TorrentRecord {
         {
             return None;
         }
-        Some(Torrent {
-            hash: InfoHash::parse(&self.info_hash),
-            group: self.release_group.trim().to_owned(),
-            best: self.is_best,
-            dual_audio: self.dual_audio,
-            files: self
-                .files
-                .into_iter()
+        Some(Torrent::new(
+            InfoHash::parse(&self.info_hash),
+            self.release_group.trim(),
+            (self.is_best, self.dual_audio),
+            self.files
+                .iter()
                 .filter(|file| !file.name.is_empty())
-                .map(|file| File {
-                    name: file.name,
+                .map(|file| FileRef {
+                    name: &file.name,
                     size: file.length,
-                })
-                .collect(),
-        })
+                }),
+        ))
     }
 }
 
@@ -133,11 +196,9 @@ pub struct Index {
 
 impl Index {
     pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
-        let pages: Vec<Page> = serde_json::from_slice(bytes)?;
-        let mut index = Self::default();
-        for page in pages {
-            index.add(page);
-        }
+        let mut pages = serde_json::Deserializer::from_slice(bytes);
+        let index = pages.deserialize_seq(PagesVisitor)?;
+        pages.end()?;
         Ok(index)
     }
 
@@ -182,6 +243,24 @@ impl Index {
     }
 }
 
+struct PagesVisitor;
+
+impl<'de> Visitor<'de> for PagesVisitor {
+    type Value = Index;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a list of SeaDex pages")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut pages: A) -> Result<Index, A::Error> {
+        let mut index = Index::default();
+        while let Some(page) = pages.next_element::<Page>()? {
+            index.add(page);
+        }
+        Ok(index)
+    }
+}
+
 #[derive(Debug)]
 pub struct Fetched {
     pub entries: usize,
@@ -189,7 +268,7 @@ pub struct Fetched {
     pub bytes: Vec<u8>,
 }
 
-async fn page<H: Http>(http: &H, number: usize) -> Result<(Page, Vec<u8>), Error> {
+async fn page<H: Http>(http: &H, number: usize) -> Result<Bytes, Error> {
     let call = Call::get(
         Route::Public,
         format!("{API_URL}{RECORDS_PATH}"),
@@ -207,16 +286,16 @@ async fn page<H: Http>(http: &H, number: usize) -> Result<(Page, Vec<u8>), Error
         TOO_MANY_REQUESTS => return Err(Error::RateLimited),
         status => return Err(Error::Status(status)),
     }
-    let page = serde_json::from_slice(&reply.body)
-        .map_err(|_| Error::Malformed("the SeaDex page is not valid JSON"))?;
-    Ok((page, reply.body.to_vec()))
+    Ok(reply.body)
 }
 
 pub async fn fetch<H: Http>(http: &H) -> Result<(Index, Fetched), Error> {
     let mut index = Index::default();
     let mut bytes = vec![LIST_START];
     for number in 1..=MAX_PAGES {
-        let (page, body) = page(http, number).await?;
+        let body = page(http, number).await?;
+        let page: Page = serde_json::from_slice(&body)
+            .map_err(|_| Error::Malformed("the SeaDex page is not valid JSON"))?;
         let count = page.items.len();
         if number > 1 {
             bytes.push(LIST_SEPARATOR);
@@ -244,12 +323,11 @@ pub async fn fetch<H: Http>(http: &H) -> Result<(Index, Fetched), Error> {
 
 fn remote_files(torrent: &Torrent) -> Vec<RemoteFile> {
     torrent
-        .files
-        .iter()
+        .files()
         .enumerate()
         .map(|(position, file)| RemoteFile {
             id: i64::try_from(position).unwrap_or(i64::MAX),
-            name: file.name.clone(),
+            name: file.name.to_owned(),
             size: file.size,
         })
         .collect()
@@ -315,7 +393,7 @@ fn file_position(torrent: &Torrent, wanted: Wanted, cour: Option<AniList>) -> Op
         (Wanted::Episode { .. }, _) => pick(&files, wanted, None)?,
     };
     let position = usize::try_from(chosen.id).ok()?;
-    (position < torrent.files.len()).then_some(position)
+    (position < torrent.file_count()).then_some(position)
 }
 
 #[derive(Debug, Default)]
@@ -333,9 +411,9 @@ impl Chosen {
         }
     }
 
-    fn file<'a>(&self, torrents: &'a [Torrent], position: usize) -> Option<&'a File> {
+    fn file<'a>(&self, torrents: &'a [Torrent], position: usize) -> Option<FileRef<'a>> {
         let file = (*self.positions.get(position)?)?;
-        torrents.get(position)?.files.get(file)
+        torrents.get(position)?.file(file)
     }
 }
 
@@ -361,7 +439,7 @@ pub(crate) fn candidates(torrents: &[Torrent], chosen: &Chosen) -> Vec<Found> {
         .filter_map(|(position, torrent)| {
             let hash = torrent.hash?;
             let file = chosen.file(torrents, position)?;
-            let name = base_name(&file.name).to_owned();
+            let name = base_name(file.name).to_owned();
             Some(Found {
                 title: name.clone(),
                 identity: Identity::Torrent(hash),
@@ -435,7 +513,7 @@ impl<'a> Lookup<'a> {
         let holds = item.filename.as_deref().is_some_and(|filename| {
             self.chosen
                 .file(self.torrents, position)
-                .is_some_and(|file| base_name(&file.name).eq_ignore_ascii_case(base_name(filename)))
+                .is_some_and(|file| base_name(file.name).eq_ignore_ascii_case(base_name(filename)))
         });
         Some((&self.torrents[position], holds))
     }

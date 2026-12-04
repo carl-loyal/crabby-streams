@@ -3205,10 +3205,7 @@ fn seadex_keeps_each_release_that_is_not_broken() {
     assert_eq!(index.len(), 1);
     assert_eq!(index.torrents(), 3);
     let torrents = index.get(SEADEX_ANILIST).expect("the entry");
-    let groups: Vec<&str> = torrents
-        .iter()
-        .map(|torrent| torrent.group.as_str())
-        .collect();
+    let groups: Vec<&str> = torrents.iter().map(|torrent| &*torrent.group).collect();
     assert_eq!(groups, ["Best", "Private", "Alternative"]);
     assert_eq!(torrents[0].hash, InfoHash::parse(HASH));
     assert!(torrents[0].best && !torrents[0].dual_audio);
@@ -3309,13 +3306,12 @@ fn pick_torrent(
     best: bool,
     files: Vec<seadex::File>,
 ) -> seadex::Torrent {
-    seadex::Torrent {
-        hash: hash.and_then(InfoHash::parse),
-        group: group.to_owned(),
-        best,
-        dual_audio: false,
-        files,
-    }
+    seadex::Torrent::new(
+        hash.and_then(InfoHash::parse),
+        group,
+        (best, false),
+        files.iter().map(seadex::File::as_ref),
+    )
 }
 
 fn second_cour() -> Title {
@@ -3625,7 +3621,7 @@ fn a_seadex_lookup_keeps_the_file_choice_for_each_item() {
         .map(|item| {
             lookup
                 .by_hash(item)
-                .map(|(torrent, holds)| (torrent.group.clone(), holds))
+                .map(|(torrent, holds)| (torrent.group.to_string(), holds))
         })
         .collect();
     let picked = |holds| Some(("Picked".to_owned(), holds));
@@ -3641,10 +3637,7 @@ fn a_seadex_lookup_keeps_the_file_choice_for_each_item() {
     );
     let whole = torrents[1].size();
     let by_size = lookup.by_release(Some("picked"), whole);
-    assert_eq!(
-        by_size.map(|torrent| torrent.group.as_str()),
-        Some("Picked")
-    );
+    assert_eq!(by_size.map(|torrent| &*torrent.group), Some("Picked"));
     assert!(lookup.by_release(Some("Picked"), whole + 1).is_none());
     assert!(lookup.by_release(Some("Picked"), 0).is_none());
     assert!(lookup.by_release(None, whole).is_none());
@@ -3666,7 +3659,7 @@ fn no_file_choice_gives_no_seadex_candidate_and_no_known_file() {
     item.filename = Some(PICKED_FILE.to_owned());
     let found = lookup
         .by_hash(&item)
-        .map(|(torrent, holds)| (torrent.group.as_str(), holds));
+        .map(|(torrent, holds)| (&*torrent.group, holds));
     assert_eq!(found, Some(("Picked", false)));
     let complete = crate::seadex::Chosen::new(&torrents, title.wanted, title.anilist);
     let offered = crate::seadex::candidates(&torrents, &complete);
@@ -3697,4 +3690,38 @@ fn a_hidden_seadex_pick_matches_by_group_and_size() {
     assert_eq!(hashes, [FOURTH_HASH, THIRD_HASH]);
     assert!(ranked[0].format_score >= crabby_config::seadex::ALTERNATIVE_SCORE);
     assert!(ranked[1].format_score < crabby_config::seadex::ALTERNATIVE_SCORE);
+}
+
+#[test]
+fn seadex_keeps_each_file_name_and_size_of_a_torrent() {
+    let torrent = json!({
+        "infoHash": HASH,
+        "isBest": true,
+        "releaseGroup": " Packed ",
+        "tags": [],
+        "files": [
+            {"name": "[Packed] Show - 01.mkv", "length": 1},
+            {"name": "", "length": 5},
+            {"name": "[Packed] Show \"Special\" - 02.mkv", "length": 2},
+            {"name": "[Packed] Show - 03.mkv", "length": 3},
+        ],
+    });
+    let page = seadex_page(vec![seadex_entry(SEADEX_ANILIST, vec![torrent])]);
+    let index = seadex::Index::parse(format!("[{page}]").as_bytes()).expect("an index");
+    let torrents = index.get(SEADEX_ANILIST).expect("the entry");
+    let files: Vec<(&str, u64)> = torrents[0]
+        .files()
+        .map(|file| (file.name, file.size))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("[Packed] Show - 01.mkv", 1),
+            ("[Packed] Show \"Special\" - 02.mkv", 2),
+            ("[Packed] Show - 03.mkv", 3),
+        ]
+    );
+    assert_eq!(torrents[0].file(3), None);
+    assert_eq!(&*torrents[0].group, "Packed");
+    assert_eq!(torrents[0].size(), 6);
 }
