@@ -1687,7 +1687,7 @@ async fn a_playback_part_lines_up_for_a_lane_when_it_is_made_not_when_it_runs() 
 }
 
 #[tokio::test]
-async fn a_part_read_again_lines_up_with_the_rank_it_had() {
+async fn a_part_with_a_kept_rank_lines_up_at_that_rank() {
     let (lanes, cdn) = cdn_for_line_tests();
     let rank = lanes.line_up().rank();
     let _later = lanes.line_up();

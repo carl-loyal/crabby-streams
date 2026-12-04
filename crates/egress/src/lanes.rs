@@ -454,7 +454,7 @@ impl Lanes {
             Err(TryAcquireError::NoPermits) => {
                 let waiting = Waiting::new(self);
                 let mut acquire = pin!(self.permits.acquire());
-                let asked = tokio::task::unconstrained(poll_fn(|context| {
+                let asked = tokio::task::coop::unconstrained(poll_fn(|context| {
                     Poll::Ready(acquire.as_mut().poll(context))
                 }))
                 .await;
