@@ -284,7 +284,7 @@ struct Detached {
     size: i32,
 }
 
-fn detach_attachment_data(context: *mut sys::AVFormatContext) -> Vec<Detached> {
+fn attachment_parameters(context: *mut sys::AVFormatContext) -> Vec<*mut sys::AVCodecParameters> {
     let count = usize::try_from(unsafe { (*context).nb_streams }).unwrap_or(0);
     if count == 0 {
         return Vec::new();
@@ -295,8 +295,14 @@ fn detach_attachment_data(context: *mut sys::AVFormatContext) -> Vec<Detached> {
         .map(|stream| unsafe { (**stream).codecpar })
         .filter(|parameters| unsafe {
             (**parameters).codec_type == sys::AVMediaType::AVMEDIA_TYPE_ATTACHMENT
-                && !(**parameters).extradata.is_null()
         })
+        .collect()
+}
+
+fn detach_attachment_data(context: *mut sys::AVFormatContext) -> Vec<Detached> {
+    attachment_parameters(context)
+        .into_iter()
+        .filter(|parameters| unsafe { !(**parameters).extradata.is_null() })
         .map(|parameters| unsafe {
             let detached = Detached {
                 parameters,
@@ -324,18 +330,9 @@ fn restore_attachment_data(detached: &[Detached]) {
 }
 
 fn unknown_attachments(context: *mut sys::AVFormatContext) -> Vec<*mut sys::AVCodecParameters> {
-    let count = usize::try_from(unsafe { (*context).nb_streams }).unwrap_or(0);
-    if count == 0 {
-        return Vec::new();
-    }
-    let streams = unsafe { std::slice::from_raw_parts((*context).streams, count) };
-    streams
-        .iter()
-        .map(|stream| unsafe { (**stream).codecpar })
-        .filter(|parameters| unsafe {
-            (**parameters).codec_type == sys::AVMediaType::AVMEDIA_TYPE_ATTACHMENT
-                && (**parameters).codec_id == sys::AVCodecID::AV_CODEC_ID_NONE
-        })
+    attachment_parameters(context)
+        .into_iter()
+        .filter(|parameters| unsafe { (**parameters).codec_id == sys::AVCodecID::AV_CODEC_ID_NONE })
         .collect()
 }
 
