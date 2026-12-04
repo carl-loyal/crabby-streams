@@ -17,7 +17,7 @@ use crate::upstream::{
 use crate::window::Parts;
 use crate::{
     Cause, Error, Fault, Feed, Flights, Lookup, Reader, SegmentSource, Sink, Spans, Stop, Timeline,
-    Transcoders, Upstream, near_end,
+    Transcode, Transcoders, Upstream, near_end,
 };
 
 const FILE_BYTES: usize = 10_000;
@@ -1696,3 +1696,60 @@ async fn a_part_with_a_kept_rank_lines_up_at_that_rank() {
     let _part = cdn.part(0, CDN_TEST_PART, pieces, Priority::Playback);
     assert_eq!(lanes.lowest_rank_in_line(), Some(rank));
 }
+
+const LARGE_SEGMENT_BYTES: usize = 1_000_000;
+const MANY_SEGMENTS_AHEAD: usize = 8;
+
+struct Large {
+    next: usize,
+    made: Arc<AtomicUsize>,
+}
+
+impl SegmentSource for Large {
+    fn next_segment(&mut self) -> Result<Option<Segment>, Error> {
+        let index = self.next;
+        self.next += 1;
+        self.made.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(Segment {
+            index,
+            data: Bytes::from(vec![0; LARGE_SEGMENT_BYTES]),
+        }))
+    }
+}
+
+async fn large_transcode(bytes_ahead: usize) -> (Transcode, Arc<AtomicUsize>) {
+    let made = Arc::new(AtomicUsize::new(0));
+    let source = Large {
+        next: 0,
+        made: Arc::clone(&made),
+    };
+    let transcode = Transcoders::new(1, MANY_SEGMENTS_AHEAD)
+        .with_bytes_ahead(bytes_ahead)
+        .start(move |_| Ok(source), 0, Stop::new())
+        .await
+        .expect("a transcode");
+    (transcode, made)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_segments_are_made_ahead_only_up_to_the_byte_budget() {
+    let budget = LARGE_SEGMENT_BYTES * 5 / 2;
+    let (mut transcode, made) = large_transcode(budget).await;
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(made.load(Ordering::SeqCst), 2);
+    assert!(matches!(transcode.segment(0).await, Ok(Lookup::Ready(_))));
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(made.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_segment_larger_than_the_byte_budget_still_passes() {
+    let (mut transcode, made) = large_transcode(LARGE_SEGMENT_BYTES / 2).await;
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(made.load(Ordering::SeqCst), 1);
+    assert!(matches!(transcode.segment(0).await, Ok(Lookup::Ready(_))));
+    let next = tokio::time::timeout(SEGMENT_WAIT, transcode.segment(1)).await;
+    assert!(matches!(next, Ok(Ok(Lookup::Ready(_)))));
+}
+
+const SEGMENT_WAIT: Duration = Duration::from_secs(5);

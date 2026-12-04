@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use crabby_config::media;
 use crabby_media::{Segment, Session};
@@ -9,6 +10,8 @@ use crate::Error;
 use crate::stop::{Stop, Task};
 
 const RECENT_SEGMENTS: usize = 2;
+const SEGMENT_BYTES_AHEAD: usize = 64 * 1024 * 1024;
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 pub trait SegmentSource: Send + 'static {
     fn next_segment(&mut self) -> Result<Option<Segment>, Error>;
@@ -24,6 +27,36 @@ impl SegmentSource for Session {
 pub struct Transcoders {
     permits: Arc<Semaphore>,
     ahead: usize,
+    bytes_ahead: usize,
+}
+
+#[derive(Debug, Default)]
+struct Queued {
+    bytes: Mutex<usize>,
+    changed: Condvar,
+}
+
+impl Queued {
+    fn wait_for_room(&self, budget: usize, next: usize, stop: &Stop) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        while *bytes > 0 && bytes.saturating_add(next) > budget && !stop.is_stopped() {
+            bytes = match self.changed.wait_timeout(bytes, STOP_CHECK_INTERVAL) {
+                Ok((guard, _)) => guard,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
+
+    fn add(&self, length: usize) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        *bytes = bytes.saturating_add(length);
+    }
+
+    fn remove(&self, length: usize) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        *bytes = bytes.saturating_sub(length);
+        self.changed.notify_all();
+    }
 }
 
 impl Default for Transcoders {
@@ -47,6 +80,7 @@ pub struct Transcode {
     next: usize,
     ahead: usize,
     recent: VecDeque<Segment>,
+    queued: Arc<Queued>,
     stop: Arc<Stop>,
     parent: Arc<Stop>,
     _link: Task<()>,
@@ -57,7 +91,14 @@ impl Transcoders {
         Self {
             permits: Arc::new(Semaphore::new(transcodes.max(1))),
             ahead: ahead.max(1),
+            bytes_ahead: SEGMENT_BYTES_AHEAD,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_bytes_ahead(mut self, bytes: usize) -> Self {
+        self.bytes_ahead = bytes;
+        self
     }
 
     pub fn available(&self) -> usize {
@@ -103,6 +144,9 @@ impl Transcoders {
         });
         let (sender, receiver) = mpsc::channel(self.ahead);
         let worker_stop = Arc::clone(&stop);
+        let queued = Arc::new(Queued::default());
+        let worker_queued = Arc::clone(&queued);
+        let budget = self.bytes_ahead;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let mut segments = match make(Arc::clone(&worker_stop)) {
@@ -112,9 +156,18 @@ impl Transcoders {
                     return;
                 }
             };
+            let mut last_length = 0;
             while !worker_stop.is_stopped() {
+                worker_queued.wait_for_room(budget, last_length, &worker_stop);
+                if worker_stop.is_stopped() {
+                    return;
+                }
                 let item = match segments.next_segment() {
-                    Ok(Some(segment)) => Ok(segment),
+                    Ok(Some(segment)) => {
+                        last_length = segment.data.len();
+                        worker_queued.add(last_length);
+                        Ok(segment)
+                    }
                     Ok(None) => return,
                     Err(error) => Err(error),
                 };
@@ -130,6 +183,7 @@ impl Transcoders {
             next: first,
             ahead: self.ahead,
             recent: VecDeque::with_capacity(RECENT_SEGMENTS),
+            queued,
             stop,
             parent,
             _link: link,
@@ -171,6 +225,7 @@ impl Transcode {
                 return Ok(Lookup::End);
             };
             let segment = item?;
+            self.queued.remove(segment.data.len());
             self.next = segment.index + 1;
             self.remember(&segment);
             if segment.index == index {
@@ -190,5 +245,6 @@ impl Transcode {
 impl Drop for Transcode {
     fn drop(&mut self) {
         self.stop.stop();
+        self.queued.changed.notify_all();
     }
 }
