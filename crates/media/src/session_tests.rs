@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crabby_config::Encoder;
 
-use crate::session::{Sink, monotonic};
+use crate::session::{Sink, monotonic, x264_threads};
 use crate::synthetic::{Spec, build};
 use crate::*;
 
@@ -682,3 +682,12 @@ fn a_long_fmp4_segment_is_written_as_several_fragments() {
 }
 
 const DURATION_TOLERANCE: Duration = Duration::from_millis(100);
+
+#[test]
+fn x264_uses_its_own_thread_count_up_to_sixteen_threads() {
+    assert_eq!(x264_threads(1), 1);
+    assert_eq!(x264_threads(4), 6);
+    assert_eq!(x264_threads(10), 15);
+    assert_eq!(x264_threads(11), 16);
+    assert_eq!(x264_threads(32), 16);
+}

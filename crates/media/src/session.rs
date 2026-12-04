@@ -29,6 +29,7 @@ const AUDIO_SAMPLE_RATE: i32 = 48_000;
 const MAX_QUEUED_PACKETS: usize = 1024;
 const MAX_HELD_PACKETS: usize = 4096;
 const SOFTWARE_PRESET: &str = "veryfast";
+const MAX_X264_THREADS: usize = 16;
 const QSV_PRESET: &str = "veryfast";
 const PROBE_H264: &str = "h264_qsv";
 const PROBE_HEVC: &str = "hevc_qsv";
@@ -378,6 +379,10 @@ const fn greatest_common_divisor(mut left: i64, mut right: i64) -> i64 {
     left
 }
 
+pub(crate) fn x264_threads(cores: usize) -> usize {
+    cores.saturating_add(cores / 2).min(MAX_X264_THREADS)
+}
+
 fn threaded() -> threading::Config {
     threading::Config {
         kind: threading::Type::Frame,
@@ -573,6 +578,9 @@ fn open_video(
                 options.set("forced-idr", "1");
                 if plan.codec == VideoCodec::H264 {
                     options.set("profile", "high");
+                    if let Ok(cores) = std::thread::available_parallelism() {
+                        options.set("threads", &x264_threads(cores.get()).to_string());
+                    }
                     if let Some(level) = plan.max_level {
                         options.set(
                             "level",
