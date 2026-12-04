@@ -154,6 +154,15 @@ let
 
         doCheck = false;
 
+        nativeBuildInputs = crateArgs.nativeBuildInputs ++ [ pkgs.makeBinaryWrapper ];
+
+        postInstall = ''
+          mkdir -p $out/libexec
+          mv $out/bin/crabby-streams $out/libexec/crabby-streams
+          makeBinaryWrapper $out/libexec/crabby-streams $out/bin/crabby-streams \
+            --prefix GLIBC_TUNABLES : glibc.malloc.arena_max=2
+        '';
+
         cargoExtraArgs = "--locked --package crabby-streams";
 
         passthru = {
