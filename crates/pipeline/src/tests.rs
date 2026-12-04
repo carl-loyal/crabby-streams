@@ -1733,23 +1733,34 @@ async fn large_transcode(bytes_ahead: usize) -> (Transcode, Arc<AtomicUsize>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn large_segments_are_made_ahead_only_up_to_the_byte_budget() {
-    let budget = LARGE_SEGMENT_BYTES * 5 / 2;
-    let (mut transcode, made) = large_transcode(budget).await;
-    tokio::time::sleep(SETTLE).await;
-    assert_eq!(made.load(Ordering::SeqCst), 2);
+    let (mut transcode, made) = large_transcode(TWO_AND_A_HALF_SEGMENTS).await;
+    settled_count(&made, 2).await;
     assert!(matches!(transcode.segment(0).await, Ok(Lookup::Ready(_))));
+    settled_count(&made, 3).await;
+}
+
+const TWO_AND_A_HALF_SEGMENTS: usize = LARGE_SEGMENT_BYTES * 5 / 2;
+
+async fn settled_count(made: &AtomicUsize, expected: usize) {
+    let reached = tokio::time::timeout(SEGMENT_WAIT, async {
+        while made.load(Ordering::SeqCst) < expected {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "{} made", made.load(Ordering::SeqCst));
     tokio::time::sleep(SETTLE).await;
-    assert_eq!(made.load(Ordering::SeqCst), 3);
+    assert_eq!(made.load(Ordering::SeqCst), expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_segment_larger_than_the_byte_budget_still_passes() {
     let (mut transcode, made) = large_transcode(LARGE_SEGMENT_BYTES / 2).await;
-    tokio::time::sleep(SETTLE).await;
-    assert_eq!(made.load(Ordering::SeqCst), 1);
+    settled_count(&made, 1).await;
     assert!(matches!(transcode.segment(0).await, Ok(Lookup::Ready(_))));
     let next = tokio::time::timeout(SEGMENT_WAIT, transcode.segment(1)).await;
     assert!(matches!(next, Ok(Ok(Lookup::Ready(_)))));
 }
 
 const SEGMENT_WAIT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(10);

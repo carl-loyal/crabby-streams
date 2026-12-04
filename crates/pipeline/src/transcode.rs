@@ -57,6 +57,11 @@ impl Queued {
         *bytes = bytes.saturating_sub(length);
         self.changed.notify_all();
     }
+
+    fn wake(&self) {
+        let _bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        self.changed.notify_all();
+    }
 }
 
 impl Default for Transcoders {
@@ -245,6 +250,6 @@ impl Transcode {
 impl Drop for Transcode {
     fn drop(&mut self) {
         self.stop.stop();
-        self.queued.changed.notify_all();
+        self.queued.wake();
     }
 }
