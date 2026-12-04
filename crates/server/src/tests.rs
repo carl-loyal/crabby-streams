@@ -1171,16 +1171,36 @@ async fn jellyfin_desktop_finds_the_server_before_the_web_login() {
 
 const CLIENT_ORIGIN: &str = "http://tauri.localhost";
 const ASKED_HEADERS: &str = "authorization, content-type";
+const ASKED_METHOD: &str = "POST";
+const ANY_ORIGIN: &str = "*";
+const PREFLIGHT_CACHE_SECONDS: &str = "7200";
+const PREFLIGHT_VARY: &str = "Access-Control-Request-Method, Access-Control-Request-Headers";
+const COOKIE_VARY: &str = "cookie";
 
-fn preflight(path: &str) -> Request<Body> {
+fn bare_preflight(path: &str) -> Request<Body> {
     Request::builder()
         .method(Method::OPTIONS)
         .uri(path)
         .header(header::ORIGIN, CLIENT_ORIGIN)
-        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
-        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, ASKED_HEADERS)
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, ASKED_METHOD)
         .body(Body::empty())
         .expect("a request")
+}
+
+fn preflight(path: &str) -> Request<Body> {
+    let mut request = bare_preflight(path);
+    request.headers_mut().insert(
+        header::ACCESS_CONTROL_REQUEST_HEADERS,
+        header::HeaderValue::from_static(ASKED_HEADERS),
+    );
+    request
+}
+
+fn no_origin(response: &Response) -> bool {
+    response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none()
 }
 
 fn from_origin(mut request: Request<Body>) -> Request<Body> {
@@ -1195,7 +1215,7 @@ fn any_origin(response: &Response) -> bool {
     response
         .headers()
         .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-        .is_some_and(|value| value == "*")
+        .is_some_and(|value| value == ANY_ORIGIN)
 }
 
 #[tokio::test]
@@ -1211,10 +1231,32 @@ async fn a_client_on_another_origin_passes_the_preflight_and_reads_the_api() {
         assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path}");
         assert!(any_origin(&response), "{path}");
         let headers = response.headers();
-        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_METHODS], "POST");
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_METHODS], ASKED_METHOD);
         assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_HEADERS], ASKED_HEADERS);
+        assert_eq!(
+            headers[header::ACCESS_CONTROL_MAX_AGE],
+            PREFLIGHT_CACHE_SECONDS
+        );
+        assert_eq!(headers[header::VARY], PREFLIGHT_VARY);
         assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
     }
+    let simple = harness.send(bare_preflight("/UserViews")).await;
+    assert_eq!(simple.status(), StatusCode::NO_CONTENT);
+    assert!(any_origin(&simple));
+    assert!(
+        !simple
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_HEADERS)
+    );
+    let branding = harness
+        .send(from_origin(
+            Request::get("/Branding/Configuration")
+                .body(Body::empty())
+                .expect("a request"),
+        ))
+        .await;
+    assert!(any_origin(&branding));
+    assert_eq!(branding.headers()[header::VARY], COOKIE_VARY);
     let token = harness.token("other-origin").await;
     let views = harness
         .send(from_origin(signed(
@@ -1257,13 +1299,7 @@ async fn the_link_helper_does_not_answer_other_origins() {
     for path in ["/link", "/link/revoke", "/LINK/Revoke", "/link/web/token"] {
         let response = harness.send(preflight(path)).await;
         assert_ne!(response.status(), StatusCode::NO_CONTENT, "{path}");
-        assert!(
-            response
-                .headers()
-                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-                .is_none(),
-            "{path}"
-        );
+        assert!(no_origin(&response), "{path}");
     }
     let home = harness
         .send(from_origin(
@@ -1272,11 +1308,23 @@ async fn the_link_helper_does_not_answer_other_origins() {
                 .expect("a request"),
         ))
         .await;
-    assert!(
-        home.headers()
-            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-            .is_none()
-    );
+    assert!(no_origin(&home));
+    let token = harness
+        .send(from_origin(
+            Request::post("/link/web/token")
+                .body(Body::empty())
+                .expect("a request"),
+        ))
+        .await;
+    assert!(no_origin(&token));
+    for path in ["/%6Cink/web/token", "//link/web/token"] {
+        let disguised = harness
+            .send(from_origin(
+                Request::post(path).body(Body::empty()).expect("a request"),
+            ))
+            .await;
+        assert_eq!(disguised.status(), StatusCode::NOT_FOUND, "{path}");
+    }
 }
 
 #[tokio::test]
