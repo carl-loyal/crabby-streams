@@ -106,7 +106,11 @@ impl Harness {
             )
             .await
             .expect("a refresh token");
-        let auth = Arc::new(Auth::new(Arc::clone(&store), Offline));
+        let auth = Arc::new(Auth::new(
+            Arc::clone(&store),
+            Offline,
+            Secret::from("offline-client-secret".to_owned()),
+        ));
         let session = auth
             .sessions()
             .create(user.id, web::now())

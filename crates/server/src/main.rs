@@ -766,8 +766,9 @@ async fn serve(passed: Vec<listeners::Passed>) -> Result<(), Box<dyn Error>> {
     )?);
     crabby_egress::check_roots()?;
     let subtitle_sources = external::providers(credentials.subtitles)?;
-    let egress = Egress::new(credentials.oidc_client_secret)?;
-    let auth = Arc::new(Auth::new(Arc::clone(&store), egress));
+    let client_secret = credentials.oidc_client_secret;
+    let egress = Egress::new(credentials::Secret::from(client_secret.expose().to_owned()))?;
+    let auth = Arc::new(Auth::new(Arc::clone(&store), egress, client_secret));
     let meta = Arc::new(Meta::new(Live::new(
         credentials.tmdb_read_token,
         credentials.theintrodb_api_key,

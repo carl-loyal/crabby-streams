@@ -37,4 +37,7 @@ named_values!(SigningAlgorithm {
     Ps256 => "PS256",
     Ps384 => "PS384",
     Ps512 => "PS512",
+    Hs256 => "HS256",
+    Hs384 => "HS384",
+    Hs512 => "HS512",
 });

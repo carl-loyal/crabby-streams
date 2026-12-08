@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crabby_config::credentials::Secret;
-use crabby_config::oidc;
+use crabby_config::{SigningAlgorithm, oidc};
 use crabby_egress::{Credentialed, Method};
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
@@ -307,6 +307,7 @@ fn token_error(error: TokenError) -> Error {
         TokenError::Algorithm => "the token does not use an algorithm of the settings",
         TokenError::UnknownKey => "the token uses an unknown key",
         TokenError::Signature => "the token signature is not valid",
+        TokenError::ShortSecret => "the client secret is too short for the algorithm",
     })
 }
 
@@ -319,15 +320,19 @@ pub fn redirect_uri() -> String {
 
 pub struct Oidc<T> {
     transport: T,
+    client_secret: Secret,
+    pub(crate) algorithms: &'static [SigningAlgorithm],
     redirect_uri: String,
     endpoints: OnceCell<Endpoints>,
     keys: AsyncMutex<KeySet>,
 }
 
 impl<T: Transport> Oidc<T> {
-    pub fn new(transport: T) -> Self {
+    pub fn new(transport: T, client_secret: Secret) -> Self {
         Self {
             transport,
+            client_secret,
+            algorithms: oidc::SIGNING_ALGORITHMS,
             redirect_uri: redirect_uri(),
             endpoints: OnceCell::new(),
             keys: AsyncMutex::new(KeySet::default()),
@@ -498,7 +503,12 @@ impl<T: Transport> Oidc<T> {
     }
 
     async fn verify(&self, token: &str, now: i64) -> Result<Map<String, Value>, Error> {
-        let token = Token::parse(token, oidc::SIGNING_ALGORITHMS).map_err(token_error)?;
+        let token = Token::parse(token, self.algorithms).map_err(token_error)?;
+        if token.symmetric() {
+            return token
+                .verify_secret(self.client_secret.expose().as_bytes())
+                .map_err(token_error);
+        }
         let mut keys = self.keys.lock().await;
         if keys.fetched.is_none() {
             self.fetch_keys(&mut keys, now).await?;

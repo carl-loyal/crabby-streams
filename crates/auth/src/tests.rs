@@ -7,6 +7,7 @@ use btls::bn::{BigNum, BigNumContext};
 use btls::ec::{EcGroup, EcKey};
 use btls::ecdsa::EcdsaSig;
 use btls::hash::MessageDigest;
+use btls::hmac::Hmac;
 use btls::nid::Nid;
 use btls::pkey::{PKey, Private};
 use btls::rsa::{Padding, Rsa};
@@ -28,8 +29,28 @@ const TOKEN_URL: &str = "https://idm.example.org/oauth2/token";
 const SUBJECT: &str = "00000000-0000-4000-8000-000000000001";
 const RSA_BITS: u32 = 2048;
 const SHORT_RSA_BITS: u32 = 1024;
+const CLIENT_SECRET: &str =
+    "client-secret-0123456789abcdef0123456789abcdef0123456789abcdef-auth-test";
+const SHORT_SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 
 static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn client_secret() -> Secret {
+    Secret::from(CLIENT_SECRET.to_owned())
+}
+
+fn hmac_token(algorithm: &str, secret: &[u8], header: &Value, payload: &Value) -> String {
+    let signed = signed_part(header, payload);
+    let digest = match algorithm {
+        "HS256" => MessageDigest::sha256(),
+        "HS384" => MessageDigest::sha384(),
+        _ => MessageDigest::sha512(),
+    };
+    let mut mac = Hmac::init(secret, &digest).expect("a MAC");
+    mac.update(signed.as_bytes()).expect("the data");
+    let signature = mac.finalize().expect("the MAC");
+    format!("{signed}.{}", base64url::encode(&signature))
+}
 
 fn userinfo_url() -> String {
     format!("{}/userinfo", oidc::ISSUER)
@@ -243,6 +264,7 @@ struct ProviderState {
     refresh_without_id_token: bool,
     without_refresh_token: bool,
     without_key_id: bool,
+    hmac: Option<&'static str>,
     extra_payload: Map<String, Value>,
     refresh_failure: Option<(u16, &'static str)>,
 }
@@ -273,6 +295,7 @@ impl Provider {
                 refresh_without_id_token: false,
                 without_refresh_token: false,
                 without_key_id: false,
+                hmac: None,
                 extra_payload: Map::new(),
                 refresh_failure: None,
             }),
@@ -329,7 +352,14 @@ impl Provider {
             payload[name] = value.clone();
         }
         let key = state.keys.last().expect("a signing key");
-        let id_token = if state.without_key_id {
+        let id_token = if let Some(algorithm) = state.hmac {
+            hmac_token(
+                algorithm,
+                CLIENT_SECRET.as_bytes(),
+                &json!({"alg": algorithm, "kid": "first"}),
+                &payload,
+            )
+        } else if state.without_key_id {
             key.sign_raw(&json!({"alg": "ES256"}), &payload)
         } else {
             key.sign(&payload)
@@ -701,6 +731,107 @@ fn larger_curves_need_their_own_algorithm_and_curve() {
 }
 
 #[test]
+fn hmac_tokens_pass_only_with_the_client_secret() {
+    let all = SigningAlgorithm::ALL;
+    let secret = CLIENT_SECRET.as_bytes();
+    let payload = json!({"sub": "x"});
+    let ec = SigningKey::new("one");
+    let keys = token_keys(&ec);
+    for algorithm in ["HS256", "HS384", "HS512"] {
+        let header = json!({"alg": algorithm, "kid": "one"});
+        let token = hmac_token(algorithm, secret, &header, &payload);
+        let parsed = Token::parse(&token, all).expect("a token");
+        assert!(parsed.symmetric());
+        assert_eq!(
+            parsed.verify_secret(secret).expect("a valid token")["sub"],
+            "x",
+            "{algorithm}"
+        );
+        assert_eq!(parsed.verify(&keys), Err(TokenError::UnknownKey));
+        assert_eq!(verify(&token, &keys), Err(TokenError::Algorithm));
+        let other = hmac_token(
+            algorithm,
+            b"another secret that is long enough for HS512 when it is repeated, another secret",
+            &header,
+            &payload,
+        );
+        assert_eq!(
+            Token::parse(&other, all).and_then(|token| token.verify_secret(secret)),
+            Err(TokenError::Signature)
+        );
+        let (signed, signature) = token.rsplit_once('.').expect("a token");
+        let bytes = base64url::decode(signature).expect("a signature");
+        for cut in [&bytes[..bytes.len() - 1], &[]] {
+            let truncated = format!("{signed}.{}", base64url::encode(cut));
+            assert_eq!(
+                Token::parse(&truncated, all).and_then(|token| token.verify_secret(secret)),
+                Err(TokenError::Signature)
+            );
+        }
+        let short = hmac_token(algorithm, SHORT_SECRET, &header, &payload);
+        let expected = if algorithm == "HS256" {
+            Ok("x".to_owned())
+        } else {
+            Err(TokenError::ShortSecret)
+        };
+        assert_eq!(
+            Token::parse(&short, all)
+                .and_then(|token| token.verify_secret(SHORT_SECRET))
+                .map(|claims| claims["sub"].as_str().unwrap_or_default().to_owned()),
+            expected
+        );
+    }
+    let short = hmac_token(
+        "HS256",
+        &SHORT_SECRET[1..],
+        &json!({"alg": "HS256"}),
+        &payload,
+    );
+    assert_eq!(
+        Token::parse(&short, all).and_then(|token| token.verify_secret(&SHORT_SECRET[1..])),
+        Err(TokenError::ShortSecret)
+    );
+    let signed = ec.sign(&payload);
+    let asymmetric = Token::parse(&signed, all).expect("a token");
+    assert!(!asymmetric.symmetric());
+    assert_eq!(asymmetric.verify_secret(secret), Err(TokenError::Algorithm));
+}
+
+#[tokio::test]
+async fn an_hmac_login_uses_the_client_secret_and_no_signing_keys() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    provider.state().hmac = Some("HS512");
+    let mut auth = Auth::new(directory.store(), provider.clone(), client_secret());
+    auth.accept(&[SigningAlgorithm::Es256, SigningAlgorithm::Hs512]);
+    let linked = linked(&auth, &provider).await;
+    assert_eq!(linked.user.subject, SUBJECT);
+    assert_eq!(provider.state().key_fetches, 0);
+    for (algorithms, secret) in [
+        (&[SigningAlgorithm::Es256][..], CLIENT_SECRET),
+        (
+            &[SigningAlgorithm::Hs512][..],
+            "another-client-secret-0123456789abcdef0123456789abcdef0123456789",
+        ),
+    ] {
+        let mut other = Auth::new(
+            directory.store(),
+            provider.clone(),
+            Secret::from(secret.to_owned()),
+        );
+        other.accept(algorithms);
+        let start = other.begin_login(NOW).await.expect("a login");
+        let code = provider.approve(&start.url);
+        assert!(matches!(
+            other
+                .finish_login(&start.cookie, &start.state, &code, NOW)
+                .await,
+            Err(Error::Token(_))
+        ));
+    }
+}
+
+#[test]
 fn rsa_tokens_pass_with_the_padding_of_their_algorithm() {
     let key = RsaKey::new(RSA_BITS);
     let keys = jwt::keys(&json!({"keys": [key.public("rsa")]}));
@@ -748,7 +879,7 @@ async fn a_login_makes_the_user_with_preferences() {
     let provider = Provider::new();
     provider.set_claim(oidc::claims::LANGUAGE, json!("de"));
     provider.set_claim(oidc::claims::CATEGORIES, json!(["anime"]));
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let linked = linked(&auth, &provider).await;
     assert_eq!(linked.user.subject, SUBJECT);
     assert_eq!(linked.user.name, "alice");
@@ -774,7 +905,7 @@ async fn the_display_name_falls_back_to_name() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
     provider.state().claims = claims(&[("name", json!("Alice Example"))]);
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     assert_eq!(linked(&auth, &provider).await.user.name, "Alice Example");
 }
 
@@ -782,7 +913,7 @@ async fn the_display_name_falls_back_to_name() {
 async fn a_login_state_works_one_time() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let start = auth.begin_login(NOW).await.expect("a login");
     let code = provider.approve(&start.url);
     assert!(matches!(
@@ -804,9 +935,9 @@ async fn a_login_state_works_one_time() {
 async fn a_changed_login_cookie_fails() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let other_directory = TestDirectory::new();
-    let other = Auth::new(other_directory.store(), provider.clone());
+    let other = Auth::new(other_directory.store(), provider.clone(), client_secret());
     let start = auth.begin_login(NOW).await.expect("a login");
     let code = provider.approve(&start.url);
     let mut changed = start.cookie.clone().into_bytes();
@@ -832,7 +963,7 @@ async fn a_changed_login_cookie_fails() {
 async fn many_started_logins_do_not_block_a_login() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     for _ in 0..1000 {
         auth.begin_login(NOW).await.expect("a login");
     }
@@ -844,7 +975,7 @@ async fn a_login_without_a_refresh_token_fails() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
     provider.state().without_refresh_token = true;
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let start = auth.begin_login(NOW).await.expect("a login");
     let code = provider.approve(&start.url);
     assert!(matches!(
@@ -870,7 +1001,7 @@ async fn wrong_token_claims_fail() {
             .state()
             .extra_payload
             .insert(name.to_owned(), value);
-        let auth = Auth::new(directory.store(), provider.clone());
+        let auth = Auth::new(directory.store(), provider.clone(), client_secret());
         let start = auth.begin_login(NOW).await.expect("a login");
         let code = provider.approve(&start.url);
         assert!(
@@ -889,7 +1020,7 @@ async fn a_token_without_a_key_id_gets_new_keys() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
     provider.state().without_key_id = true;
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     linked(&auth, &provider).await;
     {
         let mut state = provider.state();
@@ -913,7 +1044,7 @@ async fn a_token_without_a_key_id_and_no_usable_key_gets_new_keys() {
         state.without_key_id = true;
         state.published = 0;
     }
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let start = auth.begin_login(NOW).await.expect("a login");
     let code = provider.approve(&start.url);
     assert!(matches!(
@@ -934,7 +1065,7 @@ async fn a_token_without_a_key_id_and_no_usable_key_gets_new_keys() {
 async fn a_late_login_expires() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let start = auth.begin_login(NOW).await.expect("a login");
     let code = provider.approve(&start.url);
     let late = NOW + oidc::LOGIN_TIMEOUT.as_secs() as i64 + 1;
@@ -958,7 +1089,7 @@ async fn a_wrong_nonce_or_issuer_or_expiry_fails() {
                 _ => state.token_lifetime = -3600,
             }
         }
-        let auth = Auth::new(directory.store(), provider.clone());
+        let auth = Auth::new(directory.store(), provider.clone(), client_secret());
         let start = auth.begin_login(NOW).await.expect("a login");
         let code = provider.approve(&start.url);
         assert!(
@@ -977,7 +1108,7 @@ async fn a_wrong_nonce_or_issuer_or_expiry_fails() {
 async fn a_new_signing_key_is_fetched_once() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     linked(&auth, &provider).await;
     assert_eq!(provider.state().key_fetches, 1);
     {
@@ -1009,7 +1140,7 @@ async fn a_new_signing_key_is_fetched_once() {
 async fn quick_connect_gives_a_device_token_one_time() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let user = linked(&auth, &provider).await.user;
     let status = auth.initiate(client("device-1"), NOW).expect("a request");
     assert!(!status.authorized);
@@ -1056,7 +1187,7 @@ async fn quick_connect_gives_a_device_token_one_time() {
 async fn a_code_expires() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let user = linked(&auth, &provider).await.user;
     let status = auth.initiate(client("device-1"), NOW).expect("a request");
     let late = NOW + crabby_config::quick_connect::CODE_LIFETIME.as_secs() as i64;
@@ -1071,7 +1202,7 @@ async fn a_code_expires() {
 async fn code_attempts_are_limited() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let user = linked(&auth, &provider).await.user;
     let status = auth.initiate(client("device-1"), NOW).expect("a request");
     let wrong = if status.code == "000000" {
@@ -1097,7 +1228,7 @@ async fn code_attempts_are_limited() {
 #[tokio::test]
 async fn a_request_needs_a_device_id() {
     let directory = TestDirectory::new();
-    let auth = Auth::new(directory.store(), Provider::new());
+    let auth = Auth::new(directory.store(), Provider::new(), client_secret());
     assert!(auth.initiate(client(""), NOW).is_err());
 }
 
@@ -1105,7 +1236,7 @@ async fn a_request_needs_a_device_id() {
 async fn a_refresh_applies_new_claims_and_rotates_the_token() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let user = linked(&auth, &provider).await.user;
     let before = auth
         .store()
@@ -1140,7 +1271,7 @@ async fn a_refresh_applies_new_claims_and_rotates_the_token() {
 async fn a_revoked_user_loses_all_devices() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let linked = linked(&auth, &provider).await;
     let user = linked.user;
     let mut tokens = Vec::new();
@@ -1186,7 +1317,7 @@ async fn a_revoked_user_loses_all_devices() {
 async fn an_unreachable_provider_keeps_the_devices() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let user = linked(&auth, &provider).await.user;
     let status = auth.initiate(client("device-1"), NOW).expect("a request");
     auth.authorize(user.id, &status.code, NOW)
@@ -1209,7 +1340,7 @@ async fn an_unreachable_provider_keeps_the_devices() {
 async fn a_code_authorized_before_a_revocation_gives_no_token() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let user = linked(&auth, &provider).await.user;
     let status = auth.initiate(client("device-1"), NOW).expect("a request");
     auth.authorize(user.id, &status.code, NOW)
@@ -1228,14 +1359,14 @@ async fn a_refresh_without_claims_keeps_the_user() {
     let directory = TestDirectory::new();
     let provider = Provider::new();
     provider.set_claim(oidc::claims::QUALITY, json!("2160p"));
-    let auth = Auth::new(directory.store(), provider.clone());
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
     let user = linked(&auth, &provider).await.user;
     {
         let mut state = provider.state();
         state.without_userinfo = true;
         state.refresh_without_id_token = true;
     }
-    let fresh = Auth::new(directory.store(), provider.clone());
+    let fresh = Auth::new(directory.store(), provider.clone(), client_secret());
     let before = fresh
         .store()
         .refresh_token(user.id)
@@ -1276,7 +1407,7 @@ async fn provider_errors_other_than_invalid_grant_keep_the_devices() {
     ] {
         let directory = TestDirectory::new();
         let provider = Provider::new();
-        let auth = Auth::new(directory.store(), provider.clone());
+        let auth = Auth::new(directory.store(), provider.clone(), client_secret());
         let user = linked(&auth, &provider).await.user;
         let status = auth.initiate(client("device-1"), NOW).expect("a request");
         auth.authorize(user.id, &status.code, NOW)

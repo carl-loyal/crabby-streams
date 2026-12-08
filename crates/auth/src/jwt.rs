@@ -2,6 +2,8 @@ use btls::bn::BigNum;
 use btls::ec::{EcGroup, EcKey};
 use btls::ecdsa::EcdsaSig;
 use btls::hash::MessageDigest;
+use btls::hmac::Hmac;
+use btls::memcmp;
 use btls::nid::Nid;
 use btls::pkey::{PKey, Public};
 use btls::rsa::{Padding, Rsa};
@@ -67,6 +69,7 @@ impl Hash {
 
 #[derive(Clone, Copy)]
 enum Scheme {
+    Hmac,
     Ecdsa(Curve),
     RsaPkcs1,
     RsaPss,
@@ -74,6 +77,9 @@ enum Scheme {
 
 const fn method(algorithm: SigningAlgorithm) -> (Scheme, Hash) {
     match algorithm {
+        SigningAlgorithm::Hs256 => (Scheme::Hmac, Hash::Sha256),
+        SigningAlgorithm::Hs384 => (Scheme::Hmac, Hash::Sha384),
+        SigningAlgorithm::Hs512 => (Scheme::Hmac, Hash::Sha512),
         SigningAlgorithm::Es256 => (Scheme::Ecdsa(Curve::P256), Hash::Sha256),
         SigningAlgorithm::Es384 => (Scheme::Ecdsa(Curve::P384), Hash::Sha384),
         SigningAlgorithm::Es512 => (Scheme::Ecdsa(Curve::P521), Hash::Sha512),
@@ -116,6 +122,7 @@ pub(crate) enum TokenError {
     Algorithm,
     UnknownKey,
     Signature,
+    ShortSecret,
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
@@ -262,6 +269,27 @@ impl<'a> Token<'a> {
         self.key_id.is_some()
     }
 
+    pub(crate) const fn symmetric(&self) -> bool {
+        matches!(method(self.algorithm).0, Scheme::Hmac)
+    }
+
+    pub(crate) fn verify_secret(&self, secret: &[u8]) -> Result<Map<String, Value>, TokenError> {
+        let (Scheme::Hmac, hash) = method(self.algorithm) else {
+            return Err(TokenError::Algorithm);
+        };
+        let failed = |_| TokenError::Signature;
+        let mut mac = Hmac::init(secret, &hash.digest()).map_err(failed)?;
+        mac.update(self.signed.as_bytes()).map_err(failed)?;
+        let expected = mac.finalize().map_err(failed)?;
+        if secret.len() < expected.len() {
+            return Err(TokenError::ShortSecret);
+        }
+        if self.signature.len() != expected.len() || !memcmp::eq(&self.signature, &expected) {
+            return Err(TokenError::Signature);
+        }
+        object(self.payload)
+    }
+
     pub(crate) fn verify(&self, keys: &[Key]) -> Result<Map<String, Value>, TokenError> {
         let candidates: Vec<&Key> = keys
             .iter()
@@ -289,6 +317,7 @@ impl<'a> Token<'a> {
                     PublicKey::Ec { .. } => false,
                 })
             }
+            Scheme::Hmac => false,
         };
         if !valid {
             return Err(TokenError::Signature);

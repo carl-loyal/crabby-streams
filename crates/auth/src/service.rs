@@ -70,15 +70,20 @@ pub enum Refreshed {
 }
 
 impl<T: Transport> Auth<T> {
-    pub fn new(store: Arc<Store>, transport: T) -> Self {
+    pub fn new(store: Arc<Store>, transport: T, client_secret: Secret) -> Self {
         Self {
             store,
-            oidc: Oidc::new(transport),
+            oidc: Oidc::new(transport, client_secret),
             quick_connect: QuickConnect::new(),
             sessions: Sessions::default(),
             refreshing: AsyncMutex::new(()),
             unsaved: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accept(&mut self, algorithms: &'static [crabby_config::SigningAlgorithm]) {
+        self.oidc.algorithms = algorithms;
     }
 
     fn unsaved(&self) -> MutexGuard<'_, HashMap<UserId, Secret>> {

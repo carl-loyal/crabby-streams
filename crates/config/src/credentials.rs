@@ -3,7 +3,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::{Indexer, sources, subtitles, usenet};
+use crate::{Indexer, SigningAlgorithm, oidc, sources, subtitles, usenet};
 
 pub const DIRECTORY_VARIABLE: &str = "CREDENTIALS_DIRECTORY";
 pub const TORBOX_API_KEY: &str = "torbox-api-key";
@@ -92,6 +92,29 @@ struct Needs {
     opensubtitles: bool,
     subdl: bool,
     subsource: bool,
+    client_secret_bytes: usize,
+}
+
+const SHA256_BYTES: usize = 32;
+const SHA384_BYTES: usize = 48;
+const SHA512_BYTES: usize = 64;
+
+const fn hmac_key_bytes(algorithms: &[SigningAlgorithm]) -> usize {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < algorithms.len() {
+        let bytes = match algorithms[index] {
+            SigningAlgorithm::Hs256 => SHA256_BYTES,
+            SigningAlgorithm::Hs384 => SHA384_BYTES,
+            SigningAlgorithm::Hs512 => SHA512_BYTES,
+            _ => 0,
+        };
+        if bytes > longest {
+            longest = bytes;
+        }
+        index += 1;
+    }
+    longest
 }
 
 const NEEDS: Needs = Needs {
@@ -99,6 +122,7 @@ const NEEDS: Needs = Needs {
     opensubtitles: subtitles::OPENSUBTITLES.enabled,
     subdl: subtitles::SUBDL.enabled,
     subsource: subtitles::SUBSOURCE.enabled,
+    client_secret_bytes: hmac_key_bytes(oidc::SIGNING_ALGORITHMS),
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -110,6 +134,7 @@ pub enum Error {
     Empty(String),
     NotText(String),
     ControlCharacter(String),
+    Short { name: String, bytes: usize },
 }
 
 impl fmt::Display for Error {
@@ -134,6 +159,11 @@ impl fmt::Display for Error {
                     "the credential {name} contains a control character"
                 )
             }
+            Self::Short { name, bytes } => write!(
+                formatter,
+                "the credential {name} must have at least {bytes} bytes for the HMAC \
+                 algorithms of oidc.signing-algorithms"
+            ),
         }
     }
 }
@@ -202,13 +232,24 @@ fn load_with(directory: &Path, needs: Needs) -> Result<Credentials, Error> {
     Ok(Credentials {
         torbox_api_key: read(directory, TORBOX_API_KEY)?,
         tmdb_read_token: read(directory, TMDB_READ_TOKEN)?,
-        oidc_client_secret: read(directory, OIDC_CLIENT_SECRET)?,
+        oidc_client_secret: client_secret(directory, needs)?,
         storage_key: read(directory, STORAGE_KEY)?,
         nntp,
         indexer_keys,
         subtitles: subtitle_keys(directory, needs)?,
         theintrodb_api_key: read_optional(directory, THEINTRODB_API_KEY)?,
     })
+}
+
+fn client_secret(directory: &Path, needs: Needs) -> Result<Secret, Error> {
+    let secret = read(directory, OIDC_CLIENT_SECRET)?;
+    if secret.expose().len() < needs.client_secret_bytes {
+        return Err(Error::Short {
+            name: OIDC_CLIENT_SECRET.to_owned(),
+            bytes: needs.client_secret_bytes,
+        });
+    }
+    Ok(secret)
 }
 
 fn read(directory: &Path, name: &str) -> Result<Secret, Error> {
@@ -361,6 +402,7 @@ mod tests {
         opensubtitles: false,
         subdl: false,
         subsource: false,
+        client_secret_bytes: 0,
     };
 
     const ALL_SUBTITLES: Needs = Needs {
@@ -368,7 +410,33 @@ mod tests {
         opensubtitles: true,
         subdl: true,
         subsource: true,
+        client_secret_bytes: 0,
     };
+
+    #[test]
+    fn the_hmac_algorithms_set_the_shortest_client_secret() {
+        use SigningAlgorithm::{Es256, Hs256, Hs384, Hs512, Ps512};
+        assert_eq!(hmac_key_bytes(&[Es256, Ps512]), 0);
+        assert_eq!(hmac_key_bytes(&[Es256, Hs256]), SHA256_BYTES);
+        assert_eq!(hmac_key_bytes(&[Hs384, Es256]), SHA384_BYTES);
+        assert_eq!(hmac_key_bytes(&[Hs256, Hs512, Hs384]), SHA512_BYTES);
+        let directory = Directory::complete();
+        let length = format!("value-of-{OIDC_CLIENT_SECRET}").len();
+        let needs = |bytes| Needs {
+            client_secret_bytes: bytes,
+            ..Needs::default()
+        };
+        assert!(load_with(&directory.0, needs(length)).is_ok());
+        let error = load_with(&directory.0, needs(length + 1)).expect_err("a short secret");
+        assert_eq!(
+            error,
+            Error::Short {
+                name: OIDC_CLIENT_SECRET.to_owned(),
+                bytes: length + 1,
+            }
+        );
+        assert!(!error.to_string().contains("value-of"));
+    }
 
     #[test]
     fn optional_nntp_login_needs_both_files() {
