@@ -395,6 +395,12 @@ let
     (settingsRefusal "anime-profile-for-series" {
       trash.profiles.series.en-1080p = "anime-remux-1080p";
     } invalidSetting)
+    (settingsRefusal "unknown-signing-algorithm" {
+      oidc.signing-algorithms = [ "EdDSA" ];
+    } "oidc.signing-algorithms: must be one of")
+    (settingsRefusal "no-signing-algorithm" {
+      oidc.signing-algorithms = [ ];
+    } "oidc.signing-algorithms: must not be empty")
     (trashRefusal "unknown-condition"
       "sed -i 's/ResolutionSpecification/YearSpecification/' $out/radarr/cf/x265-hd.json"
       "unknown condition type YearSpecification"

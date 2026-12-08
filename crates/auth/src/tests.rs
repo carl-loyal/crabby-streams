@@ -217,6 +217,20 @@ impl RsaKey {
         self.sign_as(algorithm, algorithm, payload)
     }
 
+    fn sign_ps256(&self, salt: RsaPssSaltlen, mask: MessageDigest, payload: &Value) -> String {
+        let signed = signed_part(&json!({"alg": "PS256", "kid": "rsa"}), payload);
+        let mut signer = Signer::new(MessageDigest::sha256(), &self.key).expect("a signer");
+        signer
+            .set_rsa_padding(Padding::PKCS1_PSS)
+            .expect("the padding");
+        signer.set_rsa_pss_saltlen(salt).expect("the salt length");
+        signer.set_rsa_mgf1_md(mask).expect("the mask digest");
+        let signature = signer
+            .sign_oneshot_to_vec(signed.as_bytes())
+            .expect("a signature");
+        format!("{signed}.{}", base64url::encode(&signature))
+    }
+
     fn sign_as(&self, header_algorithm: &str, algorithm: &str, payload: &Value) -> String {
         let signed = signed_part(&json!({"alg": header_algorithm, "kid": "rsa"}), payload);
         let digest = match &algorithm[2..] {
@@ -806,12 +820,25 @@ async fn an_hmac_login_uses_the_client_secret_and_no_signing_keys() {
     auth.accept(&[SigningAlgorithm::Es256, SigningAlgorithm::Hs512]);
     let linked = linked(&auth, &provider).await;
     assert_eq!(linked.user.subject, SUBJECT);
+    assert_eq!(
+        auth.refresh(linked.user.id, NOW + 10)
+            .await
+            .expect("a refresh"),
+        Refreshed::Updated {
+            warnings: Vec::new()
+        }
+    );
     assert_eq!(provider.state().key_fetches, 0);
-    for (algorithms, secret) in [
-        (&[SigningAlgorithm::Es256][..], CLIENT_SECRET),
+    for (algorithms, secret, reason) in [
+        (
+            &[SigningAlgorithm::Es256][..],
+            CLIENT_SECRET,
+            "the token does not use an algorithm of the settings",
+        ),
         (
             &[SigningAlgorithm::Hs512][..],
             "another-client-secret-0123456789abcdef0123456789abcdef0123456789",
+            "the token signature is not valid",
         ),
     ] {
         let mut other = Auth::new(
@@ -826,9 +853,64 @@ async fn an_hmac_login_uses_the_client_secret_and_no_signing_keys() {
             other
                 .finish_login(&start.cookie, &start.state, &code, NOW)
                 .await,
-            Err(Error::Token(_))
+            Err(Error::Token(found)) if found == reason
         ));
     }
+}
+
+#[test]
+fn pss_tokens_need_a_salt_and_mask_of_their_hash() {
+    let key = RsaKey::new(RSA_BITS);
+    let keys = jwt::keys(&json!({"keys": [key.public("rsa")]}));
+    let payload = json!({"sub": "x"});
+    let all = SigningAlgorithm::ALL;
+    let sha256 = MessageDigest::sha256;
+    let valid = key.sign_ps256(RsaPssSaltlen::DIGEST_LENGTH, sha256(), &payload);
+    assert!(verify_with(&valid, &keys, all).is_ok());
+    for token in [
+        key.sign_ps256(RsaPssSaltlen::MAXIMUM_LENGTH, sha256(), &payload),
+        key.sign_ps256(RsaPssSaltlen::custom(0), sha256(), &payload),
+        key.sign_ps256(
+            RsaPssSaltlen::DIGEST_LENGTH,
+            MessageDigest::sha512(),
+            &payload,
+        ),
+    ] {
+        assert_eq!(verify_with(&token, &keys, all), Err(TokenError::Signature));
+    }
+}
+
+#[test]
+fn rsa_keys_need_at_least_2048_bits() {
+    let modulus = |top: u8| {
+        let mut bytes = vec![u8::MAX; RSA_BITS as usize / 8];
+        bytes[0] = top;
+        base64url::encode(&bytes)
+    };
+    let below = 0x7f;
+    let exact = 0x80;
+    for (top, usable) in [(below, 0), (exact, 1)] {
+        let key = json!({"kty": "RSA", "n": modulus(top), "e": "AQAB"});
+        assert_eq!(jwt::keys(&json!({"keys": [key]})).len(), usable);
+    }
+}
+
+#[tokio::test]
+async fn the_settings_choose_the_accepted_algorithms() {
+    assert_eq!(oidc::SIGNING_ALGORITHMS, [SigningAlgorithm::Es256]);
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    provider.state().hmac = Some("HS256");
+    let auth = Auth::new(directory.store(), provider.clone(), client_secret());
+    let start = auth.begin_login(NOW).await.expect("a login");
+    let code = provider.approve(&start.url);
+    assert!(matches!(
+        auth.finish_login(&start.cookie, &start.state, &code, NOW)
+            .await,
+        Err(Error::Token(
+            "the token does not use an algorithm of the settings"
+        ))
+    ));
 }
 
 #[test]
