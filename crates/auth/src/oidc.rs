@@ -11,7 +11,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use url::Url;
 
 use crate::claims::{Preferences, Warning, preferences};
-use crate::jwt::{self, Key, TokenError};
+use crate::jwt::{self, Key, Token, TokenError};
 use crate::{Error, base64url, random};
 
 const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
@@ -304,7 +304,7 @@ fn display_name(claims: &Map<String, Value>, subject: &str) -> String {
 fn token_error(error: TokenError) -> Error {
     Error::Token(match error {
         TokenError::Malformed => "the token is malformed",
-        TokenError::Algorithm => "the token does not use ES256",
+        TokenError::Algorithm => "the token does not use an algorithm of the settings",
         TokenError::UnknownKey => "the token uses an unknown key",
         TokenError::Signature => "the token signature is not valid",
     })
@@ -498,15 +498,15 @@ impl<T: Transport> Oidc<T> {
     }
 
     async fn verify(&self, token: &str, now: i64) -> Result<Map<String, Value>, Error> {
+        let token = Token::parse(token, oidc::SIGNING_ALGORITHMS).map_err(token_error)?;
         let mut keys = self.keys.lock().await;
         if keys.fetched.is_none() {
             self.fetch_keys(&mut keys, now).await?;
         }
-        let result = jwt::verify(token, &keys.keys);
-        let named = jwt::key_id(token).is_some();
+        let result = token.verify(&keys.keys);
         let stale_keys = match result {
-            Err(TokenError::UnknownKey) => named,
-            Err(TokenError::Signature) => !named,
+            Err(TokenError::UnknownKey) => true,
+            Err(TokenError::Signature) => !token.named(),
             _ => false,
         };
         let may_refetch = keys
@@ -514,7 +514,7 @@ impl<T: Transport> Oidc<T> {
             .is_none_or(|fetched| now - fetched >= KEY_REFETCH_SECONDS);
         if stale_keys && may_refetch {
             self.fetch_keys(&mut keys, now).await?;
-            return jwt::verify(token, &keys.keys).map_err(token_error);
+            return token.verify(&keys.keys).map_err(token_error);
         }
         result.map_err(token_error)
     }

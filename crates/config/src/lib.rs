@@ -1,7 +1,7 @@
 pub mod credentials;
 mod values;
 
-pub use values::{AnimeAudio, Encoder, Language, Protocol, Quality};
+pub use values::{AnimeAudio, Encoder, Language, Protocol, Quality, SigningAlgorithm};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IndexerLimits {

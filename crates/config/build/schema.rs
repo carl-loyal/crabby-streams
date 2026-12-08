@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::values::SigningAlgorithm;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
@@ -42,6 +44,8 @@ pub struct Oidc {
     pub issuer: String,
     pub client_id: String,
     pub scopes: Vec<String>,
+    #[serde(default = "signing_algorithms")]
+    pub signing_algorithms: Vec<String>,
     pub refresh_interval_seconds: u64,
     pub login_timeout_seconds: u64,
     pub claims: Claims,
@@ -149,6 +153,10 @@ pub struct Sources {
 
 fn enabled() -> bool {
     true
+}
+
+fn signing_algorithms() -> Vec<String> {
+    vec![SigningAlgorithm::Es256.code().to_owned()]
 }
 
 #[derive(Deserialize)]

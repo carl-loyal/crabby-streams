@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 use url::{Host, Url};
 
 use crate::schema::{Addon, Indexer, ProfileSet, Settings, SubtitleSource};
-use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
+use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality, SigningAlgorithm};
 
 const MAX_CODE_LIFETIME_SECONDS: u64 = 600;
 const MAX_SOCKET_PATH_BYTES: usize = 107;
@@ -433,6 +433,22 @@ fn check_oidc(problems: &mut Problems, settings: &Settings) {
         oidc.scopes.iter().any(|scope| scope == "openid"),
         "oidc.scopes",
         "must contain openid",
+    );
+    problems.require(
+        !oidc.signing_algorithms.is_empty(),
+        "oidc.signing-algorithms",
+        "must not be empty",
+    );
+    for algorithm in &oidc.signing_algorithms {
+        problems.one_of(
+            "oidc.signing-algorithms",
+            algorithm,
+            SigningAlgorithm::CODES,
+        );
+    }
+    problems.unique(
+        "oidc.signing-algorithms",
+        oidc.signing_algorithms.iter().map(String::as_str),
     );
     problems.bounded(
         "oidc.refresh-interval-seconds",

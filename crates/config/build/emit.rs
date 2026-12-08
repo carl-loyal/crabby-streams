@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use url::Url;
 
 use crate::schema::{Addon, Indexer, ProfileSet, Settings, SubtitleSource};
-use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality};
+use crate::values::{AnimeAudio, Encoder, Language, Protocol, Quality, SigningAlgorithm};
 
 const INDENT: &str = "    ";
 const DURATION: &str = "::std::time::Duration";
@@ -212,6 +212,11 @@ pub fn emit(settings: &Settings, roots: &[String]) -> String {
         code.text("ISSUER", &oidc.issuer);
         code.text("CLIENT_ID", &oidc.client_id);
         code.texts("SCOPES", &oidc.scopes);
+        code.variants(
+            "SIGNING_ALGORITHMS",
+            "SigningAlgorithm",
+            &parsed(&oidc.signing_algorithms, SigningAlgorithm::from_code),
+        );
         code.seconds("REFRESH_INTERVAL", oidc.refresh_interval_seconds);
         code.seconds("LOGIN_TIMEOUT", oidc.login_timeout_seconds);
         code.module("claims", |code| {

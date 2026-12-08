@@ -6,15 +6,18 @@ use std::sync::{Arc, Mutex};
 use btls::bn::{BigNum, BigNumContext};
 use btls::ec::{EcGroup, EcKey};
 use btls::ecdsa::EcdsaSig;
+use btls::hash::MessageDigest;
 use btls::nid::Nid;
-use btls::pkey::Private;
+use btls::pkey::{PKey, Private};
+use btls::rsa::{Padding, Rsa};
+use btls::sign::{RsaPssSaltlen, Signer};
 use crabby_config::credentials::Secret;
-use crabby_config::{AnimeAudio, Language, Quality, oidc};
+use crabby_config::{AnimeAudio, Language, Quality, SigningAlgorithm, oidc};
 use crabby_store::Store;
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::jwt::{self, TokenError};
+use crate::jwt::{self, Token, TokenError};
 use crate::*;
 
 const NOW: i64 = 1_800_000_000;
@@ -23,7 +26,8 @@ const TOKEN_LIFETIME: i64 = 300;
 const AUTHORIZATION_URL: &str = "https://idm.example.org/ui/oauth2";
 const TOKEN_URL: &str = "https://idm.example.org/oauth2/token";
 const SUBJECT: &str = "00000000-0000-4000-8000-000000000001";
-const COORDINATE_BYTES: usize = 32;
+const RSA_BITS: u32 = 2048;
+const SHORT_RSA_BITS: u32 = 1024;
 
 static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -64,22 +68,66 @@ impl Drop for TestDirectory {
     }
 }
 
+struct Curve {
+    algorithm: &'static str,
+    name: &'static str,
+    nid: Nid,
+    coordinate_bytes: usize,
+    digest: fn() -> MessageDigest,
+}
+
+const P256: Curve = Curve {
+    algorithm: "ES256",
+    name: "P-256",
+    nid: Nid::X9_62_PRIME256V1,
+    coordinate_bytes: 32,
+    digest: MessageDigest::sha256,
+};
+const P384: Curve = Curve {
+    algorithm: "ES384",
+    name: "P-384",
+    nid: Nid::SECP384R1,
+    coordinate_bytes: 48,
+    digest: MessageDigest::sha384,
+};
+const P521: Curve = Curve {
+    algorithm: "ES512",
+    name: "P-521",
+    nid: Nid::SECP521R1,
+    coordinate_bytes: 66,
+    digest: MessageDigest::sha512,
+};
+
+fn signed_part(header: &Value, payload: &Value) -> String {
+    format!(
+        "{}.{}",
+        base64url::encode(header.to_string().as_bytes()),
+        base64url::encode(payload.to_string().as_bytes())
+    )
+}
+
 struct SigningKey {
     id: String,
+    curve: &'static Curve,
     key: EcKey<Private>,
 }
 
 impl SigningKey {
     fn new(id: &str) -> Self {
-        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("the curve");
+        Self::on(id, &P256)
+    }
+
+    fn on(id: &str, curve: &'static Curve) -> Self {
+        let group = EcGroup::from_curve_name(curve.nid).expect("the curve");
         Self {
             id: id.to_owned(),
+            curve,
             key: EcKey::generate(&group).expect("a key"),
         }
     }
 
     fn public(&self) -> Value {
-        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("the curve");
+        let group = EcGroup::from_curve_name(self.curve.nid).expect("the curve");
         let mut x = BigNum::new().expect("a number");
         let mut y = BigNum::new().expect("a number");
         let mut context = BigNumContext::new().expect("a context");
@@ -88,13 +136,17 @@ impl SigningKey {
             .affine_coordinates_gfp(&group, &mut x, &mut y, &mut context)
             .expect("the coordinates");
         let encode = |number: &BigNum| {
-            base64url::encode(&number.to_vec_padded(COORDINATE_BYTES).expect("the bytes"))
+            base64url::encode(
+                &number
+                    .to_vec_padded(self.curve.coordinate_bytes)
+                    .expect("the bytes"),
+            )
         };
         json!({
             "kty": "EC",
-            "crv": "P-256",
+            "crv": self.curve.name,
             "use": "sig",
-            "alg": "ES256",
+            "alg": self.curve.algorithm,
             "kid": self.id,
             "x": encode(&x),
             "y": encode(&y),
@@ -102,20 +154,69 @@ impl SigningKey {
     }
 
     fn sign_raw(&self, header: &Value, payload: &Value) -> String {
-        let signed = format!(
-            "{}.{}",
-            base64url::encode(header.to_string().as_bytes()),
-            base64url::encode(payload.to_string().as_bytes())
-        );
-        let digest = btls::sha::sha256(signed.as_bytes());
+        let signed = signed_part(header, payload);
+        let digest = btls::hash::hash((self.curve.digest)(), signed.as_bytes()).expect("a digest");
         let signature = EcdsaSig::sign(&digest, &self.key).expect("a signature");
-        let mut bytes = signature.r().to_vec_padded(COORDINATE_BYTES).expect("r");
-        bytes.extend(signature.s().to_vec_padded(COORDINATE_BYTES).expect("s"));
+        let size = self.curve.coordinate_bytes;
+        let mut bytes = signature.r().to_vec_padded(size).expect("r");
+        bytes.extend(signature.s().to_vec_padded(size).expect("s"));
         format!("{signed}.{}", base64url::encode(&bytes))
     }
 
     fn sign(&self, payload: &Value) -> String {
-        self.sign_raw(&json!({"alg": "ES256", "kid": self.id}), payload)
+        self.sign_raw(
+            &json!({"alg": self.curve.algorithm, "kid": self.id}),
+            payload,
+        )
+    }
+}
+
+struct RsaKey {
+    key: PKey<Private>,
+}
+
+impl RsaKey {
+    fn new(bits: u32) -> Self {
+        Self {
+            key: PKey::from_rsa(Rsa::generate(bits).expect("an RSA key")).expect("a key"),
+        }
+    }
+
+    fn public(&self, id: &str) -> Value {
+        let rsa = self.key.rsa().expect("an RSA key");
+        json!({
+            "kty": "RSA",
+            "kid": id,
+            "n": base64url::encode(&rsa.n().to_vec()),
+            "e": base64url::encode(&rsa.e().to_vec()),
+        })
+    }
+
+    fn sign(&self, algorithm: &str, payload: &Value) -> String {
+        self.sign_as(algorithm, algorithm, payload)
+    }
+
+    fn sign_as(&self, header_algorithm: &str, algorithm: &str, payload: &Value) -> String {
+        let signed = signed_part(&json!({"alg": header_algorithm, "kid": "rsa"}), payload);
+        let digest = match &algorithm[2..] {
+            "256" => MessageDigest::sha256(),
+            "384" => MessageDigest::sha384(),
+            _ => MessageDigest::sha512(),
+        };
+        let mut signer = Signer::new(digest, &self.key).expect("a signer");
+        if algorithm.starts_with("PS") {
+            signer
+                .set_rsa_padding(Padding::PKCS1_PSS)
+                .expect("the padding");
+            signer
+                .set_rsa_pss_saltlen(RsaPssSaltlen::DIGEST_LENGTH)
+                .expect("the salt length");
+            signer.set_rsa_mgf1_md(digest).expect("the mask digest");
+        }
+        let signature = signer
+            .sign_oneshot_to_vec(signed.as_bytes())
+            .expect("a signature");
+        format!("{signed}.{}", base64url::encode(&signature))
     }
 }
 
@@ -478,16 +579,25 @@ fn token_keys(key: &SigningKey) -> Vec<jwt::Key> {
     jwt::keys(&json!({"keys": [key.public()]}))
 }
 
+fn verify_with(
+    token: &str,
+    keys: &[jwt::Key],
+    accepted: &[SigningAlgorithm],
+) -> Result<Map<String, Value>, TokenError> {
+    Token::parse(token, accepted)?.verify(keys)
+}
+
+fn verify(token: &str, keys: &[jwt::Key]) -> Result<Map<String, Value>, TokenError> {
+    verify_with(token, keys, &[SigningAlgorithm::Es256])
+}
+
 #[test]
 fn only_valid_es256_tokens_pass() {
     let key = SigningKey::new("one");
     let keys = token_keys(&key);
     let payload = json!({"sub": "x"});
     let token = key.sign(&payload);
-    assert_eq!(
-        jwt::verify(&token, &keys).expect("a valid token")["sub"],
-        "x"
-    );
+    assert_eq!(verify(&token, &keys).expect("a valid token")["sub"], "x");
     let parts: Vec<&str> = token.split('.').collect();
     let forged = format!(
         "{}.{}.{}",
@@ -495,28 +605,28 @@ fn only_valid_es256_tokens_pass() {
         base64url::encode(br#"{"sub":"y"}"#),
         parts[2]
     );
-    assert_eq!(jwt::verify(&forged, &keys), Err(TokenError::Signature));
+    assert_eq!(verify(&forged, &keys), Err(TokenError::Signature));
     for header in [
         json!({"alg": "none"}),
         json!({"alg": "HS256", "kid": "one"}),
         json!({"alg": "RS256", "kid": "one"}),
     ] {
         let token = key.sign_raw(&header, &payload);
-        assert_eq!(jwt::verify(&token, &keys), Err(TokenError::Algorithm));
+        assert_eq!(verify(&token, &keys), Err(TokenError::Algorithm));
     }
     let unsigned = format!("{}.{}.", parts[0], parts[1]);
-    assert_eq!(jwt::verify(&unsigned, &keys), Err(TokenError::Malformed));
+    assert_eq!(verify(&unsigned, &keys), Err(TokenError::Malformed));
     let critical = key.sign_raw(&json!({"alg": "ES256", "crit": ["x"]}), &payload);
-    assert_eq!(jwt::verify(&critical, &keys), Err(TokenError::Malformed));
+    assert_eq!(verify(&critical, &keys), Err(TokenError::Malformed));
     let other = SigningKey::new("two");
     assert_eq!(
-        jwt::verify(&other.sign(&payload), &keys),
+        verify(&other.sign(&payload), &keys),
         Err(TokenError::UnknownKey)
     );
     let wrong = other.sign_raw(&json!({"alg": "ES256", "kid": "one"}), &payload);
-    assert_eq!(jwt::verify(&wrong, &keys), Err(TokenError::Signature));
+    assert_eq!(verify(&wrong, &keys), Err(TokenError::Signature));
     assert_eq!(
-        jwt::verify(&format!("{token}.extra"), &keys),
+        verify(&format!("{token}.extra"), &keys),
         Err(TokenError::Malformed)
     );
 }
@@ -531,8 +641,105 @@ fn the_key_set_skips_unusable_keys() {
     let mut short = key.public();
     short["x"] = json!("AAAA");
     let rsa = json!({"kty": "RSA", "kid": "r", "n": "AQAB", "e": "AQAB"});
-    let document = json!({"keys": [wrong_curve, encryption, short, rsa, key.public()]});
+    let short_rsa = RsaKey::new(SHORT_RSA_BITS).public("s");
+    let mut other_algorithm = key.public();
+    other_algorithm["alg"] = json!("RS256");
+    let mut unknown_algorithm = key.public();
+    unknown_algorithm["alg"] = json!("ES999");
+    let symmetric = json!({"kty": "oct", "kid": "h", "alg": "HS256", "k": "c2VjcmV0"});
+    let document = json!({"keys": [
+        wrong_curve,
+        encryption,
+        short,
+        rsa,
+        short_rsa,
+        other_algorithm,
+        unknown_algorithm,
+        symmetric,
+        key.public(),
+    ]});
     assert_eq!(jwt::keys(&document).len(), 1);
+}
+
+#[test]
+fn larger_curves_need_their_own_algorithm_and_curve() {
+    let all = SigningAlgorithm::ALL;
+    for curve in [&P256, &P384, &P521] {
+        let key = SigningKey::on("one", curve);
+        let keys = token_keys(&key);
+        let payload = json!({"sub": "x"});
+        let token = key.sign(&payload);
+        assert_eq!(
+            verify_with(&token, &keys, all).expect("a valid token")["sub"],
+            "x",
+            "{}",
+            curve.algorithm
+        );
+        let others: Vec<SigningAlgorithm> = all
+            .iter()
+            .copied()
+            .filter(|algorithm| algorithm.code() != curve.algorithm)
+            .collect();
+        assert_eq!(
+            verify_with(&token, &keys, &others),
+            Err(TokenError::Algorithm)
+        );
+        for other in [&P256, &P384, &P521] {
+            if other.algorithm == curve.algorithm {
+                continue;
+            }
+            let header = json!({"alg": other.algorithm, "kid": "one"});
+            assert_eq!(
+                verify_with(&key.sign_raw(&header, &payload), &keys, all),
+                Err(TokenError::UnknownKey)
+            );
+            let mut relabelled = key.public();
+            relabelled["alg"] = json!(other.algorithm);
+            assert!(jwt::keys(&json!({"keys": [relabelled]})).is_empty());
+        }
+    }
+}
+
+#[test]
+fn rsa_tokens_pass_with_the_padding_of_their_algorithm() {
+    let key = RsaKey::new(RSA_BITS);
+    let keys = jwt::keys(&json!({"keys": [key.public("rsa")]}));
+    assert_eq!(keys.len(), 1);
+    let payload = json!({"sub": "x"});
+    let all = SigningAlgorithm::ALL;
+    for algorithm in ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512"] {
+        let token = key.sign(algorithm, &payload);
+        assert_eq!(
+            verify_with(&token, &keys, all).expect("a valid token")["sub"],
+            "x",
+            "{algorithm}"
+        );
+        let swapped = if algorithm.starts_with("RS") {
+            algorithm.replacen("RS", "PS", 1)
+        } else {
+            algorithm.replacen("PS", "RS", 1)
+        };
+        let other_padding = key.sign_as(&swapped, algorithm, &payload);
+        assert_eq!(
+            verify_with(&other_padding, &keys, all),
+            Err(TokenError::Signature),
+            "{algorithm}"
+        );
+        assert_eq!(verify(&token, &keys), Err(TokenError::Algorithm));
+    }
+    let ec = SigningKey::new("rsa");
+    assert_eq!(
+        verify_with(&ec.sign(&payload), &keys, all),
+        Err(TokenError::UnknownKey)
+    );
+    let mut pinned = key.public("rsa");
+    pinned["alg"] = json!("PS256");
+    let pinned = jwt::keys(&json!({"keys": [pinned]}));
+    assert_eq!(
+        verify_with(&key.sign("RS256", &payload), &pinned, all),
+        Err(TokenError::UnknownKey)
+    );
+    assert!(verify_with(&key.sign("PS256", &payload), &pinned, all).is_ok());
 }
 
 #[tokio::test]
@@ -694,6 +901,32 @@ async fn a_token_without_a_key_id_gets_new_keys() {
     auth.finish_login(&start.cookie, &start.state, &code, NOW + 120)
         .await
         .expect("a login with the new key");
+    assert_eq!(provider.state().key_fetches, 2);
+}
+
+#[tokio::test]
+async fn a_token_without_a_key_id_and_no_usable_key_gets_new_keys() {
+    let directory = TestDirectory::new();
+    let provider = Provider::new();
+    {
+        let mut state = provider.state();
+        state.without_key_id = true;
+        state.published = 0;
+    }
+    let auth = Auth::new(directory.store(), provider.clone());
+    let start = auth.begin_login(NOW).await.expect("a login");
+    let code = provider.approve(&start.url);
+    assert!(matches!(
+        auth.finish_login(&start.cookie, &start.state, &code, NOW)
+            .await,
+        Err(Error::Token(_))
+    ));
+    provider.state().published = 1;
+    let start = auth.begin_login(NOW + 120).await.expect("a login");
+    let code = provider.approve(&start.url);
+    auth.finish_login(&start.cookie, &start.state, &code, NOW + 120)
+        .await
+        .expect("a login with the published key");
     assert_eq!(provider.state().key_fetches, 2);
 }
 

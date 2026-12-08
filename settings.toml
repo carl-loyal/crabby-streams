@@ -14,6 +14,7 @@ subtitle-manager = "Bazarr/1.6.2"
 issuer = "https://idm.example.org/oauth2/openid/crabby-streams"
 client-id = "crabby-streams"
 scopes = ["openid", "profile", "email"]
+signing-algorithms = ["ES256"]
 refresh-interval-seconds = 3600
 login-timeout-seconds = 600
 
