@@ -61,10 +61,10 @@ pub trait Transport: Send + Sync {
         bearer: Option<&Secret>,
     ) -> impl Future<Output = Result<Reply, Error>> + Send;
 
-    fn post_form(
-        &self,
-        url: &str,
-        form: &[(&str, &str)],
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        form: &'a [(&'a str, &'a str)],
     ) -> impl Future<Output = Result<Reply, Error>> + Send;
 }
 
@@ -77,10 +77,10 @@ impl<T: Transport> Transport for Arc<T> {
         self.as_ref().get(url, bearer)
     }
 
-    fn post_form(
-        &self,
-        url: &str,
-        form: &[(&str, &str)],
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        form: &'a [(&'a str, &'a str)],
     ) -> impl Future<Output = Result<Reply, Error>> + Send {
         self.as_ref().post_form(url, form)
     }

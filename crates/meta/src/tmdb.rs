@@ -42,10 +42,10 @@ const HOME_RELEASE_TYPES: [u64; 2] = [4, 5];
 const DATE_LENGTH: usize = "YYYY-MM-DD".len();
 
 pub trait Source: Send + Sync {
-    fn tmdb(
-        &self,
-        path: &str,
-        query: &[(&str, &str)],
+    fn tmdb<'a>(
+        &'a self,
+        path: &'a str,
+        query: &'a [(&'a str, &'a str)],
     ) -> impl Future<Output = Result<Option<Value>, Error>> + Send;
 
     fn mapping(&self) -> impl Future<Output = Result<Bytes, Error>> + Send;
@@ -63,10 +63,10 @@ pub trait Source: Send + Sync {
 }
 
 impl<T: Source> Source for Arc<T> {
-    fn tmdb(
-        &self,
-        path: &str,
-        query: &[(&str, &str)],
+    fn tmdb<'a>(
+        &'a self,
+        path: &'a str,
+        query: &'a [(&'a str, &'a str)],
     ) -> impl Future<Output = Result<Option<Value>, Error>> + Send {
         self.as_ref().tmdb(path, query)
     }
