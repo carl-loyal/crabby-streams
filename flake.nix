@@ -4,11 +4,6 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
-
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs =
@@ -16,7 +11,6 @@
       self,
       nixpkgs,
       crane,
-      rust-overlay,
       ...
     }:
     let
@@ -29,28 +23,28 @@
       projectFor =
         system:
         let
-          pkgs = import nixpkgs {
-            inherit system;
-            overlays = [ (import rust-overlay) ];
-          };
+          pkgs = nixpkgs.legacyPackages.${system};
 
-          toolchainFor =
-            p:
-            p.rust-bin.selectLatestNightlyWith (
-              toolchain:
-              toolchain.minimal.override {
-                extensions = [
-                  "clippy"
-                  "rustfmt"
-                  "rust-src"
-                ];
-              }
-            );
+          rustPackages = pkgs.rustPackages_1_100;
 
-          craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
+          craneLib = (crane.mkLib pkgs).overrideScope (
+            _final: _previous: {
+              inherit (rustPackages)
+                cargo
+                clippy
+                rustc
+                rustfmt
+                ;
+            }
+          );
         in
         import ./nix/project.nix {
-          inherit lib pkgs craneLib;
+          inherit
+            lib
+            pkgs
+            craneLib
+            rustPackages
+            ;
           root = ./.;
         };
 

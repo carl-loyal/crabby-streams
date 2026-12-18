@@ -2,6 +2,7 @@
   lib,
   pkgs,
   craneLib,
+  rustPackages,
   root,
 }:
 let
@@ -621,6 +622,7 @@ in
       ];
       inherit (crateArgs) buildInputs FFMPEG_DIR;
       FONTCONFIG_FILE = testFonts;
+      RUST_SRC_PATH = rustPackages.rustPlatform.rustLibSrc;
     }
   );
 }
