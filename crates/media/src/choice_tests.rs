@@ -478,6 +478,38 @@ fn surround_audio_is_downmixed_for_the_profile() {
 }
 
 #[test]
+fn an_aac_encode_has_a_standard_channel_count() {
+    let mut profile = browser();
+    profile.transcoding_profiles[0].max_audio_channels = None;
+    for (source, expected) in [(6, 6), (7, 6), (8, 8)] {
+        let info = media(
+            MKV,
+            6_000_000,
+            vec![
+                video("h264", "High", 1080, Range::Sdr),
+                audio(1, "truehd", "eng", source),
+            ],
+        );
+        let decision = decide(&info, &Request::new(&profile)).expect("playable");
+        let audio = decision.output.expect("an output").audio;
+        assert!(
+            matches!(
+                audio,
+                Some((
+                    1,
+                    AudioPlan::Encode {
+                        codec: AudioCodec::Aac,
+                        channels,
+                        ..
+                    }
+                )) if channels == expected
+            ),
+            "{source} {audio:?}"
+        );
+    }
+}
+
+#[test]
 fn an_eac3_encode_has_at_most_six_channels() {
     let info = media(
         MKV,

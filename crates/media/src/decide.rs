@@ -61,6 +61,8 @@ struct AudioEncoder {
     max_bitrate: u64,
 }
 
+const AAC_CHANNELS_WITHOUT_LAYOUT: u16 = 7;
+
 const AUDIO_ENCODERS: [AudioEncoder; 6] = [
     AudioEncoder {
         codec: AudioCodec::Aac,
@@ -1161,6 +1163,11 @@ fn audio_plan(
     .min()
     .unwrap_or(STEREO)
     .max(1);
+    let channels = if encoder.codec == AudioCodec::Aac && channels == AAC_CHANNELS_WITHOUT_LAYOUT {
+        AAC_CHANNELS_WITHOUT_LAYOUT - 1
+    } else {
+        channels
+    };
     let bit_rate_cap = source
         .cap(
             profile,
