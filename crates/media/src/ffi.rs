@@ -21,7 +21,6 @@ use ffmpeg_next::util::interrupt;
 use crate::info::Dovi;
 
 const UNKNOWN: i32 = -99;
-const LAYOUT_NAME_BYTES: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -140,10 +139,11 @@ fn layout(layout: &sys::AVChannelLayout) -> Option<String> {
     if layout.nb_channels <= 0 {
         return None;
     }
-    let mut buffer = [0 as c_char; LAYOUT_NAME_BYTES];
+    let needed = unsafe { sys::av_channel_layout_describe(layout, std::ptr::null_mut(), 0) };
+    let mut buffer = vec![0 as c_char; usize::try_from(needed).ok()?];
     let written =
         unsafe { sys::av_channel_layout_describe(layout, buffer.as_mut_ptr(), buffer.len()) };
-    if written <= 0 {
+    if written <= 0 || written > needed {
         return None;
     }
     text(buffer.as_ptr())
@@ -589,7 +589,16 @@ pub fn subtitle_size(decoder: &decoder::Subtitle) -> Option<(u32, u32)> {
 #[cfg(test)]
 pub mod testing {
     use super::*;
+    use ffmpeg_next::ChannelLayout;
     use ffmpeg_next::format::stream::StreamMut;
+
+    pub fn joined_layout(layouts: &[ChannelLayout]) -> ChannelLayout {
+        let mask = layouts.iter().fold(0, |mask, layout| mask | layout.bits());
+        let mut joined = ChannelLayout::STEREO;
+        joined.0.nb_channels = i32::try_from(mask.count_ones()).expect("a count");
+        joined.0.u.mask = mask;
+        joined
+    }
 
     pub fn set_disposition(stream: &mut StreamMut<'_>, flags: i32) {
         unsafe { (*stream.as_mut_ptr()).disposition = flags };

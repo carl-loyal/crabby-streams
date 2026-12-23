@@ -137,7 +137,7 @@ struct VideoWork {
     next_forced: usize,
 }
 
-struct Converter {
+pub(crate) struct Converter {
     graph: filter::Graph,
     sink_base: Rational,
     format: ffi::AudioFormat,
@@ -731,7 +731,11 @@ fn audio_graph(source: &str, filters: &str) -> Result<filter::Graph, Error> {
 }
 
 impl Converter {
-    fn open(source: &frame::Audio, base: Rational, conversion: &str) -> Result<Self, Error> {
+    pub(crate) fn open(
+        source: &frame::Audio,
+        base: Rational,
+        conversion: &str,
+    ) -> Result<Self, Error> {
         let format = ffi::AudioFormat::of(source)?;
         let layout = format
             .layout()

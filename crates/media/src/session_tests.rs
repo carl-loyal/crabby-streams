@@ -4,9 +4,12 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crabby_config::Encoder;
-use ffmpeg_next::{ChannelLayout, codec, frame};
+use ffmpeg_next::format::{Sample, sample};
+use ffmpeg_next::{ChannelLayout, Rational, codec, frame};
 
-use crate::session::{Sink, monotonic, x264_threads};
+use crate::ffi::AudioFormat;
+use crate::ffi::testing::joined_layout;
+use crate::session::{Converter, Sink, monotonic, x264_threads};
 use crate::synthetic::{AudioTrack, FRAME_RATE, SAMPLE_RATE, Spec, build};
 use crate::*;
 
@@ -962,4 +965,29 @@ fn each_channel_count_has_a_standard_layout() {
             );
         }
     }
+}
+
+#[test]
+fn a_source_with_a_long_layout_name_is_converted() {
+    let layout = joined_layout(&[
+        ChannelLayout::_7POINT1POINT4_BACK,
+        ChannelLayout::_7POINT1_WIDE,
+        ChannelLayout::_6POINT1,
+    ]);
+    let mut source = frame::Audio::new(Sample::F32(sample::Type::Planar), WINDOW_SAMPLES, layout);
+    source.set_rate(SAMPLE_RATE.unsigned_abs());
+    let name = AudioFormat::of(&source)
+        .expect("a format")
+        .layout()
+        .expect("a layout");
+    assert_eq!(
+        name,
+        "15 channels (FL+FR+FC+LFE+BL+BR+FLC+FRC+BC+SL+SR+TFL+TFR+TBL+TBR)"
+    );
+    let opened = Converter::open(
+        &source,
+        Rational(1, SAMPLE_RATE),
+        "aformat=channel_layouts=stereo",
+    );
+    assert!(opened.is_ok());
 }
