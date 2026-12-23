@@ -478,6 +478,33 @@ fn surround_audio_is_downmixed_for_the_profile() {
 }
 
 #[test]
+fn an_eac3_encode_has_at_most_six_channels() {
+    let info = media(
+        MKV,
+        6_000_000,
+        vec![
+            video("h264", "High", 1080, Range::Sdr),
+            audio(1, "truehd", "eng", 8),
+        ],
+    );
+    let mut profile = browser();
+    profile.transcoding_profiles[0].audio_codec = "eac3".to_owned();
+    profile.transcoding_profiles[0].max_audio_channels = None;
+    let decision = decide(&info, &Request::new(&profile)).expect("playable");
+    assert_eq!(
+        decision.output.expect("an output").audio,
+        Some((
+            1,
+            AudioPlan::Encode {
+                codec: AudioCodec::Eac3,
+                channels: 6,
+                bit_rate: 576_000,
+            }
+        ))
+    );
+}
+
+#[test]
 fn subtitles_are_delivered_or_burned_in() {
     let profile = browser();
     let info = media(

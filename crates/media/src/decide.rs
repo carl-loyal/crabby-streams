@@ -74,7 +74,7 @@ const AUDIO_ENCODERS: [AudioEncoder; 6] = [
     },
     AudioEncoder {
         codec: AudioCodec::Eac3,
-        max_channels: 8,
+        max_channels: 6,
         max_bitrate: 1_536_000,
     },
     AudioEncoder {
