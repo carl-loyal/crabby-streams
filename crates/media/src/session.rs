@@ -26,6 +26,7 @@ const IO_BUFFER_BYTES: usize = 64 * 1024;
 const RECENT_LENGTHS: usize = 4;
 const HEADROOM_DIVISOR: usize = 4;
 const AUDIO_SAMPLE_RATE: i32 = 48_000;
+const AUDIO_BASE: Rational = Rational(1, AUDIO_SAMPLE_RATE);
 const MAX_QUEUED_PACKETS: usize = 1024;
 const MAX_HELD_PACKETS: usize = 4096;
 const SOFTWARE_PRESET: &str = "veryfast";
@@ -136,13 +137,22 @@ struct VideoWork {
     next_forced: usize,
 }
 
+struct Converter {
+    graph: filter::Graph,
+    sink_base: Rational,
+    format: ffi::AudioFormat,
+}
+
 struct AudioWork {
     decoder: decoder::Audio,
-    graph: filter::Graph,
+    input_base: Rational,
+    conversion: String,
+    converter: Option<Converter>,
+    framer: filter::Graph,
     encoder: encoder::Audio,
     decoded: frame::Audio,
+    converted: frame::Audio,
     filtered: frame::Audio,
-    sink_base: Rational,
 }
 
 enum Work {
@@ -638,7 +648,6 @@ fn open_video(
 
 fn open_audio(
     stream: &ffmpeg::format::stream::Stream,
-    layout: Option<&str>,
     codec: AudioCodec,
     channels: u16,
     bit_rate: u64,
@@ -661,52 +670,78 @@ fn open_audio(
     audio.set_channel_layout(channel_layout(channels).1);
     audio.set_format(format);
     audio.set_bit_rate(usize::try_from(bit_rate).unwrap_or(usize::MAX));
-    audio.set_time_base(Rational(1, AUDIO_SAMPLE_RATE));
+    audio.set_time_base(AUDIO_BASE);
     if global_header {
         audio.set_flags(codec::Flags::GLOBAL_HEADER);
     }
     let encoder = audio.open_as_with(found, Dictionary::new())?;
-    let input_base = stream.time_base();
-    let source_layout = layout.map_or_else(
-        || format!("0x{:x}", decoder.channel_layout().bits()),
-        str::to_owned,
-    );
-    let arguments = format!(
-        "time_base={}/{}:sample_rate={}:sample_fmt={}:channel_layout={}",
-        input_base.numerator(),
-        input_base.denominator(),
-        decoder.rate(),
-        decoder.format().name(),
-        source_layout
-    );
-    let mut graph = filter::Graph::new();
-    let abuffer = filter::find("abuffer").ok_or(Error::NoEncoder("abuffer"))?;
-    let abuffersink = filter::find("abuffersink").ok_or(Error::NoEncoder("abuffersink"))?;
-    graph.add(&abuffer, "in", &arguments)?;
-    graph.add(&abuffersink, "out", "")?;
-    graph.output("in", 0)?.input("out", 0)?.parse(&format!(
-        "aformat=sample_fmts={}:sample_rates={AUDIO_SAMPLE_RATE}:channel_layouts={}",
-        format.name(),
-        channel_layout(channels).0
-    ))?;
-    graph.validate()?;
+    let (layout, _) = channel_layout(channels);
+    let mut framer = audio_graph(
+        &audio_source(AUDIO_BASE, AUDIO_SAMPLE_RATE.unsigned_abs(), format, layout),
+        "anull",
+    )?;
     let frame_size = encoder.frame_size();
-    let mut sink_base = Rational(1, AUDIO_SAMPLE_RATE);
-    if let Some(mut sink) = graph.get("out") {
-        let mut sink = sink.sink();
-        if frame_size > 0 {
-            sink.set_frame_size(frame_size);
-        }
-        sink_base = sink.time_base();
+    if frame_size > 0
+        && let Some(mut sink) = framer.get("out")
+    {
+        sink.sink().set_frame_size(frame_size);
     }
     Ok(AudioWork {
         decoder,
-        graph,
+        input_base: stream.time_base(),
+        conversion: format!(
+            "aformat=sample_fmts={}:sample_rates={AUDIO_SAMPLE_RATE}:channel_layouts={layout}",
+            format.name()
+        ),
+        converter: None,
+        framer,
         encoder,
         decoded: frame::Audio::empty(),
+        converted: frame::Audio::empty(),
         filtered: frame::Audio::empty(),
-        sink_base,
     })
+}
+
+fn audio_source(base: Rational, rate: u32, format: format::Sample, layout: &str) -> String {
+    format!(
+        "time_base={}/{}:sample_rate={rate}:sample_fmt={}:channel_layout={layout}",
+        base.numerator(),
+        base.denominator(),
+        format.name()
+    )
+}
+
+fn audio_graph(source: &str, filters: &str) -> Result<filter::Graph, Error> {
+    let abuffer = filter::find("abuffer").ok_or(Error::NoEncoder("abuffer"))?;
+    let abuffersink = filter::find("abuffersink").ok_or(Error::NoEncoder("abuffersink"))?;
+    let mut graph = filter::Graph::new();
+    ffi::use_one_thread(&mut graph);
+    graph.add(&abuffer, "in", source)?;
+    graph.add(&abuffersink, "out", "")?;
+    graph.output("in", 0)?.input("out", 0)?.parse(filters)?;
+    graph.validate()?;
+    Ok(graph)
+}
+
+impl Converter {
+    fn open(source: &frame::Audio, base: Rational, conversion: &str) -> Result<Self, Error> {
+        let format = ffi::AudioFormat::of(source)?;
+        let layout = format
+            .layout()
+            .ok_or(Error::Unsupported("audio without channels"))?;
+        let mut graph = audio_graph(
+            &audio_source(base, source.rate(), source.format(), &layout),
+            conversion,
+        )?;
+        let sink_base = graph
+            .get("out")
+            .map_or(base, |mut sink| sink.sink().time_base());
+        Ok(Self {
+            graph,
+            sink_base,
+            format,
+        })
+    }
 }
 
 impl Session {
@@ -863,14 +898,6 @@ impl Session {
         if let Some((audio_index, plan)) = output.audio {
             let audio_stream = input.stream(audio_index).ok_or(Error::NoStreams)?;
             let audio_base = audio_stream.time_base();
-            let layout = info
-                .streams
-                .iter()
-                .find(|stream| stream.index == audio_index)
-                .and_then(|stream| match &stream.kind {
-                    Kind::Audio(audio) => audio.layout.clone(),
-                    _ => None,
-                });
             let (work, base) = match plan {
                 AudioPlan::Copy => {
                     if output.segments == Segments::Fmp4 && ffi::extradata(&audio_stream).is_empty()
@@ -888,14 +915,7 @@ impl Session {
                     channels,
                     bit_rate,
                 } => {
-                    let work = open_audio(
-                        &audio_stream,
-                        layout.as_deref(),
-                        codec,
-                        channels,
-                        bit_rate,
-                        global_header,
-                    )?;
+                    let work = open_audio(&audio_stream, codec, channels, bit_rate, global_header)?;
                     let base = work.encoder.time_base();
                     let mut stream = muxer.add_stream(encoder::find(codec::Id::None))?;
                     stream.set_parameters(&work.encoder);
@@ -1308,22 +1328,67 @@ fn audio_frames(
     while work.decoder.receive_frame(&mut work.decoded).is_ok() {
         let timestamp = work.decoded.timestamp();
         work.decoded.set_pts(timestamp);
-        if let Some(mut source) = work.graph.get("in") {
+        let fits = work
+            .converter
+            .as_ref()
+            .is_some_and(|converter| converter.format.matches(&work.decoded));
+        if !fits {
+            finish_conversion(work)?;
+            work.converter = Some(Converter::open(
+                &work.decoded,
+                work.input_base,
+                &work.conversion,
+            )?);
+        }
+        if let Some(converter) = &mut work.converter
+            && let Some(mut source) = converter.graph.get("in")
+        {
             source.source().add(&work.decoded)?;
         }
-        filtered_audio(work, start, queue)?;
+        converted_audio(work)?;
+        framed_audio(work, start, queue)?;
     }
     Ok(())
 }
 
-fn filtered_audio(
+fn finish_conversion(work: &mut AudioWork) -> Result<(), Error> {
+    if let Some(converter) = &mut work.converter
+        && let Some(mut source) = converter.graph.get("in")
+    {
+        source.source().flush()?;
+    }
+    converted_audio(work)
+}
+
+fn converted_audio(work: &mut AudioWork) -> Result<(), Error> {
+    let Some(converter) = &mut work.converter else {
+        return Ok(());
+    };
+    loop {
+        let received = match converter.graph.get("out") {
+            Some(mut sink) => sink.sink().frame(&mut work.converted).is_ok(),
+            None => false,
+        };
+        if !received {
+            return Ok(());
+        }
+        let pts = work.converted.pts();
+        work.converted
+            .set_pts(pts.map(|pts| pts.rescale(converter.sink_base, AUDIO_BASE)));
+        if let Some(mut source) = work.framer.get("in") {
+            source.source().add(&work.converted)?;
+        }
+    }
+}
+
+fn framed_audio(
     work: &mut AudioWork,
     start: i64,
     queue: &mut VecDeque<Packet>,
 ) -> Result<(), Error> {
     let encoder_base = work.encoder.time_base();
     loop {
-        let received = match work.graph.get("out") {
+        let received = match work.framer.get("out") {
             Some(mut sink) => sink.sink().frame(&mut work.filtered).is_ok(),
             None => false,
         };
@@ -1334,13 +1399,14 @@ fn filtered_audio(
             continue;
         };
         let samples = i64::try_from(work.filtered.samples()).unwrap_or(0);
-        let end = (pts + samples.rescale(Rational(1, AUDIO_SAMPLE_RATE), work.sink_base))
-            .rescale(work.sink_base, MICROSECONDS);
+        let end = pts
+            .saturating_add(samples)
+            .rescale(AUDIO_BASE, MICROSECONDS);
         if end <= start {
             continue;
         }
         work.filtered
-            .set_pts(Some(pts.rescale(work.sink_base, encoder_base)));
+            .set_pts(Some(pts.rescale(AUDIO_BASE, encoder_base)));
         work.encoder.send_frame(&work.filtered)?;
         encoded(&mut work.encoder, queue);
     }
@@ -1365,10 +1431,11 @@ fn finish(lane: &mut Lane, start: i64) -> Result<(), Error> {
         Work::Audio(work) => {
             work.decoder.send_eof()?;
             audio_frames(work, start, &mut lane.queue)?;
-            if let Some(mut source) = work.graph.get("in") {
+            finish_conversion(work)?;
+            if let Some(mut source) = work.framer.get("in") {
                 source.source().flush()?;
             }
-            filtered_audio(work, start, &mut lane.queue)?;
+            framed_audio(work, start, &mut lane.queue)?;
             work.encoder.send_eof()?;
             encoded(&mut work.encoder, &mut lane.queue);
         }

@@ -67,6 +67,21 @@ pub struct VideoTrack {
 pub struct AudioTrack {
     pub language: &'static str,
     pub default: bool,
+    pub codec: codec::Id,
+    pub delay_seconds: i64,
+    pub parts: Vec<(i32, ChannelLayout)>,
+}
+
+impl AudioTrack {
+    pub fn stereo(language: &'static str, default: bool) -> Self {
+        Self {
+            language,
+            default,
+            codec: codec::Id::AAC,
+            delay_seconds: 0,
+            parts: vec![(SAMPLE_RATE, ChannelLayout::STEREO)],
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -117,10 +132,7 @@ impl Spec {
                 b_frames: 0,
                 open_gop: false,
             },
-            audio: vec![AudioTrack {
-                language: "jpn",
-                default: true,
-            }],
+            audio: vec![AudioTrack::stereo("jpn", true)],
             subtitles: Vec::new(),
             scripts: Vec::new(),
             images: Vec::new(),
@@ -215,6 +227,59 @@ fn picture(track: &VideoTrack, number: i64) -> frame::Video {
     picture
 }
 
+fn audio_encoder(
+    codec: ffmpeg::Codec,
+    rate: i32,
+    layout: ChannelLayout,
+    global: bool,
+) -> encoder::Audio {
+    let mut context = codec::context::Context::new_with_codec(codec)
+        .encoder()
+        .audio()
+        .expect("an audio encoder");
+    context.set_rate(rate);
+    context.set_channel_layout(layout);
+    context.set_format(Sample::F32(sample::Type::Planar));
+    context.set_time_base(Rational(1, rate));
+    context.set_bit_rate(AUDIO_BIT_RATE);
+    if global {
+        context.set_flags(codec::Flags::GLOBAL_HEADER);
+    }
+    context.open_as(codec).expect("an open audio encoder")
+}
+
+fn tone(rate: i32, samples: i64) -> Vec<f32> {
+    (0..samples)
+        .map(|sample| {
+            let time = sample as f32 / rate as f32;
+            (time * TONE_HERTZ * std::f32::consts::TAU).sin() * TONE_LEVEL
+        })
+        .collect()
+}
+
+fn encode_tone(
+    encoder: &mut encoder::Audio,
+    (rate, layout): (i32, ChannelLayout),
+    first_sample: i64,
+    tone: &[f32],
+    mut drain: impl FnMut(&mut encoder::Audio),
+) {
+    let size = usize::try_from(encoder.frame_size()).expect("a frame size");
+    for (number, chunk) in tone.chunks(size).enumerate() {
+        let mut samples = frame::Audio::new(Sample::F32(sample::Type::Planar), chunk.len(), layout);
+        samples.set_rate(rate.unsigned_abs());
+        for channel in 0..samples.planes() {
+            samples.plane_mut::<f32>(channel)[..chunk.len()].copy_from_slice(chunk);
+        }
+        let position = i64::try_from(number * size).expect("a position");
+        samples.set_pts(Some(first_sample + position));
+        encoder.send_frame(&samples).expect("samples");
+        drain(encoder);
+    }
+    encoder.send_eof().expect("the end of the audio");
+    drain(encoder);
+}
+
 pub fn build(spec: &Spec) -> Vec<u8> {
     crate::init().expect("FFmpeg");
     let target = Shared::default();
@@ -276,22 +341,14 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     };
     let mut audio = Vec::new();
     for track in &spec.audio {
-        let codec = encoder::find(codec::Id::AAC).expect("the AAC encoder");
-        let mut context = codec::context::Context::new_with_codec(codec)
-            .encoder()
-            .audio()
-            .expect("an audio encoder");
-        context.set_rate(SAMPLE_RATE);
-        context.set_channel_layout(ChannelLayout::STEREO);
-        context.set_format(Sample::F32(sample::Type::Planar));
-        context.set_time_base(Rational(1, SAMPLE_RATE));
-        context.set_bit_rate(AUDIO_BIT_RATE);
-        if global {
-            context.set_flags(codec::Flags::GLOBAL_HEADER);
-        }
-        let encoder = context.open_as(codec).expect("an open audio encoder");
+        let codec = encoder::find(track.codec).expect("the audio encoder");
+        let encoders: Vec<_> = track
+            .parts
+            .iter()
+            .map(|(rate, layout)| audio_encoder(codec, *rate, *layout, global))
+            .collect();
         let mut stream = output.add_stream(codec).expect("an audio stream");
-        stream.set_parameters(&encoder);
+        stream.set_parameters(encoders.first().expect("an audio part"));
         stream.set_time_base(Rational(1, SAMPLE_RATE));
         language(&mut stream, track.language, "");
         testing::set_disposition(
@@ -302,7 +359,7 @@ pub fn build(spec: &Spec) -> Vec<u8> {
                 0
             },
         );
-        audio.push((stream.index(), encoder));
+        audio.push((stream.index(), track, encoders));
     }
     let mut subtitles = Vec::new();
     for track in &spec.subtitles {
@@ -393,39 +450,27 @@ pub fn build(spec: &Spec) -> Vec<u8> {
             .write_interleaved(&mut output)
             .expect("a subtitle packet");
     }
-    let samples_per_frame = SAMPLE_RATE / FRAME_RATE;
-    let mut tone = Vec::new();
     for number in 0..spec.video.frames {
         video
             .send_frame(&picture(&spec.video, number))
             .expect("a frame");
         drain_video(&mut video, &mut output, video_index, video_base);
-        let start = number * i64::from(samples_per_frame);
-        tone.extend((0..samples_per_frame).map(|offset| {
-            let time = (start + i64::from(offset)) as f32 / SAMPLE_RATE as f32;
-            (time * TONE_HERTZ * std::f32::consts::TAU).sin() * TONE_LEVEL
-        }));
     }
     video.send_eof().expect("the end of the video");
     drain_video(&mut video, &mut output, video_index, video_base);
-    for (index, encoder) in &mut audio {
-        let size = usize::try_from(encoder.frame_size()).expect("a frame size");
-        let base = Rational(1, SAMPLE_RATE);
-        for (number, chunk) in tone.chunks(size).enumerate() {
-            let mut samples = frame::Audio::new(
-                Sample::F32(sample::Type::Planar),
-                chunk.len(),
-                ChannelLayout::STEREO,
-            );
-            for channel in 0..2 {
-                samples.plane_mut::<f32>(channel)[..chunk.len()].copy_from_slice(chunk);
-            }
-            samples.set_pts(Some(i64::try_from(number * size).expect("a position")));
-            encoder.send_frame(&samples).expect("samples");
-            drain_audio(encoder, &mut output, *index, base);
+    for (index, track, encoders) in &mut audio {
+        let sounding = spec.video.frames - track.delay_seconds * i64::from(FRAME_RATE);
+        let part_frames = sounding / i64::try_from(encoders.len()).expect("a count");
+        let mut first_frame = track.delay_seconds * i64::from(FRAME_RATE);
+        for ((rate, layout), encoder) in track.parts.iter().zip(encoders) {
+            let samples_per_frame = i64::from(rate / FRAME_RATE);
+            let first_sample = first_frame * samples_per_frame;
+            let tone = tone(*rate, part_frames * samples_per_frame);
+            encode_tone(encoder, (*rate, *layout), first_sample, &tone, |encoder| {
+                drain_audio(encoder, &mut output, *index, Rational(1, *rate));
+            });
+            first_frame += part_frames;
         }
-        encoder.send_eof().expect("the end of the audio");
-        drain_audio(encoder, &mut output, *index, base);
     }
     output.write_trailer().expect("a trailer");
     drop(output);

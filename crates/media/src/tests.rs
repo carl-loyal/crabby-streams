@@ -132,14 +132,8 @@ fn video(info: &MediaInfo) -> &Video {
 fn a_matroska_file_gives_its_streams_chapters_and_attachments() {
     let spec = Spec {
         audio: vec![
-            AudioTrack {
-                language: "jpn",
-                default: true,
-            },
-            AudioTrack {
-                language: "eng",
-                default: false,
-            },
+            AudioTrack::stereo("jpn", true),
+            AudioTrack::stereo("eng", false),
         ],
         subtitles: vec![SubtitleTrack {
             language: "eng",
@@ -286,14 +280,8 @@ fn garbage_and_cancelled_input_fail() {
 fn a_probed_file_gives_default_tracks_and_a_decision() {
     let spec = Spec {
         audio: vec![
-            AudioTrack {
-                language: "eng",
-                default: true,
-            },
-            AudioTrack {
-                language: "jpn",
-                default: false,
-            },
+            AudioTrack::stereo("eng", true),
+            AudioTrack::stereo("jpn", false),
         ],
         subtitles: vec![
             SubtitleTrack {

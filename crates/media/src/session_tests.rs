@@ -4,9 +4,10 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crabby_config::Encoder;
+use ffmpeg_next::{ChannelLayout, codec, frame};
 
 use crate::session::{Sink, monotonic, x264_threads};
-use crate::synthetic::{Spec, build};
+use crate::synthetic::{AudioTrack, FRAME_RATE, SAMPLE_RATE, Spec, build};
 use crate::*;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -690,4 +691,183 @@ fn x264_uses_its_own_thread_count_up_to_sixteen_threads() {
     assert_eq!(x264_threads(10), 15);
     assert_eq!(x264_threads(11), 16);
     assert_eq!(x264_threads(32), 16);
+}
+
+const LAYOUT_CLIP_FRAMES: i64 = 100;
+const LATE_CLIP_FRAMES: i64 = 200;
+const LATE_AUDIO_SECONDS: i64 = 6;
+const PACKET_STEP_TOLERANCE: f64 = 0.002;
+const REORDER_AND_START_SECONDS: f64 = 0.1;
+const WINDOW_SAMPLES: usize = 1200;
+const QUIET_PEAK: f32 = 0.05;
+const CD_SAMPLE_RATE: i32 = 44_100;
+const ROUNDED_SAMPLES: f64 = 4.0;
+
+fn eac3_clip(frames: i64, delay_seconds: i64, parts: &[(i32, ChannelLayout)]) -> Vec<u8> {
+    build(&Spec {
+        audio: vec![AudioTrack {
+            codec: codec::Id::EAC3,
+            delay_seconds,
+            parts: parts.to_vec(),
+            ..AudioTrack::stereo("eng", true)
+        }],
+        ..clip(frames, "matroska")
+    })
+}
+
+fn probed_layout(bytes: &[u8]) -> Option<String> {
+    demuxer(bytes)
+        .info()
+        .streams
+        .into_iter()
+        .find_map(|stream| match stream.kind {
+            Kind::Audio(audio) => audio.layout,
+            _ => None,
+        })
+}
+
+fn transcoded(bytes: &[u8], frames: i64, first: usize) -> Vec<u8> {
+    let seconds = u32::try_from(frames / i64::from(FRAME_RATE)).expect("a length");
+    let starts: Vec<Duration> = (0..seconds).map(|second| SECOND * second).collect();
+    let (init, segments) = run(
+        bytes,
+        &encode_plan(Segments::Fmp4, false, 64, 64),
+        &starts,
+        first,
+    );
+    assert_eq!(segments.len(), starts.len() - first);
+    joined(init, &segments)
+}
+
+fn heard(bytes: &[u8]) -> (f64, f64) {
+    let mut source = demuxer(bytes);
+    let input = source.input();
+    let stream = input.stream(1).expect("an audio stream");
+    let base = f64::from(stream.time_base());
+    let mut decoder = codec::context::Context::from_parameters(stream.parameters())
+        .expect("a context")
+        .decoder()
+        .audio()
+        .expect("a decoder");
+    let mut times: Vec<(f64, f64)> = Vec::new();
+    let mut samples = Vec::new();
+    let mut decoded = frame::Audio::empty();
+    for (stream, packet) in input.packets() {
+        if stream.index() != 1 {
+            continue;
+        }
+        let start = packet.pts().expect("a time") as f64 * base;
+        if let Some((_, end)) = times.last() {
+            assert!((start - end).abs() < PACKET_STEP_TOLERANCE, "{end} {start}");
+        }
+        times.push((start, start + packet.duration() as f64 * base));
+        decoder.send_packet(&packet).expect("a packet");
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            samples.extend_from_slice(decoded.plane::<f32>(0));
+        }
+    }
+    let (windows, _) = samples.as_chunks::<WINDOW_SAMPLES>();
+    for (number, window) in windows[2..windows.len() - 1].iter().enumerate() {
+        let peak = window
+            .iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > QUIET_PEAK, "window {number} has the peak {peak}");
+    }
+    (
+        times.first().expect("audio").0,
+        times.last().expect("audio").1,
+    )
+}
+
+fn sample_count(bytes: &[u8]) -> f64 {
+    let mut source = demuxer(bytes);
+    let input = source.input();
+    let parameters = input.stream(1).expect("an audio stream").parameters();
+    let mut decoder = codec::context::Context::from_parameters(parameters)
+        .expect("a context")
+        .decoder()
+        .audio()
+        .expect("a decoder");
+    let mut decoded = frame::Audio::empty();
+    let mut samples = 0.0;
+    for (stream, packet) in input.packets() {
+        if stream.index() != 1 {
+            continue;
+        }
+        decoder.send_packet(&packet).expect("a packet");
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            samples +=
+                decoded.samples() as f64 * f64::from(SAMPLE_RATE) / f64::from(decoded.rate());
+        }
+    }
+    samples
+}
+
+#[test]
+fn a_transcode_continues_when_the_audio_layout_or_rate_changes() {
+    let source = eac3_clip(
+        LAYOUT_CLIP_FRAMES,
+        0,
+        &[
+            (SAMPLE_RATE, ChannelLayout::STEREO),
+            (SAMPLE_RATE, ChannelLayout::_5POINT1),
+            (CD_SAMPLE_RATE, ChannelLayout::STEREO),
+            (SAMPLE_RATE, ChannelLayout::MONO),
+        ],
+    );
+    assert_eq!(probed_layout(&source).as_deref(), Some("stereo"));
+    let length = (LAYOUT_CLIP_FRAMES / i64::from(FRAME_RATE)) as f64;
+    for first in 0..4_u8 {
+        let output = transcoded(&source, LAYOUT_CLIP_FRAMES, usize::from(first));
+        let (start, end) = heard(&output);
+        assert!(
+            (start - f64::from(first)).abs() < REORDER_AND_START_SECONDS,
+            "{start}"
+        );
+        assert!((end - length).abs() < REORDER_AND_START_SECONDS, "{end}");
+    }
+}
+
+#[test]
+fn a_transcode_keeps_all_samples_when_the_audio_rate_changes() {
+    let source = eac3_clip(
+        LAYOUT_CLIP_FRAMES,
+        0,
+        &[
+            (CD_SAMPLE_RATE, ChannelLayout::STEREO),
+            (SAMPLE_RATE, ChannelLayout::_5POINT1),
+            (CD_SAMPLE_RATE, ChannelLayout::STEREO),
+        ],
+    );
+    let mut output = encode_plan(Segments::Fmp4, false, 64, 64);
+    output.audio = Some((
+        1,
+        AudioPlan::Encode {
+            codec: AudioCodec::Flac,
+            channels: 2,
+            bit_rate: 0,
+        },
+    ));
+    let (init, segments) = run(&source, &output, &[Duration::ZERO], 0);
+    let written = sample_count(&joined(init, &segments));
+    let expected = sample_count(&source);
+    assert!(
+        (written - expected).abs() <= ROUNDED_SAMPLES,
+        "{written} {expected}"
+    );
+}
+
+#[test]
+fn a_transcode_plays_audio_that_starts_after_the_probe() {
+    let source = eac3_clip(
+        LATE_CLIP_FRAMES,
+        LATE_AUDIO_SECONDS,
+        &[(SAMPLE_RATE, ChannelLayout::_5POINT1)],
+    );
+    assert_eq!(probed_layout(&source).as_deref(), Some("6 channels"));
+    let (start, end) = heard(&transcoded(&source, LATE_CLIP_FRAMES, 0));
+    let delay = LATE_AUDIO_SECONDS as f64;
+    let length = (LATE_CLIP_FRAMES / i64::from(FRAME_RATE)) as f64;
+    assert!((start - delay).abs() < REORDER_AND_START_SECONDS, "{start}");
+    assert!((end - length).abs() < REORDER_AND_START_SECONDS, "{end}");
 }

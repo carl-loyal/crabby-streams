@@ -10,8 +10,10 @@ use ffmpeg_next::Packet;
 use ffmpeg_next::decoder;
 use ffmpeg_next::encoder;
 use ffmpeg_next::ffi as sys;
+use ffmpeg_next::filter;
 use ffmpeg_next::format::context::{Input, Output, StreamIo};
 use ffmpeg_next::format::stream::Stream;
+use ffmpeg_next::frame;
 use ffmpeg_next::packet::Ref;
 use ffmpeg_next::util::color::{Primaries, Space, TransferCharacteristic};
 use ffmpeg_next::util::interrupt;
@@ -145,6 +147,51 @@ fn layout(layout: &sys::AVChannelLayout) -> Option<String> {
         return None;
     }
     text(buffer.as_ptr())
+}
+
+pub fn use_one_thread(graph: &mut filter::Graph) {
+    unsafe { (*graph.as_mut_ptr()).nb_threads = 1 };
+}
+
+pub struct AudioFormat {
+    sample: i32,
+    rate: i32,
+    layout: sys::AVChannelLayout,
+}
+
+unsafe impl Send for AudioFormat {}
+
+impl AudioFormat {
+    pub fn of(frame: &frame::Audio) -> Result<Self, ffmpeg_next::Error> {
+        let source = unsafe { &*frame.as_ptr() };
+        let mut format = Self {
+            sample: source.format,
+            rate: source.sample_rate,
+            layout: unsafe { std::mem::zeroed() },
+        };
+        let copied = unsafe { sys::av_channel_layout_copy(&mut format.layout, &source.ch_layout) };
+        if copied < 0 {
+            return Err(ffmpeg_next::Error::from(copied));
+        }
+        Ok(format)
+    }
+
+    pub fn matches(&self, frame: &frame::Audio) -> bool {
+        let frame = unsafe { &*frame.as_ptr() };
+        self.sample == frame.format
+            && self.rate == frame.sample_rate
+            && unsafe { sys::av_channel_layout_compare(&self.layout, &frame.ch_layout) } == 0
+    }
+
+    pub fn layout(&self) -> Option<String> {
+        layout(&self.layout)
+    }
+}
+
+impl Drop for AudioFormat {
+    fn drop(&mut self) {
+        unsafe { sys::av_channel_layout_uninit(&mut self.layout) }
+    }
 }
 
 fn dovi(parameters: &sys::AVCodecParameters) -> Option<Dovi> {
