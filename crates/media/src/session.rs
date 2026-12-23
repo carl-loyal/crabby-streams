@@ -344,16 +344,17 @@ const fn audio_encoder(codec: AudioCodec) -> &'static str {
     }
 }
 
-fn channel_layout(channels: u16) -> (&'static str, ChannelLayout) {
-    match channels {
-        1 => ("mono", ChannelLayout::MONO),
-        3 => ("2.1", ChannelLayout::_2_1),
-        4 => ("quad", ChannelLayout::QUAD),
-        5 => ("5.0", ChannelLayout::_5POINT0),
-        6 => ("5.1", ChannelLayout::_5POINT1),
-        7 => ("6.1", ChannelLayout::_6POINT1),
-        8 => ("7.1", ChannelLayout::_7POINT1),
-        _ => ("stereo", ChannelLayout::STEREO),
+const fn channel_layout(codec: AudioCodec, channels: u16) -> ChannelLayout {
+    match (channels, codec) {
+        (1, _) => ChannelLayout::MONO,
+        (3, _) => ChannelLayout::SURROUND,
+        (4, AudioCodec::Aac) => ChannelLayout::_4POINT0,
+        (4, _) => ChannelLayout::QUAD,
+        (5, _) => ChannelLayout::_5POINT0_BACK,
+        (6, _) => ChannelLayout::_5POINT1_BACK,
+        (7, _) => ChannelLayout::_6POINT1,
+        (8, _) => ChannelLayout::_7POINT1,
+        _ => ChannelLayout::STEREO,
     }
 }
 
@@ -667,7 +668,8 @@ fn open_audio(
         .encoder()
         .audio()?;
     audio.set_rate(AUDIO_SAMPLE_RATE);
-    audio.set_channel_layout(channel_layout(channels).1);
+    let layout = channel_layout(codec, channels);
+    audio.set_channel_layout(layout);
     audio.set_format(format);
     audio.set_bit_rate(usize::try_from(bit_rate).unwrap_or(usize::MAX));
     audio.set_time_base(AUDIO_BASE);
@@ -675,9 +677,14 @@ fn open_audio(
         audio.set_flags(codec::Flags::GLOBAL_HEADER);
     }
     let encoder = audio.open_as_with(found, Dictionary::new())?;
-    let (layout, _) = channel_layout(channels);
+    let layout = format!("0x{:x}", layout.bits());
     let mut framer = audio_graph(
-        &audio_source(AUDIO_BASE, AUDIO_SAMPLE_RATE.unsigned_abs(), format, layout),
+        &audio_source(
+            AUDIO_BASE,
+            AUDIO_SAMPLE_RATE.unsigned_abs(),
+            format,
+            &layout,
+        ),
         "anull",
     )?;
     let frame_size = encoder.frame_size();

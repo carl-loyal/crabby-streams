@@ -871,3 +871,95 @@ fn a_transcode_plays_audio_that_starts_after_the_probe() {
     assert!((start - delay).abs() < REORDER_AND_START_SECONDS, "{start}");
     assert!((end - length).abs() < REORDER_AND_START_SECONDS, "{end}");
 }
+
+fn encoded_layout(
+    source: &[u8],
+    segments: Segments,
+    codec: AudioCodec,
+    channels: u16,
+) -> Option<String> {
+    let mut output = encode_plan(segments, false, 64, 64);
+    output.audio = Some((
+        1,
+        AudioPlan::Encode {
+            codec,
+            channels,
+            bit_rate: u64::from(channels) * 64_000,
+        },
+    ));
+    let (init, segments) = run(source, &output, &[Duration::ZERO], 0);
+    probed_layout(&joined(init, &segments))
+}
+
+#[test]
+fn each_channel_count_has_a_standard_layout() {
+    let source = eac3_clip(
+        i64::from(FRAME_RATE),
+        0,
+        &[(SAMPLE_RATE, ChannelLayout::_5POINT1)],
+    );
+    let expected = [
+        (
+            AudioCodec::Aac,
+            Segments::Ts,
+            vec!["mono", "stereo", "3.0", "4.0", "5.0", "5.1"],
+        ),
+        (
+            AudioCodec::Aac,
+            Segments::Fmp4,
+            vec!["mono", "stereo", "3.0", "4.0", "5.0", "5.1"],
+        ),
+        (
+            AudioCodec::Ac3,
+            Segments::Ts,
+            vec![
+                "mono",
+                "stereo",
+                "3.0",
+                "quad(side)",
+                "5.0(side)",
+                "5.1(side)",
+            ],
+        ),
+        (
+            AudioCodec::Eac3,
+            Segments::Ts,
+            vec![
+                "mono",
+                "stereo",
+                "3.0",
+                "quad(side)",
+                "5.0(side)",
+                "5.1(side)",
+            ],
+        ),
+        (
+            AudioCodec::Opus,
+            Segments::Fmp4,
+            vec!["mono", "stereo", "3.0", "quad", "5.0", "5.1", "6.1", "7.1"],
+        ),
+        (
+            AudioCodec::Flac,
+            Segments::Fmp4,
+            vec![
+                "mono",
+                "stereo",
+                "3.0",
+                "quad",
+                "5.0(side)",
+                "5.1(side)",
+                "6.1",
+                "7.1",
+            ],
+        ),
+    ];
+    for (codec, segments, layouts) in expected {
+        for (channels, layout) in (1..).zip(layouts) {
+            assert_eq!(
+                encoded_layout(&source, segments, codec, channels).as_deref(),
+                Some(layout),
+                "{codec:?} {segments:?} {channels}"
+            );
+        }
+    }
+}
