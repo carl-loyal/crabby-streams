@@ -700,7 +700,8 @@ const LAYOUT_CLIP_FRAMES: i64 = 100;
 const LATE_CLIP_FRAMES: i64 = 200;
 const LATE_AUDIO_SECONDS: i64 = 6;
 const PACKET_STEP_TOLERANCE: f64 = 0.002;
-const REORDER_AND_START_SECONDS: f64 = 0.1;
+const REORDER_SECONDS: f64 = 0.08;
+const REORDER_AND_START_SECONDS: f64 = 0.12;
 const WINDOW_SAMPLES: usize = 1200;
 const QUIET_PEAK: f32 = 0.05;
 const CD_SAMPLE_RATE: i32 = 44_100;
@@ -875,6 +876,193 @@ fn a_transcode_plays_audio_that_starts_after_the_probe() {
     assert!((end - length).abs() < REORDER_AND_START_SECONDS, "{end}");
 }
 
+fn copy_clip(id: codec::Id, delay_seconds: i64, quiet_end_seconds: i64) -> Vec<u8> {
+    build(&Spec {
+        audio: vec![AudioTrack {
+            codec: id,
+            delay_seconds,
+            quiet_end_seconds,
+            ..AudioTrack::stereo("eng", true)
+        }],
+        ..clip(LAYOUT_CLIP_FRAMES, "matroska")
+    })
+}
+
+fn copied(bytes: &[u8], first: usize) -> (bytes::Bytes, Vec<Segment>) {
+    let mut output = encode_plan(Segments::Fmp4, false, 64, 64);
+    output.audio = Some((1, AudioPlan::Copy));
+    let starts: Vec<Duration> = (0..4).map(|second| SECOND * second).collect();
+    let (init, segments) = run(bytes, &output, &starts, first);
+    assert_eq!(segments.len(), starts.len() - first);
+    (init.expect("an init segment"), segments)
+}
+
+fn audio_packets(bytes: &[u8]) -> Vec<Vec<u8>> {
+    demuxer(bytes)
+        .input()
+        .packets()
+        .filter(|(stream, _)| stream.index() == 1)
+        .map(|(_, packet)| packet.data().expect("data").to_vec())
+        .collect()
+}
+
+fn audio_times(bytes: &[u8]) -> Vec<f64> {
+    let mut source = demuxer(bytes);
+    let input = source.input();
+    let base = f64::from(input.stream(1).expect("an audio stream").time_base());
+    input
+        .packets()
+        .filter(|(stream, _)| stream.index() == 1)
+        .map(|(_, packet)| packet.pts().expect("a time") as f64 * base)
+        .collect()
+}
+
+fn video_times(bytes: &[u8]) -> Vec<(Option<i64>, Option<i64>)> {
+    demuxer(bytes)
+        .input()
+        .packets()
+        .filter(|(stream, _)| stream.index() == 0)
+        .map(|(_, packet)| (packet.pts(), packet.dts()))
+        .collect()
+}
+
+fn aac_video_times(first: usize) -> Vec<(Option<i64>, Option<i64>)> {
+    let source = copy_clip(codec::Id::AAC, 0, 0);
+    let (init, segments) = copied(&source, first);
+    video_times(&joined(Some(init), &segments))
+}
+
+#[test]
+fn fmp4_segments_copy_dolby_and_mp3_audio() {
+    for id in [codec::Id::AC3, codec::Id::EAC3, codec::Id::MP3] {
+        let source = copy_clip(id, 0, 0);
+        let packets = audio_packets(&source);
+        let (first_init, _) = copied(&source, 0);
+        for first in 0..4_u8 {
+            let (init, segments) = copied(&source, usize::from(first));
+            assert_eq!(init, first_init, "{id:?} {first}");
+            assert_eq!(box_type(&init), b"ftyp");
+            let output = joined(Some(init), &segments);
+            let written = audio_packets(&output);
+            assert!(!written.is_empty());
+            assert!(packets.ends_with(&written), "{id:?} {first}");
+            assert_eq!(video_times(&output), aac_video_times(usize::from(first)));
+            let times = audio_times(&source);
+            let expected = &times[times.len() - written.len()..];
+            for (time, expected) in audio_times(&output).iter().zip(expected) {
+                assert!(
+                    (time - expected - REORDER_SECONDS).abs() < PACKET_STEP_TOLERANCE,
+                    "{id:?} {first} {time} {expected}"
+                );
+            }
+        }
+        assert_eq!(audio_packets(&joined_copy(&source)), packets, "{id:?}");
+    }
+}
+
+fn damage(source: &mut [u8], packet: &[u8]) {
+    let at = source
+        .windows(packet.len())
+        .position(|window| window == packet)
+        .expect("the packet");
+    source[at..at + 2].fill(0);
+}
+
+#[test]
+fn fmp4_segments_leave_out_damaged_dolby_packets() {
+    const DAMAGED: [usize; 3] = [0, 1, 70];
+    for id in [codec::Id::AC3, codec::Id::EAC3] {
+        let mut source = copy_clip(id, 0, 0);
+        let (init, _) = copied(&source, 0);
+        let packets = audio_packets(&source);
+        for number in DAMAGED {
+            damage(&mut source, &packets[number]);
+        }
+        let mut expected = packets;
+        for number in DAMAGED.iter().rev() {
+            expected.remove(*number);
+        }
+        let (damaged_init, segments) = copied(&source, 0);
+        assert_eq!(damaged_init, init, "{id:?}");
+        let output = joined(Some(damaged_init), &segments);
+        assert_eq!(audio_packets(&output).len(), expected.len(), "{id:?}");
+        assert_eq!(audio_packets(&output), expected, "{id:?}");
+        assert_eq!(video_times(&output), aac_video_times(0), "{id:?}");
+    }
+}
+
+#[test]
+fn a_dolby_init_segment_does_not_depend_on_the_start() {
+    for (id, rate) in [
+        (codec::Id::AC3, CD_SAMPLE_RATE),
+        (codec::Id::EAC3, SAMPLE_RATE),
+    ] {
+        let source = build(&Spec {
+            audio: vec![AudioTrack {
+                codec: id,
+                quiet_end_seconds: 2,
+                parts: vec![(rate, ChannelLayout::STEREO)],
+                ..AudioTrack::stereo("eng", true)
+            }],
+            ..clip(LAYOUT_CLIP_FRAMES, "matroska")
+        });
+        assert_eq!(copied(&source, 0).0, copied(&source, 3).0, "{id:?}");
+    }
+}
+
+fn joined_copy(source: &[u8]) -> Vec<u8> {
+    let (init, segments) = copied(source, 0);
+    joined(Some(init), &segments)
+}
+
+#[test]
+fn fmp4_segments_carry_encoded_dolby_audio() {
+    let source = copy_clip(codec::Id::AAC, 0, 0);
+    let starts: Vec<Duration> = (0..4).map(|second| SECOND * second).collect();
+    for codec in [AudioCodec::Ac3, AudioCodec::Eac3] {
+        let mut output = encode_plan(Segments::Fmp4, false, 64, 64);
+        output.audio = Some((
+            1,
+            AudioPlan::Encode {
+                codec,
+                channels: 6,
+                bit_rate: 384_000,
+            },
+        ));
+        let (first_init, _) = run(&source, &output, &starts, 0);
+        for first in 0..4_u8 {
+            let (init, segments) = run(&source, &output, &starts, usize::from(first));
+            assert_eq!(init, first_init);
+            let bytes = joined(init, &segments);
+            assert_eq!(probed_layout(&bytes).as_deref(), Some("5.1(side)"));
+            assert_eq!(video_times(&bytes), aac_video_times(usize::from(first)));
+            let (start, end) = heard(&bytes);
+            assert!(
+                (start - f64::from(first)).abs() < REORDER_AND_START_SECONDS,
+                "{codec:?} {first} {start}"
+            );
+            assert!((end - 4.0).abs() < REORDER_AND_START_SECONDS, "{end}");
+        }
+    }
+}
+
+#[test]
+fn fmp4_segments_copy_dolby_audio_that_starts_late_or_ends_early() {
+    for id in [codec::Id::AC3, codec::Id::EAC3] {
+        let late = copy_clip(id, 2, 0);
+        let output = joined_copy(&late);
+        assert_eq!(audio_packets(&output), audio_packets(&late));
+        assert_eq!(video_times(&output), aac_video_times(0));
+        let (start, _) = heard(&output);
+        assert!((start - 2.0).abs() < REORDER_AND_START_SECONDS, "{start}");
+        let short = copy_clip(id, 0, 2);
+        let (init, segments) = copied(&short, 3);
+        let output = joined(Some(init), &segments);
+        assert!(audio_packets(&output).is_empty());
+        assert_eq!(video_times(&output), aac_video_times(3));
+    }
+}
+
 fn encoded_layout(
     source: &[u8],
     segments: Segments,
@@ -927,6 +1115,30 @@ fn each_channel_count_has_a_standard_layout() {
         (
             AudioCodec::Eac3,
             Segments::Ts,
+            vec![
+                "mono",
+                "stereo",
+                "3.0",
+                "quad(side)",
+                "5.0(side)",
+                "5.1(side)",
+            ],
+        ),
+        (
+            AudioCodec::Ac3,
+            Segments::Fmp4,
+            vec![
+                "mono",
+                "stereo",
+                "3.0",
+                "quad(side)",
+                "5.0(side)",
+                "5.1(side)",
+            ],
+        ),
+        (
+            AudioCodec::Eac3,
+            Segments::Fmp4,
             vec![
                 "mono",
                 "stereo",

@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +21,35 @@ use ffmpeg_next::util::interrupt;
 use crate::info::Dovi;
 
 const UNKNOWN: i32 = -99;
+
+unsafe extern "C" {
+    fn av_ac3_parse_header(
+        data: *const u8,
+        size: usize,
+        bitstream_id: *mut u8,
+        frame_size: *mut u16,
+    ) -> c_int;
+}
+
+pub struct DolbyFrame {
+    pub bitstream_id: u8,
+    pub size: usize,
+}
+
+pub fn dolby_frame(data: &[u8]) -> Option<DolbyFrame> {
+    let mut bitstream_id = 0;
+    let mut size = 0;
+    let parsed = unsafe {
+        av_ac3_parse_header(
+            data.as_ptr(),
+            data.len(),
+            &raw mut bitstream_id,
+            &raw mut size,
+        )
+    };
+    let size = usize::from(size);
+    (parsed == 0 && size > 0 && size <= data.len()).then_some(DolbyFrame { bitstream_id, size })
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -435,6 +464,15 @@ pub fn resend_headers(output: &mut Output) {
                 c"+resend_headers".as_ptr(),
                 0,
             );
+        }
+    }
+}
+
+pub fn expect_time_jump(output: &mut Output) {
+    unsafe {
+        let private = (*output.as_mut_ptr()).priv_data;
+        if !private.is_null() {
+            sys::av_opt_set(private, c"movflags".as_ptr(), c"+frag_discont".as_ptr(), 0);
         }
     }
 }

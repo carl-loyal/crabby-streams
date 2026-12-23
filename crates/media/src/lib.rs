@@ -8,6 +8,7 @@ mod indexed;
 mod info;
 mod marks;
 mod overlay;
+mod prime;
 mod probe;
 mod profile;
 mod session;

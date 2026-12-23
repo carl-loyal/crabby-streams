@@ -19,14 +19,15 @@ use ffmpeg_next as ffmpeg;
 use crate::decide::{AudioCodec, AudioPlan, Output, Segments, VideoCodec, VideoEncode, VideoPlan};
 use crate::info::{Kind, MediaInfo};
 use crate::overlay::{Burn, Layer, Overlay};
-use crate::{Demuxer, Error, ffi};
+use crate::{Demuxer, Error, ffi, prime};
 
 const MICROSECONDS: Rational = Rational(1, 1_000_000);
 const IO_BUFFER_BYTES: usize = 64 * 1024;
 const RECENT_LENGTHS: usize = 4;
 const HEADROOM_DIVISOR: usize = 4;
 const AUDIO_SAMPLE_RATE: i32 = 48_000;
-const AUDIO_BASE: Rational = Rational(1, AUDIO_SAMPLE_RATE);
+pub(crate) const AUDIO_BASE: Rational = Rational(1, AUDIO_SAMPLE_RATE);
+const AUDIO_OUTPUT: usize = 1;
 const MAX_QUEUED_PACKETS: usize = 1024;
 const MAX_HELD_PACKETS: usize = 4096;
 const SOFTWARE_PRESET: &str = "veryfast";
@@ -46,6 +47,11 @@ const QSV_PIXELS: (&str, format::Pixel) = ("nv12", format::Pixel::NV12);
 const HEVC_TAG: [u8; 4] = *b"hvc1";
 const NO_TAG: [u8; 4] = [0; 4];
 const MP4_FLAGS: &str = "frag_custom+empty_moov+default_base_moof+skip_trailer+frag_discont";
+const MAX_AC3_CHANNELS: u16 = 6;
+const AC3_SAMPLE_RATES: [i32; 3] = [48_000, 44_100, 32_000];
+const DEFAULT_AC3_BIT_RATE: u64 = 384_000;
+const PRIMED_MP4_FLAGS: &str =
+    "frag_custom+empty_moov+default_base_moof+skip_trailer+frag_discont+delay_moov";
 const FRAGMENT_DURATION_MICROS: &str = "1000000";
 const FRAGMENT_MAX_BYTES: &str = "4194304";
 const CUT_TOLERANCE_MICROS: i64 = 2_000;
@@ -201,6 +207,7 @@ pub struct Session {
     overlay_stream: Option<usize>,
     hold: Option<i64>,
     held: VecDeque<Packet>,
+    early: VecDeque<Packet>,
     position: i64,
     offset: i64,
     bases: Vec<Rational>,
@@ -647,18 +654,15 @@ fn open_video(
     Err(last)
 }
 
-fn open_audio(
-    stream: &ffmpeg::format::stream::Stream,
+pub(crate) fn open_audio_encoder(
     codec: AudioCodec,
     channels: u16,
     bit_rate: u64,
+    rate: i32,
     global_header: bool,
-) -> Result<AudioWork, Error> {
+) -> Result<(encoder::Audio, format::Sample, ChannelLayout), Error> {
     let name = audio_encoder(codec);
     let found = encoder::find_by_name(name).ok_or(Error::NoEncoder(name))?;
-    let mut context = codec::context::Context::from_parameters(stream.parameters())?;
-    context.set_threading(threaded());
-    let decoder = context.decoder().audio()?;
     let format = found
         .audio()?
         .formats()
@@ -667,16 +671,31 @@ fn open_audio(
     let mut audio = codec::context::Context::new_with_codec(found)
         .encoder()
         .audio()?;
-    audio.set_rate(AUDIO_SAMPLE_RATE);
+    audio.set_rate(rate);
     let layout = channel_layout(codec, channels);
     audio.set_channel_layout(layout);
     audio.set_format(format);
     audio.set_bit_rate(usize::try_from(bit_rate).unwrap_or(usize::MAX));
-    audio.set_time_base(AUDIO_BASE);
+    audio.set_time_base(Rational(1, rate));
     if global_header {
         audio.set_flags(codec::Flags::GLOBAL_HEADER);
     }
     let encoder = audio.open_as_with(found, Dictionary::new())?;
+    Ok((encoder, format, layout))
+}
+
+fn open_audio(
+    stream: &ffmpeg::format::stream::Stream,
+    codec: AudioCodec,
+    channels: u16,
+    bit_rate: u64,
+    global_header: bool,
+) -> Result<AudioWork, Error> {
+    let mut context = codec::context::Context::from_parameters(stream.parameters())?;
+    context.set_threading(threaded());
+    let decoder = context.decoder().audio()?;
+    let (encoder, format, layout) =
+        open_audio_encoder(codec, channels, bit_rate, AUDIO_SAMPLE_RATE, global_header)?;
     let layout = format!("0x{:x}", layout.bits());
     let mut framer = audio_graph(
         &audio_source(
@@ -753,6 +772,58 @@ impl Converter {
             format,
         })
     }
+}
+
+fn priming(
+    demuxer: &mut Demuxer,
+    info: &MediaInfo,
+    (index, plan): (usize, AudioPlan),
+    cancel: &AtomicBool,
+    early: &mut VecDeque<Packet>,
+) -> Result<(Rational, Packet), Error> {
+    let (codec, channels, bit_rate, rate) = match plan {
+        AudioPlan::Encode {
+            codec,
+            channels,
+            bit_rate,
+        } => (codec, channels, bit_rate, AUDIO_SAMPLE_RATE),
+        AudioPlan::Copy => {
+            let stream = demuxer.input().stream(index).ok_or(Error::NoStreams)?;
+            let (base, id) = (stream.time_base(), stream.parameters().id());
+            let read = prime::read_ahead(demuxer, (index, id), cancel)?;
+            *early = read.packets;
+            if let Some(packet) = read.usable {
+                return Ok((base, packet));
+            }
+            let codec = if id == codec::Id::AC3 {
+                AudioCodec::Ac3
+            } else {
+                AudioCodec::Eac3
+            };
+            let (channels, bit_rate, rate) = copied_audio(info, index);
+            (codec, channels, bit_rate, rate)
+        }
+    };
+    let packet = prime::silent_packet(codec, channels, bit_rate, rate)?;
+    Ok((Rational(1, rate), packet))
+}
+
+fn copied_audio(info: &MediaInfo, index: usize) -> (u16, u64, i32) {
+    let stream = info.streams.iter().find(|stream| stream.index == index);
+    let (channels, rate) = stream
+        .and_then(|stream| match &stream.kind {
+            Kind::Audio(audio) => Some((audio.channels, audio.sample_rate)),
+            _ => None,
+        })
+        .unwrap_or((MAX_AC3_CHANNELS, AUDIO_SAMPLE_RATE.unsigned_abs()));
+    let rate = i32::try_from(rate)
+        .ok()
+        .filter(|rate| AC3_SAMPLE_RATES.contains(rate))
+        .unwrap_or(AUDIO_SAMPLE_RATE);
+    let bit_rate = stream
+        .and_then(|stream| stream.bit_rate)
+        .unwrap_or(DEFAULT_AC3_BIT_RATE);
+    (channels.clamp(1, MAX_AC3_CHANNELS), bit_rate, rate)
 }
 
 impl Session {
@@ -911,7 +982,9 @@ impl Session {
             let audio_base = audio_stream.time_base();
             let (work, base) = match plan {
                 AudioPlan::Copy => {
-                    if output.segments == Segments::Fmp4 && ffi::extradata(&audio_stream).is_empty()
+                    if output.segments == Segments::Fmp4
+                        && prime::needs_extradata(audio_stream.parameters().id())
+                        && ffi::extradata(&audio_stream).is_empty()
                     {
                         return Err(Error::Unsupported("a copy to fMP4 without codec headers"));
                     }
@@ -935,7 +1008,7 @@ impl Session {
             };
             lanes.push(Lane {
                 input: audio_index,
-                output: 1,
+                output: AUDIO_OUTPUT,
                 input_base: audio_base,
                 base,
                 output_base: audio_base,
@@ -947,9 +1020,17 @@ impl Session {
                 last_dts: None,
             });
         }
+        let primed = output.segments == Segments::Fmp4
+            && muxer
+                .stream(AUDIO_OUTPUT)
+                .is_some_and(|stream| prime::needs_packet(stream.parameters().id()));
         let mut options = Dictionary::new();
         if output.segments == Segments::Fmp4 {
-            options.set("movflags", MP4_FLAGS);
+            if primed {
+                options.set("movflags", PRIMED_MP4_FLAGS);
+            } else {
+                options.set("movflags", MP4_FLAGS);
+            }
             options.set("frag_duration", FRAGMENT_DURATION_MICROS);
             options.set("frag_size", FRAGMENT_MAX_BYTES);
             options.set("avoid_negative_ts", "disabled");
@@ -970,18 +1051,28 @@ impl Session {
                 lane.output_base = stream.time_base();
             }
         }
-        ffi::flush(&mut muxer)?;
-        let header = sink.take();
-        let init = (output.segments == Segments::Fmp4).then_some(header);
         let target = offset.saturating_add(start);
         if start > 0 {
             demuxer.input().seek(target, ..target)?;
         }
+        let mut early = VecDeque::new();
+        let header = match output.audio {
+            Some(audio) if primed => {
+                let (base, packet) = priming(&mut demuxer, info, audio, &cancel, &mut early)?;
+                prime::write_header(&mut muxer, &sink, (AUDIO_OUTPUT, base), &packet)?
+            }
+            _ => {
+                ffi::flush(&mut muxer)?;
+                sink.take()
+            }
+        };
+        let init = (output.segments == Segments::Fmp4).then_some(header);
         Ok(Self {
             demuxer,
             overlay_stream: burn.map(|burn| burn.stream),
             hold,
             held: VecDeque::new(),
+            early,
             position: i64::MIN,
             offset,
             bases,
@@ -1027,6 +1118,10 @@ impl Session {
                     index: self.current,
                     data,
                 }));
+            }
+            if let Some(packet) = self.early.pop_front() {
+                self.route(packet)?;
+                continue;
             }
             let mut packet = Packet::empty();
             match packet.read(self.demuxer.input()) {
@@ -1201,7 +1296,13 @@ impl Session {
             }
             packet.set_stream(lane.output);
             packet.set_position(-1);
-            packet.write(&mut self.muxer)?;
+            let copied_audio = !lane.video && matches!(lane.work, Work::Copy);
+            match packet.write(&mut self.muxer) {
+                Err(ffmpeg::Error::InvalidData) if copied_audio => {}
+                written => {
+                    written?;
+                }
+            }
             if segment.is_some() {
                 return Ok(segment);
             }

@@ -69,6 +69,7 @@ pub struct AudioTrack {
     pub default: bool,
     pub codec: codec::Id,
     pub delay_seconds: i64,
+    pub quiet_end_seconds: i64,
     pub parts: Vec<(i32, ChannelLayout)>,
 }
 
@@ -79,6 +80,7 @@ impl AudioTrack {
             default,
             codec: codec::Id::AAC,
             delay_seconds: 0,
+            quiet_end_seconds: 0,
             parts: vec![(SAMPLE_RATE, ChannelLayout::STEREO)],
         }
     }
@@ -459,7 +461,8 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     video.send_eof().expect("the end of the video");
     drain_video(&mut video, &mut output, video_index, video_base);
     for (index, track, encoders) in &mut audio {
-        let sounding = spec.video.frames - track.delay_seconds * i64::from(FRAME_RATE);
+        let quiet_seconds = track.delay_seconds + track.quiet_end_seconds;
+        let sounding = spec.video.frames - quiet_seconds * i64::from(FRAME_RATE);
         let part_frames = sounding / i64::try_from(encoders.len()).expect("a count");
         let mut first_frame = track.delay_seconds * i64::from(FRAME_RATE);
         for ((rate, layout), encoder) in track.parts.iter().zip(encoders) {
