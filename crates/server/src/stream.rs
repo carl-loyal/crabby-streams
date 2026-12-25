@@ -138,7 +138,11 @@ async fn opened<B: Backend>(
             app.play.used(&play, now);
             return Ok((Arc::clone(&play.opened), None));
         }
-        return Ok((resumed(app, &play, now).await?, None));
+        match resumed(app, &play, now).await {
+            Ok(opened) => return Ok((opened, None)),
+            Err(status) if !play.stale(now) => return Err(status),
+            Err(_) => {}
+        }
     }
     if !visible(app, viewer, key, now).await {
         return Err(StatusCode::NOT_FOUND);

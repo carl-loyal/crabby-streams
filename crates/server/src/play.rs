@@ -926,6 +926,7 @@ pub struct Play<M> {
     init: Arc<watch::Sender<Option<Bytes>>>,
     fonts: PathBuf,
     used: AtomicI64,
+    seen: AtomicI64,
     next_preloaded: AtomicBool,
 }
 
@@ -949,6 +950,15 @@ impl<M> Play<M> {
     fn lose(&self) -> String {
         self.lost.store(true, Ordering::Relaxed);
         LOST_RELEASE.to_owned()
+    }
+
+    pub fn stale(&self, now: i64) -> bool {
+        now.saturating_sub(self.seen.load(Ordering::Relaxed)) >= OPEN_LIFETIME_SECONDS
+    }
+
+    #[cfg(test)]
+    pub fn leave(&self) {
+        self.seen.store(0, Ordering::Relaxed);
     }
 
     fn burn(&self) -> Option<usize> {
@@ -3080,6 +3090,7 @@ impl<R: Releases> Playback<R> {
             None => self.reopened(play, now).await?,
         };
         own.touch(now);
+        play.seen.fetch_max(now, Ordering::Relaxed);
         Ok(own)
     }
 
@@ -3718,6 +3729,7 @@ impl<R: Releases> Playback<R> {
             init: Arc::new(watch::Sender::new(None)),
             fonts: std::env::temp_dir().join(format!("{FONT_DIRECTORY_PREFIX}{}", request.id)),
             used: AtomicI64::new(crate::web::now()),
+            seen: AtomicI64::new(crate::web::now()),
             next_preloaded: AtomicBool::new(false),
         });
         let user = request.user;
@@ -3773,6 +3785,7 @@ impl<R: Releases> Playback<R> {
     }
 
     pub fn used(&self, play: &Play<R::Media>, now: i64) {
+        play.seen.fetch_max(now, Ordering::Relaxed);
         play.opened.touch(now);
         let active = play.active();
         if !Arc::ptr_eq(&active, &play.opened) {

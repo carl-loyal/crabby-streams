@@ -4813,6 +4813,63 @@ async fn a_stream_without_a_session_id_keeps_the_file_when_the_new_link_was_idle
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_id_passes_a_playback_that_lost_its_release_long_ago() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.spare.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    let harness = &client.harness;
+    let held = client.open_release(movie);
+    harness
+        .play
+        .note(&held, &crabby_pipeline::Error::Expired("a test".to_owned()));
+    harness.play.fail(&held, "a test");
+    assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(releases.searched().len(), 1);
+    let play = harness
+        .play
+        .latest(harness.user.id, movie)
+        .expect("the session");
+    play.leave();
+    for _ in 0..2 {
+        assert_eq!(data(client.direct(movie).await).await.len(), CLIP.len());
+    }
+    assert_eq!(client.open_release(movie).release.title, SPARE);
+    assert_eq!(asked(releases, SPARE), 1);
+    client.ping(&session).await;
+    assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_id_keeps_a_playback_in_use_that_opens_its_release_again() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.spare.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    client.expire(&session);
+    let harness = &client.harness;
+    let play = harness
+        .play
+        .latest(harness.user.id, movie)
+        .expect("the session");
+    play.leave();
+    assert_eq!(data(client.direct(movie).await).await.len(), CLIP.len());
+    assert_eq!(asked(releases, WORKING), 2);
+    let own = harness
+        .play
+        .resume(&play, web::now())
+        .await
+        .expect("the release of the session");
+    harness.play.fail(&own, "a test");
+    assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(releases.searched().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_session_whose_new_link_fails_gets_no_file_again() {
     let client = flaky_client().await;
     let releases = &client.harness.releases;
