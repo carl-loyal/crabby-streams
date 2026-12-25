@@ -2072,9 +2072,15 @@ impl<M> Again<M> {
 }
 
 fn remember<M>(store: &Store, opened: &Opened<M>, now: i64) {
-    if !opened.is_fallback() {
-        picked::save(store, opened.key, opened.taste, &opened.release, now);
-    }
+    let waits = picked::save(
+        store,
+        opened.key,
+        opened.taste,
+        &opened.release,
+        now,
+        opened.is_fallback(),
+    );
+    opened.fallback.store(waits, Ordering::Relaxed);
 }
 
 struct Order {
@@ -3065,11 +3071,14 @@ impl<R: Releases> Playback<R> {
         } else {
             &self.opened
         };
+        let preload = lineup.preload;
         let work = open_release(self.stores(), lineup, pick, now, self.head_start, None);
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
             let opened = work.await?;
-            remember(&store, &opened, now);
+            if !(preload && opened.is_fallback()) {
+                remember(&store, &opened, now);
+            }
             Ok(opened)
         });
         tokio::time::timeout(open_wait(), flight.wait())
@@ -3091,7 +3100,7 @@ impl<R: Releases> Playback<R> {
         self.marks
             .mark(opened.key, &opened.release, reason, DEAD_HOLD_SECONDS);
         if picked::load(&self.store, opened.key, opened.taste)
-            .is_some_and(|(found, _)| found.identity == opened.release.identity)
+            .is_some_and(|pick| pick.found.identity == opened.release.identity)
         {
             picked::forget(&self.store, opened.key, opened.taste);
         }

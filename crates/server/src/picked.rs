@@ -15,7 +15,21 @@ const CACHED: &str = "cached";
 const IMMEDIATE: &str = "immediate";
 const SCORE: &str = "score";
 const SAVED: &str = "saved";
+const WAITING: &str = "waiting";
 const LIFETIME_SECONDS: i64 = 14 * 24 * 60 * 60;
+const PATIENCE_SECONDS: i64 = 24 * 60 * 60;
+
+pub struct Pick {
+    pub found: Found,
+    saved: i64,
+    waiting: Option<i64>,
+}
+
+impl Pick {
+    fn valid(&self, now: i64) -> bool {
+        now.saturating_sub(self.saved) < LIFETIME_SECONDS
+    }
+}
 
 fn key(item: ItemKey, taste: Taste) -> String {
     crate::ids::media(&[
@@ -26,7 +40,7 @@ fn key(item: ItemKey, taste: Taste) -> String {
     ])
 }
 
-fn encoded(found: &Found, now: i64) -> Option<Vec<u8>> {
+fn encoded(found: &Found, saved: i64, waiting: Option<i64>) -> Option<Vec<u8>> {
     let Identity::Torrent(hash) = &found.identity else {
         return None;
     };
@@ -39,12 +53,13 @@ fn encoded(found: &Found, now: i64) -> Option<Vec<u8>> {
         CACHED: found.cached,
         IMMEDIATE: found.immediate,
         SCORE: found.format_score,
-        SAVED: now,
+        SAVED: saved,
+        WAITING: waiting,
     }))
     .ok()
 }
 
-fn decoded(data: &[u8]) -> Option<(Found, i64)> {
+fn decoded(data: &[u8]) -> Option<Pick> {
     let value: Value = serde_json::from_slice(data).ok()?;
     let found = Found {
         title: value.get(TITLE)?.as_str()?.to_owned(),
@@ -68,27 +83,38 @@ fn decoded(data: &[u8]) -> Option<(Found, i64)> {
         immediate: value.get(IMMEDIATE)?.as_bool()?,
         format_score: i32::try_from(value.get(SCORE)?.as_i64()?).ok()?,
     };
-    Some((found, value.get(SAVED)?.as_i64()?))
+    Some(Pick {
+        found,
+        saved: value.get(SAVED)?.as_i64()?,
+        waiting: value.get(WAITING).and_then(Value::as_i64),
+    })
 }
 
 pub fn fresh(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Found> {
     load(store, item, taste)
-        .filter(|(found, saved)| found.cached && now.saturating_sub(*saved) < LIFETIME_SECONDS)
-        .map(|(found, _)| found)
+        .filter(|pick| pick.waiting.is_none() && pick.found.cached && pick.valid(now))
+        .map(|pick| pick.found)
 }
 
-pub fn save(store: &Store, item: ItemKey, taste: Taste, found: &Found, now: i64) {
-    let saved = load(store, item, taste)
-        .filter(|(kept, saved)| {
-            kept.identity == found.identity && now.saturating_sub(*saved) < LIFETIME_SECONDS
-        })
-        .map_or(now, |(_, saved)| saved);
-    let Some(data) = encoded(found, saved) else {
-        return;
-    };
-    if let Err(error) = store.put_probe(&key(item, taste), data.into(), now) {
+pub fn save(
+    store: &Store,
+    item: ItemKey,
+    taste: Taste,
+    found: &Found,
+    now: i64,
+    fallback: bool,
+) -> bool {
+    let kept = load(store, item, taste)
+        .filter(|pick| pick.found.identity == found.identity && pick.valid(now));
+    let saved = kept.as_ref().map_or(now, |pick| pick.saved);
+    let since = kept.and_then(|pick| pick.waiting).unwrap_or(now);
+    let waiting = (fallback && now.saturating_sub(since) < PATIENCE_SECONDS).then_some(since);
+    if let Some(data) = encoded(found, saved, waiting)
+        && let Err(error) = store.put_probe(&key(item, taste), data.into(), now)
+    {
         eprintln!("{}: a chosen release cannot be saved: {error}", crate::NAME);
     }
+    waiting.is_some()
 }
 
 pub fn forget(store: &Store, item: ItemKey, taste: Taste) {
@@ -100,7 +126,7 @@ pub fn forget(store: &Store, item: ItemKey, taste: Taste) {
     }
 }
 
-pub fn load(store: &Store, item: ItemKey, taste: Taste) -> Option<(Found, i64)> {
+pub fn load(store: &Store, item: ItemKey, taste: Taste) -> Option<Pick> {
     match store.probe(&key(item, taste)) {
         Ok(data) => decoded(&data?),
         Err(error) => {
