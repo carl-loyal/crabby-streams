@@ -2165,6 +2165,10 @@ fn remember<M>(store: &Store, opened: &Opened<M>, now: i64, sure: bool) {
     }
     let (key, taste) = (opened.key, opened.taste);
     let fallback = opened.is_fallback() || (!sure && picked::waits(store, key, taste));
+    if fallback && !opened.is_claimed() {
+        opened.fallback.store(true, Ordering::Relaxed);
+        return;
+    }
     let waits = picked::save(store, key, taste, &opened.release, now, fallback);
     opened.fallback.store(waits, Ordering::Relaxed);
 }
@@ -3394,9 +3398,7 @@ impl<R: Releases> Playback<R> {
             let usable = |found: &Arc<Opened<R::Media>>| found.usable(now);
             let mut flight = self.checks.renew(key.clone(), usable, async move {
                 let found = work.await?;
-                if !(preload && found.is_fallback()) {
-                    remember(&store, &found, now, found.sure);
-                }
+                remember(&store, &found, now, found.sure);
                 Ok(found)
             });
             flight
@@ -3439,7 +3441,6 @@ impl<R: Releases> Playback<R> {
         } else {
             &self.opened
         };
-        let preload = lineup.preload;
         let work = open_release(self.stores(), lineup, pick, now, self.head_start, None);
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
@@ -3447,9 +3448,7 @@ impl<R: Releases> Playback<R> {
             if let Some(previous) = &previous {
                 opened.follow(previous);
             }
-            if !(preload && opened.is_fallback()) {
-                remember(&store, &opened, now, opened.sure);
-            }
+            remember(&store, &opened, now, opened.sure);
             Ok(opened)
         });
         tokio::time::timeout(open_wait(), flight.wait())

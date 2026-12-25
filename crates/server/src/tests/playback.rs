@@ -3851,6 +3851,45 @@ async fn a_page_view_does_not_start_the_wait_of_the_fallback_that_it_opens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn page_views_do_not_start_the_wait_of_a_fallback() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    for searches in 1..=2 {
+        assert_eq!(client.preloaded(movie).await.release.title, WORKING);
+        assert_eq!(releases.searched().len(), searches);
+        client.open_release(movie).rest();
+    }
+    assert!(client.open_release(movie).is_fallback());
+    assert!(client.waits_with(movie).is_none());
+    assert!(chosen(&client, movie).is_none());
+    let later = web::now() + DAY_SECONDS + 1;
+    let opened = opened_after_a_restart(&client, movie, later).await;
+    assert_eq!(opened.release.title, WORKING);
+    assert!(opened.is_fallback());
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_view_does_not_start_a_wait_when_a_source_of_its_search_failed() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.better.store(false, Ordering::SeqCst);
+    releases.middle.store(true, Ordering::SeqCst);
+    releases.partial.store(true, Ordering::SeqCst);
+    let found = client.preloaded(movie).await;
+    assert_eq!(found.release.title, MIDDLE);
+    assert!(found.is_fallback());
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+    assert_eq!(client.plays(movie).await, json!(MIDDLE));
+    assert_eq!(releases.searched().len(), 2);
+    assert_eq!(client.waits_with(movie).as_deref(), Some(MIDDLE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_playback_starts_the_wait_of_a_fallback_that_a_page_view_opened() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
