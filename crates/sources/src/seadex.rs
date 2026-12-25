@@ -452,6 +452,7 @@ pub(crate) fn candidates(torrents: &[Torrent], chosen: &Chosen) -> Vec<Found> {
                 nzb: None,
                 origins: vec![ORIGIN],
                 cached: false,
+                preparing: false,
                 immediate: false,
                 format_score: 0,
             })

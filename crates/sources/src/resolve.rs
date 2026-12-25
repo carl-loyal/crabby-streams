@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -200,6 +200,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
     pub async fn mark_cached(&self, found: &mut [Found]) -> Result<(), Error> {
         let torrents = self.mark_torrents(found).await;
         let usenet = self.mark_usenet(found).await;
+        for item in found {
+            item.preparing &= !item.cached;
+        }
         torrents.and(usenet)
     }
 
@@ -224,13 +227,17 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         if !owned.is_empty() {
             match self.listing(DownloadKind::Usenet).await {
                 Ok(downloads) => {
-                    let ready: HashSet<i64> = downloads
+                    let unfinished: HashMap<i64, bool> = downloads
                         .iter()
-                        .filter(|download| download.ready)
-                        .map(|download| download.id)
+                        .filter(|download| !download.failed)
+                        .map(|download| (download.id, !download.ready))
                         .collect();
                     for (index, id) in owned {
-                        found[index].cached |= ready.contains(&id);
+                        match unfinished.get(&id) {
+                            Some(true) => found[index].preparing = true,
+                            Some(false) => found[index].cached = true,
+                            None => {}
+                        }
                     }
                 }
                 Err(error) => result = Err(error),
@@ -274,17 +281,20 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         );
         let cached = cached?;
         let listing = listing?;
-        let owned: HashSet<&str> = listing
-            .iter()
-            .filter(|download| download.ready)
-            .map(|download| download.hash.as_str())
-            .collect();
+        let mut unfinished: HashMap<&str, bool> = HashMap::new();
+        for download in listing.iter().filter(|download| !download.failed) {
+            *unfinished.entry(download.hash.as_str()).or_insert(true) &= !download.ready;
+        }
         for item in found {
-            if let Identity::Torrent(hash) = item.identity
-                && (cached.contains_key(&hash) || owned.contains(hash.hex().as_str()))
-            {
-                item.cached = true;
+            let Identity::Torrent(hash) = item.identity else {
+                continue;
+            };
+            match unfinished.get(hash.hex().as_str()) {
+                Some(false) => item.cached = true,
+                Some(true) => item.preparing = true,
+                None => {}
             }
+            item.cached |= cached.contains_key(&hash);
         }
         Ok(())
     }

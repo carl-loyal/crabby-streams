@@ -45,6 +45,7 @@ fn release(hash: &str) -> Found {
         nzb: None,
         origins: Vec::new(),
         cached: true,
+        preparing: false,
         immediate: true,
         format_score: 0,
     }

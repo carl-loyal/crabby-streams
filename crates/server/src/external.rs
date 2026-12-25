@@ -811,6 +811,7 @@ mod tests {
             nzb: None,
             origins: Vec::new(),
             cached: false,
+            preparing: false,
             immediate: false,
             format_score: 0,
         }

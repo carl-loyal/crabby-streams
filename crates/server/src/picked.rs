@@ -64,6 +64,7 @@ fn decoded(data: &[u8]) -> Option<(Found, i64)> {
         nzb: None,
         origins: Vec::new(),
         cached: value.get(CACHED)?.as_bool()?,
+        preparing: false,
         immediate: value.get(IMMEDIATE)?.as_bool()?,
         format_score: i32::try_from(value.get(SCORE)?.as_i64()?).ok()?,
     };

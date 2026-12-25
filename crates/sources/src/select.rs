@@ -215,6 +215,10 @@ fn streamed(item: &Found, direct: bool) -> bool {
     direct && matches!(item.identity, Identity::Nzb(_))
 }
 
+fn immediate(item: &Found, direct: bool) -> bool {
+    item.cached || (streamed(item, direct) && !item.preparing)
+}
+
 fn availability_score(item: &Found, direct: bool) -> i32 {
     let cached = if item.cached { trash::CACHED_SCORE } else { 0 };
     let streamed = if streamed(item, direct) {
@@ -320,7 +324,7 @@ fn order_chosen(
         .into_iter()
         .filter_map(|(index, score)| {
             let mut item = slots.get_mut(index).and_then(Option::take)?;
-            item.immediate = item.cached || streamed(&item, direct);
+            item.immediate = immediate(&item, direct);
             item.format_score = score;
             Some(item)
         })

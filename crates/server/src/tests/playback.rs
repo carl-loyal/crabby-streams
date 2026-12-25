@@ -218,6 +218,7 @@ fn found(title: &str, hash: &str) -> Found {
         nzb: None,
         origins: vec!["test"],
         cached: true,
+        preparing: false,
         immediate: true,
         format_score: 0,
     }

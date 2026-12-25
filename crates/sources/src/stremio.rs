@@ -88,6 +88,7 @@ fn stream(value: &Value, origin: &'static str) -> Option<Found> {
         nzb: None,
         origins: vec![origin],
         cached: false,
+        preparing: false,
         immediate: false,
         format_score: 0,
     })

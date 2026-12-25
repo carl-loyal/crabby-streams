@@ -179,6 +179,7 @@ fn found(title: &str, identity: Identity) -> Found {
         nzb: None,
         origins: vec!["test"],
         cached: false,
+        preparing: false,
         immediate: false,
         format_score: 0,
     }
@@ -2484,6 +2485,8 @@ async fn a_ready_usenet_download_of_the_account_marks_its_release_cached() {
     resolver.mark_cached(&mut releases).await.expect("marked");
     let marks: Vec<bool> = releases.iter().map(|release| release.cached).collect();
     assert_eq!(marks, [true, false, false]);
+    let preparing: Vec<bool> = releases.iter().map(|release| release.preparing).collect();
+    assert_eq!(preparing, [false, true, false]);
     assert_eq!(mock.count("usenet/mylist"), 1);
     assert_eq!(mock.count("checkcached"), 0);
 }
@@ -2673,6 +2676,37 @@ async fn a_cached_nzb_uses_the_torbox_download() {
     assert!(upload.timeout.is_some());
 }
 
+#[tokio::test]
+async fn an_unfinished_torrent_of_the_account_is_marked_as_preparing() {
+    let directory = TestDirectory::new();
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.ends_with("torrents/mylist") {
+            data(json!([
+                {"id": 1, "hash": HASH, "download_state": "downloading", "download_present": false, "files": []},
+                {"id": 2, "hash": OTHER_HASH, "download_present": true, "files": torrent_files()},
+                {"id": 5, "hash": OTHER_HASH, "download_state": "downloading", "download_present": false, "files": []},
+                {"id": 3, "hash": THIRD_HASH, "download_state": "failed", "download_present": false, "files": []},
+                {"id": 4, "hash": FOURTH_HASH, "download_state": "downloading", "download_present": false, "files": []}
+            ]))
+        } else if url.ends_with("torrents/checkcached") {
+            data(json!([{"hash": FOURTH_HASH, "files": []}]))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store());
+    let mut releases: Vec<Found> = [HASH, OTHER_HASH, THIRD_HASH, FOURTH_HASH, FIFTH_HASH]
+        .iter()
+        .map(|hash| sized("Show.S01", hash, 1, false))
+        .collect();
+    resolver.mark_cached(&mut releases).await.expect("marked");
+    let cached: Vec<bool> = releases.iter().map(|release| release.cached).collect();
+    assert_eq!(cached, [false, true, false, true, false]);
+    let preparing: Vec<bool> = releases.iter().map(|release| release.preparing).collect();
+    assert_eq!(preparing, [true, false, false, false, false]);
+}
+
 const GIGABYTE: u64 = 1024 * 1024 * 1024;
 const MOVIE_MINUTES: u32 = 120;
 const EPISODE_MINUTES: u32 = 45;
@@ -2790,6 +2824,12 @@ fn availability_adds_to_the_score_within_one_quality() {
     let immediate: Vec<bool> = without_direct.iter().map(|item| item.immediate).collect();
     assert_eq!(immediate, [true, false, false]);
     assert!(with_direct.iter().all(|item| item.format_score >= 0));
+    let mut prepared = releases();
+    prepared[1].preparing = true;
+    let prepared = order(prepared, &title, &profile, true, &[]);
+    assert_eq!(titles(&prepared), [cached, usenet, plain]);
+    let immediate: Vec<bool> = prepared.iter().map(|item| item.immediate).collect();
+    assert_eq!(immediate, [true, false, false]);
 }
 
 #[test]
