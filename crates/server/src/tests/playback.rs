@@ -2587,6 +2587,7 @@ async fn the_release_after_a_failed_better_one_is_a_fallback_while_another_one_w
     releases.waiting_middle.store(true, Ordering::SeqCst);
     let (session, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(BETTER));
+    assert!(client.keeps_open(movie, BETTER).await);
     assert!(!client.open_release(movie).is_fallback());
     assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
     let play = client
