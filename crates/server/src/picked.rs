@@ -104,15 +104,20 @@ pub fn save(
     now: i64,
     fallback: bool,
 ) -> bool {
-    let kept = load(store, item, taste)
-        .filter(|pick| pick.found.identity == found.identity && pick.valid(now));
+    let known = load(store, item, taste);
+    let waited = known.as_ref().is_some_and(|pick| pick.waiting.is_some());
+    let kept = known.filter(|pick| pick.found.identity == found.identity && pick.valid(now));
     let saved = kept.as_ref().map_or(now, |pick| pick.saved);
     let since = kept.and_then(|pick| pick.waiting).unwrap_or(now);
     let waiting = (fallback && now.saturating_sub(since) < PATIENCE_SECONDS).then_some(since);
-    if let Some(data) = encoded(found, saved, waiting)
-        && let Err(error) = store.put_probe(&key(item, taste), data.into(), now)
-    {
-        eprintln!("{}: a chosen release cannot be saved: {error}", crate::NAME);
+    match encoded(found, saved, waiting) {
+        Some(data) => {
+            if let Err(error) = store.put_probe(&key(item, taste), data.into(), now) {
+                eprintln!("{}: a chosen release cannot be saved: {error}", crate::NAME);
+            }
+        }
+        None if waited => forget(store, item, taste),
+        None => {}
     }
     waiting.is_some()
 }

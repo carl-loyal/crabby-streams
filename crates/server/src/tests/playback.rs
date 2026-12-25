@@ -2706,6 +2706,53 @@ async fn a_choice_ends_two_weeks_after_its_first_save() {
     assert!(crate::picked::fresh(store, movie, taste, first + 2 * lifetime + 1).is_none());
 }
 
+fn usenet_release(title: &str) -> Found {
+    Found {
+        identity: Identity::nzb(title),
+        ..found(title, BETTER_HASH)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_ends_when_a_release_that_cannot_be_saved_opens() {
+    let client = Client::new().await;
+    let store = &client.harness.store;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let taste = client.taste();
+    let fallback = found(WORKING, WORKING_HASH);
+    let first = web::now();
+    assert!(crate::picked::save(
+        store, movie, taste, &fallback, first, true
+    ));
+    let better = usenet_release(BETTER);
+    assert!(!crate::picked::save(
+        store, movie, taste, &better, first, false
+    ));
+    let later = first + DAY_SECONDS;
+    assert!(crate::picked::save(
+        store, movie, taste, &fallback, later, true
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_stays_when_a_release_that_cannot_be_saved_opens() {
+    let client = Client::new().await;
+    let store = &client.harness.store;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let taste = client.taste();
+    let now = web::now();
+    crate::picked::save(
+        store,
+        movie,
+        taste,
+        &found(WORKING, WORKING_HASH),
+        now,
+        false,
+    );
+    crate::picked::save(store, movie, taste, &usenet_release(BETTER), now, false);
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_takes_the_better_release_when_it_is_ready() {
     let client = Client::new().await;
