@@ -107,6 +107,17 @@ fn own_session<B: Backend>(
         .session_of(id, viewer.user.id, Some(key), web::now())
 }
 
+async fn resumed<B: Backend>(
+    app: &App<B>,
+    play: &Play<Media<B>>,
+    now: i64,
+) -> Result<Arc<Opened<Media<B>>>, StatusCode> {
+    app.play.resume(play, now).await.map_err(|error| {
+        eprintln!("{}: the item cannot be opened again: {error}", crate::NAME);
+        StatusCode::NOT_FOUND
+    })
+}
+
 async fn opened<B: Backend>(
     app: &App<B>,
     viewer: &Viewer,
@@ -119,22 +130,14 @@ async fn opened<B: Backend>(
         if !play.opened.expired() {
             return Ok(Arc::clone(&play.opened));
         }
-        return app
-            .play
-            .resume(&app.meta, &play, now)
-            .await
-            .map_err(|error| {
-                eprintln!("{}: the item cannot be opened again: {error}", crate::NAME);
-                StatusCode::NOT_FOUND
-            });
+        return resumed(app, &play, now).await;
     }
-    if let Some(play) = app
-        .play
-        .latest(viewer.user.id, key)
-        .filter(|play| play.opened.fresh(now))
-    {
-        app.play.used(&play, now);
-        return Ok(Arc::clone(&play.opened));
+    if let Some(play) = app.play.latest(viewer.user.id, key) {
+        if play.opened.fresh(now) {
+            app.play.used(&play, now);
+            return Ok(Arc::clone(&play.opened));
+        }
+        return resumed(app, &play, now).await;
     }
     if !visible(app, viewer, key, now).await {
         return Err(StatusCode::NOT_FOUND);

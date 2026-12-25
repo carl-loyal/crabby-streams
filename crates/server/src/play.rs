@@ -67,7 +67,7 @@ const LINK_MARGIN_SECONDS: i64 = 5 * 60;
 const SEARCH_ALLOWANCE: Duration = Duration::from_secs(120);
 const MAX_USER_SESSIONS: usize = 16;
 const SLOW_OPEN: &str = "the open took too long";
-const OTHER_RELEASE: &str = "another release is open";
+const LOST_RELEASE: &str = "the release of the playback is gone";
 const RESUMED_RELEASES: usize = 1;
 const SPECIALS_SEASON: u16 = 0;
 const MAX_SCRIPTS: usize = 8;
@@ -821,6 +821,10 @@ fn same_file<M>(old: &Opened<M>, new: &Opened<M>) -> bool {
     old.release.identity == new.release.identity && old.info == new.info
 }
 
+fn finished<M>(flight: Flight<Arc<Opened<M>>, String>) -> Option<Arc<Opened<M>>> {
+    flight.peek().and_then(Result::ok)
+}
+
 fn interchangeable(old: (&MediaInfo, &Output), new: (&MediaInfo, &Output)) -> bool {
     let ((old_info, old_output), (new_info, new_output)) = (old, new);
     let (VideoPlan::Encode(before), VideoPlan::Encode(after)) =
@@ -886,6 +890,8 @@ pub struct Play<M> {
     refused: Mutex<Vec<Identity>>,
     reopens: Flights<usize, Arc<Opened<M>>, String>,
     resumed: Flights<(), Arc<Opened<M>>, String>,
+    lost: AtomicBool,
+    missed: AtomicBool,
     cause: Arc<Cause>,
     stop: Arc<Stop>,
     transcode: tokio::sync::Mutex<Option<Transcode>>,
@@ -910,6 +916,11 @@ impl<M> Play<M> {
 
     fn streamed(&self) {
         self.used.fetch_max(crate::web::now(), Ordering::Relaxed);
+    }
+
+    fn lose(&self) -> String {
+        self.lost.store(true, Ordering::Relaxed);
+        LOST_RELEASE.to_owned()
     }
 
     fn burn(&self) -> Option<usize> {
@@ -2961,36 +2972,47 @@ impl<R: Releases> Playback<R> {
         Ok(self.taken(opened, now))
     }
 
-    pub async fn resume<S: Source>(
+    pub async fn resume(
         &self,
-        meta: &Meta<S>,
         play: &Play<R::Media>,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let held = &play.opened;
-        let shares = self
+        let own = play.resumed.get(&()).and_then(finished);
+        let shared = self
             .opened
             .get(&(held.key, held.taste))
-            .is_some_and(|flight| {
-                flight
-                    .peek()
-                    .and_then(Result::ok)
-                    .is_none_or(|shared| same_file(held, &shared))
-            });
-        if shares
-            && let Ok(shared) = self.open(meta, held.key, held.taste, now).await
-            && same_file(held, &shared)
-        {
-            return Ok(shared);
+            .and_then(finished)
+            .filter(|shared| same_file(held, shared));
+        let gone = play.lost.load(Ordering::Relaxed)
+            || held.failed()
+            || shared.is_some_and(|shared| shared.failed())
+            || own.as_ref().is_some_and(|own| own.failed());
+        if gone {
+            return Err(play.lose());
         }
-        if held.failed() {
-            return Err(OTHER_RELEASE.to_owned());
+        let own = match own.filter(|own| own.usable(now)) {
+            Some(own) => own,
+            None => self.reopened(play, now).await?,
+        };
+        own.touch(now);
+        Ok(own)
+    }
+
+    async fn reopened(
+        &self,
+        play: &Play<R::Media>,
+        now: i64,
+    ) -> Result<Arc<Opened<R::Media>>, String> {
+        let held = Arc::clone(&play.opened);
+        if play.missed.load(Ordering::Relaxed) && self.marks.marked(held.key, &held.release, now) {
+            return Err(LOST_RELEASE.to_owned());
         }
         let known = Pick::Known {
             releases: vec![held.ranked()],
-            awaited: held.awaited(),
+            awaited: None,
         };
-        let work = open_release(
+        let open = open_release(
             self.stores(),
             held.lineup(),
             known,
@@ -2998,17 +3020,30 @@ impl<R: Releases> Playback<R> {
             self.head_start,
             None,
         );
-        let mut flight = play.resumed.renew((), |opened| opened.usable(now), work);
-        let own = tokio::time::timeout(open_wait(), flight.wait())
+        let work = async move {
+            let own = open.await?;
+            if same_file(&held, &own) {
+                Ok(own)
+            } else {
+                Err(LOST_RELEASE.to_owned())
+            }
+        };
+        let mut flight = play.resumed.renew((), |own| own.usable(now), work);
+        let opened = tokio::time::timeout(open_wait(), flight.wait())
             .await
             .map_err(|_| SLOW_OPEN.to_owned())?
-            .unwrap_or_else(|| Err(OPEN_STOPPED.to_owned()))?;
-        if !same_file(held, &own) {
-            return Err(OTHER_RELEASE.to_owned());
+            .unwrap_or_else(|| Err(OPEN_STOPPED.to_owned()));
+        match opened {
+            Ok(own) => {
+                own.claim();
+                Ok(own)
+            }
+            Err(error) if error == LOST_RELEASE => Err(play.lose()),
+            Err(error) => {
+                play.missed.store(true, Ordering::Relaxed);
+                Err(error)
+            }
         }
-        own.claim();
-        own.touch(now);
-        Ok(own)
     }
 
     fn taken(&self, opened: Arc<Opened<R::Media>>, now: i64) -> Arc<Opened<R::Media>> {
@@ -3563,6 +3598,8 @@ impl<R: Releases> Playback<R> {
             refused: Mutex::new(Vec::new()),
             reopens: Flights::new(MAX_REOPENS),
             resumed: Flights::new(RESUMED_RELEASES),
+            lost: AtomicBool::new(false),
+            missed: AtomicBool::new(false),
             cause: Arc::new(Cause::default()),
             stop: Stop::new(),
             transcode: tokio::sync::Mutex::new(None),
