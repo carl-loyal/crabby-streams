@@ -1429,14 +1429,68 @@ async fn a_preload_takes_a_fast_release_and_the_playback_adds_the_better_one() {
         expected(&[(BROKEN, Patience::Brief), (WORKING, Patience::Brief)])
     );
     assert!(releases.touched().is_empty());
+    let store = &client.harness.store;
+    assert!(crate::picked::load(store, movie, taste).is_none());
     let (_, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
     assert_eq!(releases.searched().len(), 1);
     assert_eq!(releases.opened().len(), 2);
     assert_eq!(releases.touched(), [BETTER]);
+    assert!(crate::picked::load(store, movie, taste).is_some());
     let (_, again) = client.session(movie, &direct_profile()).await;
     assert_eq!(again["Name"], json!(WORKING));
     assert_eq!(releases.touched(), [BETTER]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playback_without_the_preloaded_release_adds_the_better_one() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    assert!(eventually(|| client.harness.play.known(movie, taste).is_some()).await);
+    assert!(releases.touched().is_empty());
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    let opened = restarted
+        .open(&client.harness.meta, movie, taste, crate::web::now())
+        .await
+        .expect("an open");
+    assert_eq!(opened.release.title, WORKING);
+    assert_eq!(releases.searched().len(), 2);
+    assert_eq!(releases.touched(), [BETTER]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preload_does_not_open_a_release_with_a_failure_mark() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    client
+        .harness
+        .app()
+        .store()
+        .mark_failure(
+            &mark(movie, WORKING_HASH),
+            "a test",
+            web::now() + MARK_SECONDS,
+        )
+        .await
+        .expect("a failure mark");
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
+    assert!(eventually(|| releases.opened().len() == 1).await);
+    tokio::time::sleep(POLL_PAUSE).await;
+    assert_eq!(releases.opened(), expected(&[(BROKEN, Patience::Brief)]));
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(BETTER));
 }
 
 #[tokio::test(flavor = "multi_thread")]

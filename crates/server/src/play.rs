@@ -2005,27 +2005,34 @@ impl Order {
 
     fn turn(&self, candidate: &Candidate) -> Turn {
         let release = &candidate.release;
-        let now = if self.preload {
-            release.cached
-        } else if self.patient {
-            self.has_budget(release)
+        if self.patient {
+            return if self.has_budget(release) {
+                Turn::Now
+            } else {
+                Turn::Never
+            };
+        }
+        let waits = candidate.rank >= self.clear
+            || !release.immediate
+            || (release.format_score < 0 && !self.held.is_empty())
+            || !self.has_budget(release);
+        if waits {
+            Turn::Later
+        } else if self.preload && !release.cached {
+            Turn::Never
         } else {
-            let waits = candidate.rank >= self.clear
-                || !release.immediate
-                || (release.format_score < 0 && !self.held.is_empty())
-                || !self.has_budget(release);
-            if waits {
-                return Turn::Later;
-            }
-            true
-        };
-        if now { Turn::Now } else { Turn::Never }
+            Turn::Now
+        }
     }
 
     fn settle(&mut self) {
         while let Some(candidate) = self.queue.front() {
             let turn = self.turn(candidate);
             if turn == Turn::Now {
+                return;
+            }
+            if turn == Turn::Never && self.preload {
+                self.left.extend(self.queue.drain(..));
                 return;
             }
             let Some(candidate) = self.queue.pop_front() else {
@@ -2151,7 +2158,7 @@ async fn open_release<R: Releases>(
     let Some(front) = order.queue.front() else {
         return Err("no release was found".to_owned());
     };
-    if preload && !front.release.cached {
+    if preload && order.turn(front) != Turn::Now {
         return Err("the best release is not cached".to_owned());
     }
     let opener = Opener {
@@ -2655,11 +2662,18 @@ impl<R: Releases> Playback<R> {
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let opened = self.open_as(meta, key, taste, now, false).await?;
         opened.claim();
-        let better = lock(&opened.better).take();
-        if let Some(better) = better {
-            self.releases.touch(&better, now);
+        if self.add_better(&opened, now) {
+            picked::save(&self.store, opened.key, opened.taste, &opened.release, now);
         }
         Ok(opened)
+    }
+
+    fn add_better(&self, opened: &Opened<R::Media>, now: i64) -> bool {
+        let better = lock(&opened.better).take();
+        if let Some(better) = &better {
+            self.releases.touch(better, now);
+        }
+        better.is_some()
     }
 
     async fn open_as<S: Source>(
@@ -2692,6 +2706,9 @@ impl<R: Releases> Playback<R> {
             }
         }
         if let Some(previous) = previous {
+            if !preload {
+                self.add_better(&previous, now);
+            }
             let lineup = Lineup {
                 preload,
                 ..previous.lineup()
@@ -2771,7 +2788,9 @@ impl<R: Releases> Playback<R> {
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
             let opened = work.await?;
-            picked::save(&store, opened.key, opened.taste, &opened.release, now);
+            if lock(&opened.better).is_none() {
+                picked::save(&store, opened.key, opened.taste, &opened.release, now);
+            }
             Ok(opened)
         });
         tokio::time::timeout(open_wait(), flight.wait())
