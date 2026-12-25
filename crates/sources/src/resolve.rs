@@ -114,6 +114,13 @@ impl<C: Connect> Resolved<C> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stored {
+    Ready,
+    Unfinished,
+    Failed,
+}
+
 enum Usenet<C: Connect> {
     Download { id: i64, cached: bool },
     Direct(Direct<C>),
@@ -474,7 +481,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         true
     }
 
-    async fn added_usenet(&self, identity: &str) -> Result<Option<(i64, bool)>, Error> {
+    async fn added_usenet(&self, identity: &str) -> Result<Option<(i64, Stored)>, Error> {
         let Some(added) = self
             .store
             .download_by_hash(DownloadKind::Usenet, identity)?
@@ -487,7 +494,14 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             .await
         {
             Ok(Some(download)) => {
-                return Ok(Some((added.remote_id, download.ready || download.failed)));
+                let state = if download.failed {
+                    Stored::Failed
+                } else if download.ready {
+                    Stored::Ready
+                } else {
+                    Stored::Unfinished
+                };
+                return Ok(Some((added.remote_id, state)));
             }
             Ok(None) | Err(Error::Api(_)) => {}
             Err(error) => return Err(error),
@@ -543,8 +557,10 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         patience: Patience,
     ) -> Result<Usenet<C>, Error> {
         let stored = self.added_usenet(identity).await?;
-        if let Some((id, settled)) = stored
-            && (settled || self.direct.is_none() || patience == Patience::Long)
+        if let Some((id, state)) = stored
+            && (state == Stored::Ready
+                || self.direct.is_none()
+                || (state == Stored::Unfinished && patience == Patience::Long))
         {
             return Ok(Usenet::Download { id, cached: false });
         }
@@ -562,8 +578,12 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             match direct(pool, &nzb, wanted, hint).await {
                 Ok(direct) => return Ok(Usenet::Direct(direct)),
                 Err(error @ Error::Incomplete(_)) => {
-                    if stored.is_some() {
-                        return Err(Error::Repairing);
+                    match stored {
+                        Some((id, Stored::Failed)) => {
+                            return Ok(Usenet::Download { id, cached: false });
+                        }
+                        Some(_) => return Err(Error::Repairing),
+                        None => {}
                     }
                     if !repairable(pool, &nzb).await {
                         return Err(error);
