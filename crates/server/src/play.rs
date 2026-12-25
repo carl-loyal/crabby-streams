@@ -609,11 +609,12 @@ impl<M> Opened<M> {
                 .is_none_or(|expires| now < expires.saturating_sub(LINK_MARGIN_SECONDS))
     }
 
-    fn claim(&self) {
-        self.claimed.send_replace(true);
+    fn claim(&self) -> bool {
+        let first = !self.claimed.send_replace(true);
         if self.spare_attachments.swap(false, Ordering::Relaxed) {
             self.attachments.cancel(&());
         }
+        first
     }
 
     pub(crate) fn is_claimed(&self) -> bool {
@@ -2095,6 +2096,9 @@ impl<M> Again<M> {
 }
 
 fn remember<M>(store: &Store, opened: &Opened<M>, now: i64) {
+    if opened.failed() {
+        return;
+    }
     let waits = picked::save(
         store,
         opened.key,
@@ -3002,12 +3006,15 @@ impl<R: Releases> Playback<R> {
         if !same_file(held, &own) {
             return Err(OTHER_RELEASE.to_owned());
         }
+        own.claim();
         own.touch(now);
-        Ok(self.taken(own, now))
+        Ok(own)
     }
 
     fn taken(&self, opened: Arc<Opened<R::Media>>, now: i64) -> Arc<Opened<R::Media>> {
-        opened.claim();
+        if opened.claim() && opened.is_fallback() {
+            remember(&self.store, &opened, now);
+        }
         opened.settle(now);
         self.add_better(&opened, now);
         opened
