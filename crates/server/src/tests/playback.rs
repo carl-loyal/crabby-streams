@@ -189,6 +189,8 @@ pub struct Clips {
     always_expiring: AtomicBool,
     vanishing: AtomicBool,
     slow: AtomicBool,
+    gated: AtomicBool,
+    gate: tokio::sync::Notify,
     partial: AtomicBool,
     stuck_search: AtomicBool,
     disk: Mutex<Option<Arc<MediaCache>>>,
@@ -298,6 +300,9 @@ impl Releases for Clips {
         self.searches_started.fetch_add(1, Ordering::SeqCst);
         if self.slow.load(Ordering::SeqCst) {
             tokio::time::sleep(SLOW_SEARCH).await;
+        }
+        if self.gated.load(Ordering::SeqCst) {
+            self.gate.notified().await;
         }
         if self.stuck_search.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
@@ -3531,15 +3536,17 @@ async fn a_release_that_fails_while_a_look_runs_is_not_saved() {
     let play = impatient(&client);
     assert_eq!(started(&play, &client, movie).await, WORKING);
     rest(&play, &client, movie);
-    releases.slow.store(true, Ordering::SeqCst);
+    releases.gated.store(true, Ordering::SeqCst);
     assert_eq!(started(&play, &client, movie).await, WORKING);
     assert_eq!(releases.searched().len(), 1);
+    assert_eq!(play.looks(), 1);
     let kept = play.known(movie, client.taste()).expect("an open release");
     play.fail(&kept, "a test");
     let saved = || crate::picked::load(&client.harness.store, movie, client.taste()).is_some();
     assert!(!saved());
-    assert!(eventually(|| releases.searched().len() == 2).await);
-    tokio::time::sleep(SLOW_SEARCH).await;
+    releases.gate.notify_one();
+    assert!(eventually(|| play.looks() == 0).await);
+    assert_eq!(releases.searched().len(), 2);
     assert!(!saved());
 }
 
