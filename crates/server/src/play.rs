@@ -2145,6 +2145,7 @@ struct Order {
     attempts: usize,
     limit: Option<Merit>,
     spared: Option<Merit>,
+    delayed: Option<Merit>,
     preload: bool,
     patient: bool,
 }
@@ -2166,6 +2167,7 @@ impl Order {
             attempts: 0,
             limit,
             spared: None,
+            delayed: None,
             preload,
             patient: false,
         }
@@ -2263,6 +2265,9 @@ impl Order {
         if !settled {
             let failed = merit(candidate);
             self.spared = Some(self.spared.map_or(failed, |best| best.min(failed)));
+            if !candidate.marked && !candidate.release.immediate {
+                self.delayed = Some(self.delayed.map_or(failed, |best| best.min(failed)));
+            }
         }
     }
 
@@ -2556,7 +2561,10 @@ async fn open_release<R: Releases>(
                         .filter(|best| *best < reached)
                         .or(waiting.map(merit))
                 } else {
-                    waiting.map(merit).or(carried)
+                    [waiting.map(merit), order.delayed, carried]
+                        .into_iter()
+                        .flatten()
+                        .min()
                 };
                 let noted = waiting
                     .filter(|waiting| merit(waiting) < reached)
