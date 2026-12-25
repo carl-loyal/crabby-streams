@@ -680,6 +680,13 @@ impl<M> Opened<M> {
         self.settled.fetch_max(now, Ordering::Relaxed);
     }
 
+    fn follow(&self, previous: &Self) {
+        let settled = previous.settled.load(Ordering::Relaxed);
+        self.settled.store(settled, Ordering::Relaxed);
+        let previewed = previous.previewed.load(Ordering::Relaxed);
+        self.previewed.store(previewed, Ordering::Relaxed);
+    }
+
     fn rested(&self, now: i64) -> bool {
         now.saturating_sub(self.settled.load(Ordering::Relaxed)) >= FALLBACK_REST_SECONDS
     }
@@ -823,6 +830,14 @@ fn same_file<M>(old: &Opened<M>, new: &Opened<M>) -> bool {
 
 fn finished<M>(flight: Flight<Arc<Opened<M>>, String>) -> Option<Arc<Opened<M>>> {
     flight.peek().and_then(Result::ok)
+}
+
+fn check_keys<M>(kept: &Opened<M>) -> [CheckKey; 2] {
+    [false, true].map(|preload| CheckKey {
+        open: (kept.key, kept.taste),
+        release: kept.release.identity.clone(),
+        preload,
+    })
 }
 
 fn interchangeable(old: (&MediaInfo, &Output), new: (&MediaInfo, &Output)) -> bool {
@@ -3047,7 +3062,7 @@ impl<R: Releases> Playback<R> {
     }
 
     fn taken(&self, opened: Arc<Opened<R::Media>>, now: i64) -> Arc<Opened<R::Media>> {
-        if opened.claim() && opened.is_fallback() {
+        if opened.claim() {
             remember(&self.store, &opened, now);
         }
         opened.settle(now);
@@ -3088,8 +3103,14 @@ impl<R: Releases> Playback<R> {
         let preload = purpose == Purpose::Preload;
         let flight_key = (key, taste);
         let mut previous = None;
-        if !preload && let Some(opened) = self.adopted(flight_key, now) {
+        let ready = if preload {
+            self.preloaded.get(&flight_key).and_then(finished)
+        } else {
+            self.adopted(flight_key, now)
+        };
+        if let Some(opened) = ready {
             if opened.usable(now) {
+                let opened = self.checked(meta, opened, now, purpose).await;
                 opened.touch(now);
                 return Ok(opened);
             }
@@ -3116,14 +3137,21 @@ impl<R: Releases> Playback<R> {
                 preload,
                 ..previous.lineup()
             };
-            if previous.failed() && !previous.candidates.is_empty() {
+            let due =
+                purpose != Purpose::Continue && previous.is_fallback() && !self.in_use(&previous);
+            if due && let Some(found) = self.looked(&previous, now, purpose) {
+                found.touch(now);
+                return Ok(found);
+            }
+            let chosen = due && self.usable_pick(key, taste, now).is_some();
+            if previous.failed() && !previous.candidates.is_empty() && !chosen {
                 let known = Pick::Known {
                     releases: previous.candidates.clone(),
                     awaited: previous.awaited(),
                 };
                 return self.start_open(lineup, known, now).await;
             }
-            if !previous.failed() && previous.recent(now) {
+            if !previous.failed() && previous.recent(now) && !chosen {
                 let mut known = Vec::with_capacity(previous.candidates.len() + 1);
                 known.push(previous.ranked());
                 known.extend(previous.candidates.iter().cloned());
@@ -3131,7 +3159,11 @@ impl<R: Releases> Playback<R> {
                     releases: known,
                     awaited: previous.awaited(),
                 };
-                return self.start_open(lineup, known, now).await;
+                let opened = self.start_open(lineup, known, now).await?;
+                opened.follow(&previous);
+                let opened = self.checked(meta, opened, now, purpose).await;
+                opened.touch(now);
+                return Ok(opened);
             }
         }
         let target = target(meta, key, now)
@@ -3166,23 +3198,14 @@ impl<R: Releases> Playback<R> {
         if purpose == Purpose::Continue || !kept.is_fallback() || self.in_use(&kept) {
             return kept;
         }
-        let key = |preload| CheckKey {
-            open: (kept.key, kept.taste),
-            release: kept.release.identity.clone(),
-            preload,
-        };
-        let (preview, look) = (key(true), key(false));
+        if let Some(found) = self.looked(&kept, now, purpose) {
+            return found;
+        }
+        let [look, preview] = check_keys(&kept);
         if purpose == Purpose::Preload {
             return self.viewed(meta, kept, (preview, look), now).await;
         }
-        if let Some(flight) = self.checks.get(&preview) {
-            self.checks.cancel(&preview);
-            if let Some(Ok(found)) = flight.peek()
-                && found.usable(now)
-            {
-                return self.replaced(&kept, found, now);
-            }
-        }
+        self.checks.cancel(&preview);
         if !kept.rested(now) {
             return kept;
         }
@@ -3209,17 +3232,12 @@ impl<R: Releases> Playback<R> {
         (preview, look): (CheckKey, CheckKey),
         now: i64,
     ) -> Arc<Opened<R::Media>> {
-        if self.checks.get(&look).is_some() {
-            return kept;
-        }
-        let ready = self
+        if self
             .checks
-            .get(&preview)
-            .and_then(|flight| flight.peek())
-            .and_then(Result::ok)
-            .filter(|found| found.usable(now));
-        if let Some(found) = ready {
-            return found;
+            .get(&look)
+            .is_some_and(|flight| flight.is_running())
+        {
+            return kept;
         }
         if !(kept.rested(now) && kept.unviewed(now)) {
             return kept;
@@ -3236,6 +3254,28 @@ impl<R: Releases> Playback<R> {
                 kept
             }
         }
+    }
+
+    fn looked(
+        &self,
+        kept: &Arc<Opened<R::Media>>,
+        now: i64,
+        purpose: Purpose,
+    ) -> Option<Arc<Opened<R::Media>>> {
+        let keys = check_keys(kept);
+        let found = keys.iter().find_map(|key| {
+            self.checks
+                .get(key)
+                .and_then(finished)
+                .filter(|found| found.usable(now))
+        })?;
+        if purpose == Purpose::Preload {
+            return Some(found);
+        }
+        for key in &keys {
+            self.checks.cancel(key);
+        }
+        Some(self.replaced(kept, found, now))
     }
 
     fn replaced(
