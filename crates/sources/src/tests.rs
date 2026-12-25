@@ -3051,6 +3051,44 @@ async fn an_indexer_error_does_not_end_a_release_whose_torbox_download_failed() 
     assert!(keeps_failed_download(&mock, &store));
 }
 
+#[tokio::test]
+async fn a_failed_torbox_download_ends_a_release_that_can_never_stream() {
+    let directory = TestDirectory::new();
+    let store = store_with_failed_download(&directory).await;
+    let second_segment = "   <segment bytes=\"900\" number=\"2\">part2@test</segment>\n";
+    let nzb = movie_nzb().replace(second_segment, "");
+    assert_ne!(nzb, movie_nzb());
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, nzb.clone())
+        } else if url.ends_with("usenet/checkcached") {
+            data(json!([]))
+        } else if url.ends_with("usenet/mylist") {
+            failed_download()
+        } else if url.ends_with("usenet/controlusenetdownload") {
+            data(Value::Null)
+        } else {
+            reply(404, "")
+        }
+    });
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_direct(pool);
+    let result = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Brief)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(result, Err(Error::Failed));
+    assert_eq!(mock.count("usenet/controlusenetdownload"), 1);
+    assert_eq!(mock.count("usenet/createusenetdownload"), 0);
+    assert!(
+        store
+            .added_download(DownloadKind::Usenet, FAILED_DOWNLOAD)
+            .expect("read")
+            .is_none()
+    );
+}
+
 struct NoNews;
 
 impl Connect for NoNews {

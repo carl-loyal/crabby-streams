@@ -121,6 +121,14 @@ enum Stored {
     Failed,
 }
 
+fn passing(error: &Error) -> bool {
+    use crabby_usenet::Error as News;
+    matches!(
+        error,
+        Error::Usenet(News::Io(_) | News::Timeout | News::Status(_) | News::Login | News::Busy)
+    )
+}
+
 enum Usenet<C: Connect> {
     Download { id: i64, cached: bool },
     Direct(Direct<C>),
@@ -597,12 +605,12 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                         Patience::Long => Ok(Usenet::Download { id, cached: false }),
                     };
                 }
-                Err(error) if failed => return Err(error),
+                Err(error) if failed && passing(&error) => return Err(error),
                 Err(_) => {}
             }
         }
         match stored {
-            Some((id, Stored::Failed)) => {
+            Some((id, Stored::Failed)) if cached => {
                 self.delete_checked(DownloadKind::Usenet, id).await?;
                 self.store.remove_download(DownloadKind::Usenet, id).await?;
             }
