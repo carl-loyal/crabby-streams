@@ -560,6 +560,7 @@ pub struct Opened<M> {
     fallback: AtomicBool,
     settled: AtomicI64,
     previewed: AtomicI64,
+    streamed: AtomicI64,
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
@@ -697,6 +698,22 @@ impl<M> Opened<M> {
         self.settled.store(settled, Ordering::Relaxed);
         let previewed = previous.previewed.load(Ordering::Relaxed);
         self.previewed.store(previewed, Ordering::Relaxed);
+        let streamed = previous.streamed.load(Ordering::Relaxed);
+        self.streamed.store(streamed, Ordering::Relaxed);
+    }
+
+    fn stream(&self, now: i64) {
+        self.streamed.fetch_max(now, Ordering::Relaxed);
+    }
+
+    fn streams(&self, now: i64) -> bool {
+        now.saturating_sub(self.streamed.load(Ordering::Relaxed)) < OPEN_LIFETIME_SECONDS
+    }
+
+    #[cfg(test)]
+    pub fn pause_stream(&self) {
+        self.streamed
+            .fetch_sub(OPEN_LIFETIME_SECONDS, Ordering::Relaxed);
     }
 
     fn rested(&self, now: i64) -> bool {
@@ -2614,6 +2631,7 @@ async fn open_release<R: Releases>(
                     fallback: AtomicBool::new(awaited.is_some_and(|best| best < reached)),
                     settled: AtomicI64::new(now),
                     previewed: AtomicI64::new(0),
+                    streamed: AtomicI64::new(0),
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
@@ -3003,6 +3021,7 @@ impl<R: Releases> Playback<R> {
         let opened = self
             .open_as(meta, key, taste, now, Purpose::Continue)
             .await?;
+        opened.stream(now);
         Ok(self.taken(opened, now))
     }
 
@@ -3097,11 +3116,12 @@ impl<R: Releases> Playback<R> {
         }
     }
 
-    fn in_use(&self, opened: &Opened<R::Media>) -> bool {
-        lock(&self.sessions)
-            .entries
-            .values()
-            .any(|play| (play.opened.key, play.opened.taste) == (opened.key, opened.taste))
+    fn in_use(&self, opened: &Opened<R::Media>, now: i64) -> bool {
+        opened.streams(now)
+            || lock(&self.sessions)
+                .entries
+                .values()
+                .any(|play| (play.opened.key, play.opened.taste) == (opened.key, opened.taste))
     }
 
     fn add_better(&self, opened: &Opened<R::Media>, now: i64) {
@@ -3156,8 +3176,9 @@ impl<R: Releases> Playback<R> {
                 preload,
                 ..previous.lineup()
             };
-            let due =
-                purpose != Purpose::Continue && previous.is_fallback() && !self.in_use(&previous);
+            let due = purpose != Purpose::Continue
+                && previous.is_fallback()
+                && !self.in_use(&previous, now);
             if due && let Some(found) = self.looked(&previous, now, purpose) {
                 found.touch(now);
                 return Ok(found);
@@ -3214,7 +3235,7 @@ impl<R: Releases> Playback<R> {
         now: i64,
         purpose: Purpose,
     ) -> Arc<Opened<R::Media>> {
-        if purpose == Purpose::Continue || !kept.is_fallback() || self.in_use(&kept) {
+        if purpose == Purpose::Continue || !kept.is_fallback() || self.in_use(&kept, now) {
             return kept;
         }
         if let Some(found) = self.looked(&kept, now, purpose) {
@@ -3229,6 +3250,7 @@ impl<R: Releases> Playback<R> {
             return kept;
         }
         match self.check(meta, &kept, &look, now).await {
+            Ok(_) if self.in_use(&kept, now) => kept,
             Ok(found) => {
                 self.checks.cancel(&look);
                 self.replaced(&kept, found, now)
