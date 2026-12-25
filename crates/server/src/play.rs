@@ -511,6 +511,7 @@ pub struct Opened<M> {
     wanted: Wanted,
     pub(crate) candidates: Vec<Ranked>,
     better: Mutex<Option<Found>>,
+    fallback: bool,
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
@@ -1542,13 +1543,12 @@ fn fast(release: &Found) -> bool {
 }
 
 fn better(candidates: &[Candidate]) -> Option<&Found> {
-    let mut clear = candidates.iter().filter(|candidate| !candidate.marked);
-    let front = &clear.next()?.release;
-    (!front.immediate
-        && candidates
-            .iter()
-            .any(|candidate| !candidate.marked && fast(&candidate.release)))
-    .then_some(front)
+    let mut clear = candidates
+        .iter()
+        .filter(|candidate| !candidate.marked)
+        .map(|candidate| &candidate.release);
+    let front = clear.next().filter(|front| !front.immediate)?;
+    clear.any(fast).then_some(front)
 }
 
 fn open_wait() -> Duration {
@@ -1982,6 +1982,16 @@ fn place(candidate: &Candidate) -> (bool, bool, usize) {
     (candidate.marked, !fast(&candidate.release), candidate.rank)
 }
 
+fn merit(candidate: &Candidate) -> (bool, usize) {
+    (candidate.release.format_score < 0, candidate.rank)
+}
+
+fn waits_ahead(waiting: &Candidate, opened: &Candidate) -> bool {
+    !waiting.marked
+        && !waiting.release.immediate
+        && (opened.marked || merit(waiting) < merit(opened))
+}
+
 struct Order {
     queue: VecDeque<Candidate>,
     held: Vec<Candidate>,
@@ -2116,6 +2126,15 @@ impl Order {
         } else {
             None
         }
+    }
+
+    fn waits_for_better(&self, opened: &Candidate, running: &[Running]) -> bool {
+        self.left
+            .iter()
+            .chain(&self.queue)
+            .chain(&self.held)
+            .chain(running.iter().map(|entry| &entry.candidate))
+            .any(|waiting| waits_ahead(waiting, opened))
     }
 
     fn rest(mut self) -> Vec<Ranked> {
@@ -2322,6 +2341,7 @@ async fn open_release<R: Releases>(
                     cues,
                     ..
                 } = probed;
+                let fallback = order.waits_for_better(&candidate, &running);
                 let mut candidates = order.rest();
                 candidates.extend(running.drain(..).map(|entry| entry.candidate.ranked()));
                 return Ok(Arc::new(Opened {
@@ -2344,6 +2364,7 @@ async fn open_release<R: Releases>(
                     wanted,
                     candidates,
                     better: Mutex::new(better.filter(|_| preload)),
+                    fallback,
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
@@ -2682,18 +2703,15 @@ impl<R: Releases> Playback<R> {
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let opened = self.open_as(meta, key, taste, now, false).await?;
         opened.claim();
-        if self.add_better(&opened, now) {
-            picked::save(&self.store, opened.key, opened.taste, &opened.release, now);
-        }
+        self.add_better(&opened, now);
         Ok(opened)
     }
 
-    fn add_better(&self, opened: &Opened<R::Media>, now: i64) -> bool {
+    fn add_better(&self, opened: &Opened<R::Media>, now: i64) {
         let better = lock(&opened.better).take();
-        if let Some(better) = &better {
-            self.releases.touch(better, now);
+        if let Some(better) = better {
+            self.releases.touch(&better, now);
         }
-        better.is_some()
     }
 
     async fn open_as<S: Source>(
@@ -2808,7 +2826,7 @@ impl<R: Releases> Playback<R> {
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
             let opened = work.await?;
-            if lock(&opened.better).is_none() {
+            if !opened.fallback {
                 picked::save(&store, opened.key, opened.taste, &opened.release, now);
             }
             Ok(opened)

@@ -183,6 +183,7 @@ pub struct Clips {
     slow_link: AtomicBool,
     links_finished: AtomicUsize,
     better: AtomicBool,
+    low_better: AtomicBool,
     negative: AtomicBool,
     bare: AtomicBool,
     dubbed: AtomicBool,
@@ -277,6 +278,9 @@ impl Releases for Clips {
             let mut better = found(BETTER, BETTER_HASH);
             better.cached = false;
             better.immediate = false;
+            if self.low_better.load(Ordering::SeqCst) {
+                better.format_score = NEGATIVE_SCORE;
+            }
             ranked.insert(0, better);
         }
         if self.flaky.load(Ordering::SeqCst) {
@@ -1341,6 +1345,7 @@ async fn a_stalled_release_does_not_hold_back_the_next_cached_one() {
             .expect("a hedged open");
     assert_eq!(source["Name"], json!(WORKING));
     assert!(!client.marked(movie, STALLED_HASH));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1439,7 +1444,7 @@ async fn a_preload_takes_a_fast_release_and_the_playback_adds_the_better_one() {
     assert_eq!(releases.searched().len(), 1);
     assert_eq!(releases.opened().len(), 2);
     assert_eq!(releases.touched(), [BETTER]);
-    assert!(crate::picked::load(store, movie, taste).is_some());
+    assert!(crate::picked::load(store, movie, taste).is_none());
     let (_, again) = client.session(movie, &direct_profile()).await;
     assert_eq!(again["Name"], json!(WORKING));
     assert_eq!(releases.touched(), [BETTER]);
@@ -1808,6 +1813,7 @@ async fn a_slow_release_gets_a_head_start_and_then_the_next_one_opens_too() {
         .map(|found| found.title.as_str())
         .collect();
     assert_eq!(titles, [PREPARING]);
+    assert!(chosen(&client, movie).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1969,6 +1975,115 @@ async fn a_stop_with_a_resume_point_stores_the_title_on_disk() {
     let name = MediaCache::name(&found(WORKING, WORKING_HASH), Wanted::Movie);
     let size = CLIP.len() as u64;
     assert!(eventually(|| disk.covered(&name, 0, size)).await);
+}
+
+fn chosen(client: &Client, movie: ItemKey) -> Option<String> {
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    crate::picked::load(&client.harness.store, movie, taste).map(|(found, _)| found.title)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_is_not_saved_as_the_chosen_release() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert!(chosen(&client, movie).is_none());
+    releases.better.store(false, Ordering::SeqCst);
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    let opened = restarted
+        .open(&client.harness.meta, movie, taste, web::now())
+        .await
+        .expect("an open");
+    assert_eq!(opened.release.title, WORKING);
+    assert_eq!(releases.searched().len(), 2);
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_is_saved_when_the_waiting_one_has_a_negative_score() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    releases.low_better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_is_saved_when_the_waiting_one_has_a_failure_mark() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    client
+        .harness
+        .app()
+        .store()
+        .mark_failure(
+            &mark(movie, BETTER_HASH),
+            "a test",
+            web::now() + MARK_SECONDS,
+        )
+        .await
+        .expect("a failure mark");
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_stays_one_when_its_link_expires() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("the session");
+    client.harness.play.note(
+        &play.opened,
+        &crabby_pipeline::Error::Expired("a test".to_owned()),
+    );
+    let asked = releases.opened().len();
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(
+        releases.opened()[asked..],
+        expected(&[(WORKING, Patience::Brief)])
+    );
+    assert_eq!(releases.searched().len(), 1);
+    assert!(chosen(&client, movie).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_after_a_failed_one_is_a_fallback_while_a_better_one_waits() {
+    let client = flaky_client().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(FLAKY));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(FLAKY));
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("the session");
+    client.harness.play.fail(&play.opened, "a test");
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 1);
+    assert!(chosen(&client, movie).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
