@@ -170,6 +170,15 @@ pub struct Hits {
     pub complete: bool,
 }
 
+impl From<crabby_sources::Selection> for Hits {
+    fn from(selection: crabby_sources::Selection) -> Self {
+        Self {
+            complete: selection.report.complete(),
+            releases: selection.ranked,
+        }
+    }
+}
+
 pub struct Opening<M> {
     pub media: M,
     pub expires: Option<i64>,
@@ -432,10 +441,7 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         for (source, error) in &selection.report.failed {
             eprintln!("{}: the source {source} failed: {error}", crate::NAME);
         }
-        Hits {
-            complete: selection.report.complete(),
-            releases: selection.ranked,
-        }
+        selection.into()
     }
 
     async fn open(

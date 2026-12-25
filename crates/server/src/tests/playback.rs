@@ -2588,6 +2588,25 @@ async fn the_awaited_release_ends_the_wait_after_the_fallback_failed() {
     assert_eq!(releases.searched().len(), 2);
 }
 
+#[test]
+fn a_search_is_complete_only_when_no_source_failed() {
+    let selection = |failed| crabby_sources::Selection {
+        ranked: vec![found(WORKING, WORKING_HASH)],
+        report: crabby_sources::Report {
+            found: Vec::new(),
+            failed,
+        },
+    };
+    let partial = Hits::from(selection(vec![(
+        "a source",
+        crabby_sources::Error::Timeout,
+    )]));
+    assert!(!partial.complete);
+    assert_eq!(partial.releases.len(), 1);
+    assert_eq!(partial.releases[0].title, WORKING);
+    assert!(Hits::from(selection(Vec::new())).complete);
+}
+
 async fn plays_after_a_wait_of_another_release(age_seconds: i64) -> Client {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
