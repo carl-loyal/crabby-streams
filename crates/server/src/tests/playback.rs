@@ -2150,6 +2150,7 @@ impl Client {
         let (session, source) = self.session(movie, &direct_profile()).await;
         assert_eq!(source["Name"], json!(WORKING));
         assert!(self.open_release(movie).is_fallback());
+        assert!(eventually(|| self.marked(movie, BROKEN_HASH)).await);
         session
     }
 
