@@ -545,6 +545,7 @@ pub struct Opened<M> {
     better: Mutex<Option<Found>>,
     fallback: AtomicBool,
     settled: AtomicI64,
+    previewed: AtomicI64,
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
@@ -674,9 +675,19 @@ impl<M> Opened<M> {
         now.saturating_sub(self.settled.load(Ordering::Relaxed)) >= FALLBACK_REST_SECONDS
     }
 
+    fn preview(&self, now: i64) {
+        self.previewed.fetch_max(now, Ordering::Relaxed);
+    }
+
+    fn unviewed(&self, now: i64) -> bool {
+        now.saturating_sub(self.previewed.load(Ordering::Relaxed)) >= FALLBACK_REST_SECONDS
+    }
+
     #[cfg(test)]
     pub fn rest(&self) {
         self.settled
+            .fetch_sub(FALLBACK_REST_SECONDS, Ordering::Relaxed);
+        self.previewed
             .fetch_sub(FALLBACK_REST_SECONDS, Ordering::Relaxed);
     }
 
@@ -1287,7 +1298,14 @@ impl<M> Sessions<M> {
 }
 
 type OpenKey = (ItemKey, Taste);
-type CheckKey = (OpenKey, Identity);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CheckKey {
+    open: OpenKey,
+    release: Identity,
+    preload: bool,
+}
+
 pub type Preloading<M> = oneshot::Receiver<Arc<Opened<M>>>;
 
 enum Launch {
@@ -2228,18 +2246,7 @@ impl Order {
         }
     }
 
-    fn awaited<'a>(&'a self, running: &'a [Running]) -> Option<&'a Candidate> {
-        self.left
-            .iter()
-            .chain(&self.queue)
-            .chain(&self.held)
-            .chain(&self.cut)
-            .chain(running.iter().map(|entry| &entry.candidate))
-            .filter(|candidate| !candidate.marked && !candidate.release.immediate)
-            .min_by_key(|candidate| merit(candidate))
-    }
-
-    fn unsettled(&self, running: &[Running]) -> Option<Merit> {
+    fn unopened<'a>(&'a self, running: &'a [Running]) -> impl Iterator<Item = &'a Candidate> {
         self.left
             .iter()
             .chain(&self.queue)
@@ -2247,9 +2254,27 @@ impl Order {
             .chain(&self.cut)
             .chain(running.iter().map(|entry| &entry.candidate))
             .filter(|candidate| !candidate.marked)
-            .map(merit)
-            .chain(self.spared)
-            .min()
+    }
+
+    fn awaited<'a>(&'a self, running: &'a [Running]) -> Option<&'a Candidate> {
+        self.unopened(running)
+            .filter(|candidate| !candidate.release.immediate)
+            .min_by_key(|candidate| merit(candidate))
+    }
+
+    fn unsettled(&self, running: &[Running]) -> Option<Merit> {
+        self.unopened(running).map(merit).chain(self.spared).min()
+    }
+
+    fn held_back(&self) -> bool {
+        self.preload
+            && self.limit.is_some_and(|limit| {
+                self.unopened(&[]).any(|candidate| {
+                    merit(candidate) < limit
+                        && candidate.release.immediate
+                        && !candidate.release.cached
+                })
+            })
     }
 
     fn rest(mut self) -> Vec<Ranked> {
@@ -2322,6 +2347,7 @@ async fn open_release<R: Releases>(
                 .find(|candidate| candidate.release.identity == opened.release.identity)
                 .map(merit)
             else {
+                opened.settle(now);
                 remember(&marks.0, &opened, now);
                 return Err("the search did not find the open release".to_owned());
             };
@@ -2529,6 +2555,7 @@ async fn open_release<R: Releases>(
                     better: Mutex::new(noted.filter(|_| preload)),
                     fallback: AtomicBool::new(awaited.is_some_and(|best| best < reached)),
                     settled: AtomicI64::new(now),
+                    previewed: AtomicI64::new(0),
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
@@ -2548,14 +2575,21 @@ async fn open_release<R: Releases>(
     let Some(again) = again else {
         return Err(last);
     };
-    if !preload
-        && let Some(waiting) = order.awaited(&[])
-        && merit(waiting) < again.limit
-        && early
+    if let Some(waiting) = order
+        .awaited(&[])
+        .filter(|waiting| merit(waiting) < again.limit)
+    {
+        if preload {
+            *lock(&again.opened.better) = Some(waiting.release.clone());
+        } else if early
             .as_ref()
             .is_none_or(|early| early.identity != waiting.release.identity)
-    {
-        opener.releases.touch(&waiting.release, now);
+        {
+            opener.releases.touch(&waiting.release, now);
+        }
+    }
+    if !order.held_back() {
+        again.opened.settle(now);
     }
     Err(again.stays(&order, &marks.0, now))
 }
@@ -2716,6 +2750,11 @@ impl<R: Releases> Playback<R> {
     pub fn with_head_start(mut self, head_start: Duration) -> Self {
         self.head_start = head_start;
         self
+    }
+
+    #[cfg(test)]
+    pub fn looks(&self) -> usize {
+        self.checks.len()
     }
 
     pub fn preload<S: Source + 'static>(
@@ -2935,10 +2974,6 @@ impl<R: Releases> Playback<R> {
             .any(|play| holds(&play.opened) || holds(&play.active()))
     }
 
-    fn due(&self, opened: &Opened<R::Media>, now: i64) -> bool {
-        opened.is_fallback() && opened.rested(now) && !self.in_use(opened)
-    }
-
     fn add_better(&self, opened: &Opened<R::Media>, now: i64) {
         let better = lock(&opened.better).take();
         if let Some(better) = better {
@@ -2967,11 +3002,7 @@ impl<R: Releases> Playback<R> {
         if let Some(mut flight) = self.opened.get(&flight_key) {
             match tokio::time::timeout(open_wait(), flight.wait()).await {
                 Ok(Some(Ok(opened))) if opened.usable(now) => {
-                    let opened = if purpose == Purpose::Continue || !self.due(&opened, now) {
-                        opened
-                    } else {
-                        self.checked(meta, opened, now, purpose).await
-                    };
+                    let opened = self.checked(meta, opened, now, purpose).await;
                     opened.touch(now);
                     return Ok(opened);
                 }
@@ -3036,9 +3067,69 @@ impl<R: Releases> Playback<R> {
         now: i64,
         purpose: Purpose,
     ) -> Arc<Opened<R::Media>> {
-        let flight_key = (kept.key, kept.taste);
-        let check_key = (flight_key, kept.release.identity.clone());
-        let found = match self.check(meta, &kept, &check_key, now).await {
+        if purpose == Purpose::Continue || !kept.is_fallback() || self.in_use(&kept) {
+            return kept;
+        }
+        let key = |preload| CheckKey {
+            open: (kept.key, kept.taste),
+            release: kept.release.identity.clone(),
+            preload,
+        };
+        let (preview, look) = (key(true), key(false));
+        if purpose == Purpose::Preload {
+            return self.viewed(meta, kept, (preview, look), now).await;
+        }
+        if let Some(flight) = self.checks.get(&preview) {
+            self.checks.cancel(&preview);
+            if let Some(Ok(found)) = flight.peek()
+                && found.usable(now)
+            {
+                return self.replaced(&kept, found, now);
+            }
+        }
+        if !kept.rested(now) {
+            return kept;
+        }
+        match self.check(meta, &kept, &look, now).await {
+            Ok(found) => {
+                self.checks.cancel(&look);
+                self.replaced(&kept, found, now)
+            }
+            Err(error) => {
+                eprintln!(
+                    "{}: the release {} stays open: {error}",
+                    crate::NAME,
+                    kept.release.title
+                );
+                kept
+            }
+        }
+    }
+
+    async fn viewed<S: Source>(
+        &self,
+        meta: &Meta<S>,
+        kept: Arc<Opened<R::Media>>,
+        (preview, look): (CheckKey, CheckKey),
+        now: i64,
+    ) -> Arc<Opened<R::Media>> {
+        if self.checks.get(&look).is_some() {
+            return kept;
+        }
+        let ready = self
+            .checks
+            .get(&preview)
+            .and_then(|flight| flight.peek())
+            .and_then(Result::ok)
+            .filter(|found| found.usable(now));
+        if let Some(found) = ready {
+            return found;
+        }
+        if !(kept.rested(now) && kept.unviewed(now)) {
+            return kept;
+        }
+        kept.preview(now);
+        match self.check(meta, &kept, &preview, now).await {
             Ok(found) => found,
             Err(error) => {
                 eprintln!(
@@ -3046,13 +3137,17 @@ impl<R: Releases> Playback<R> {
                     crate::NAME,
                     kept.release.title
                 );
-                kept.settle(now);
-                return kept;
+                kept
             }
-        };
-        if purpose == Purpose::Preload {
-            return found;
         }
+    }
+
+    fn replaced(
+        &self,
+        kept: &Arc<Opened<R::Media>>,
+        found: Arc<Opened<R::Media>>,
+        now: i64,
+    ) -> Arc<Opened<R::Media>> {
         eprintln!(
             "{}: the release {} replaces the release {}",
             crate::NAME,
@@ -3061,11 +3156,10 @@ impl<R: Releases> Playback<R> {
         );
         let ready = Arc::clone(&found);
         let current =
-            |known: &Arc<Opened<R::Media>>| known.usable(now) && !Arc::ptr_eq(known, &kept);
+            |known: &Arc<Opened<R::Media>>| known.usable(now) && !Arc::ptr_eq(known, kept);
         let swapped = self
             .opened
-            .renew(flight_key, current, async move { Ok(ready) });
-        self.checks.cancel(&check_key);
+            .renew((kept.key, kept.taste), current, async move { Ok(ready) });
         match swapped.peek() {
             Some(Ok(known)) => known,
             _ => found,
@@ -3076,31 +3170,44 @@ impl<R: Releases> Playback<R> {
         &self,
         meta: &Meta<S>,
         kept: &Arc<Opened<R::Media>>,
-        check_key: &CheckKey,
+        key: &CheckKey,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
-        let target = target(meta, kept.key, now)
-            .await
-            .ok_or_else(|| "the item is not known".to_owned())?;
-        let work = open_release(
-            self.stores(),
-            Lineup::of(check_key.0, &target, false),
-            Pick::Search(target.query, target.title),
-            now,
-            self.head_start,
-            Some(Arc::clone(kept)),
-        );
-        let store = Arc::clone(&self.store);
-        let usable = |found: &Arc<Opened<R::Media>>| found.usable(now);
-        let mut flight = self.checks.renew(check_key.clone(), usable, async move {
-            let found = work.await?;
-            remember(&store, &found, now);
-            Ok(found)
-        });
-        tokio::time::timeout(self.check_limit, flight.wait())
+        let preload = key.preload;
+        let look = async {
+            let target = target(meta, kept.key, now)
+                .await
+                .ok_or_else(|| "the item is not known".to_owned())?;
+            let work = open_release(
+                self.stores(),
+                Lineup::of(key.open, &target, preload),
+                Pick::Search(target.query, target.title),
+                now,
+                self.head_start,
+                Some(Arc::clone(kept)),
+            );
+            let store = Arc::clone(&self.store);
+            let usable = |found: &Arc<Opened<R::Media>>| found.usable(now);
+            let mut flight = self.checks.renew(key.clone(), usable, async move {
+                let found = work.await?;
+                if !(preload && found.is_fallback()) {
+                    remember(&store, &found, now);
+                }
+                Ok(found)
+            });
+            flight
+                .wait()
+                .await
+                .unwrap_or_else(|| Err(OPEN_STOPPED.to_owned()))
+        };
+        let limit = if preload {
+            PRELOAD_HOLD
+        } else {
+            self.check_limit
+        };
+        tokio::time::timeout(limit, look)
             .await
             .map_err(|_| SLOW_CHECK.to_owned())?
-            .unwrap_or_else(|| Err(OPEN_STOPPED.to_owned()))
     }
 
     async fn start_open(
