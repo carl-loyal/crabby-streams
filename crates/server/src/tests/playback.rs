@@ -1220,6 +1220,19 @@ async fn eventually(check: impl Fn() -> bool) -> bool {
     check()
 }
 
+async fn settled(counter: &AtomicUsize) -> usize {
+    let mut seen = counter.load(Ordering::SeqCst);
+    for _ in 0..POLL_ROUNDS {
+        tokio::time::sleep(POLL_PAUSE).await;
+        let now = counter.load(Ordering::SeqCst);
+        if now == seen {
+            break;
+        }
+        seen = now;
+    }
+    seen
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn playback_reports_update_the_watch_state_and_end_the_session() {
     let client = Client::new().await;
@@ -1834,9 +1847,9 @@ async fn a_preloaded_release_starts_without_a_round_trip() {
         .await;
     assert_eq!(details.status(), StatusCode::OK);
     let releases = &client.harness.releases;
-    assert!(eventually(|| releases.opens.load(Ordering::SeqCst) == 2).await);
-    tokio::time::sleep(POLL_PAUSE).await;
-    let fetches = releases.fetches.load(Ordering::SeqCst);
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    assert!(eventually(|| client.harness.play.known(movie, taste).is_some()).await);
+    let fetches = settled(&releases.fetches).await;
     assert!(fetches > 0);
     let (_, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
