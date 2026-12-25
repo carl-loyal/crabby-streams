@@ -2155,11 +2155,14 @@ async fn open_release<R: Releases>(
         releases.touch(better, now);
     }
     let mut order = Order::new(ranked, avoided, searched, preload);
-    let Some(front) = order.queue.front() else {
+    if order.queue.is_empty() {
         return Err("no release was found".to_owned());
-    };
-    if preload && order.turn(front) != Turn::Now {
-        return Err("the best release is not cached".to_owned());
+    }
+    if preload {
+        order.settle();
+        if order.queue.is_empty() {
+            return Err("no cached release can start now".to_owned());
+        }
     }
     let opener = Opener {
         releases,
