@@ -2060,12 +2060,14 @@ fn waits_ahead(waiting: &Candidate, opened: Standing) -> bool {
 struct Again<M> {
     opened: Arc<Opened<M>>,
     standing: Standing,
+    outranked: bool,
 }
 
 impl<M> Again<M> {
-    fn stays(&self, order: &Order, running: &[Running], store: &Store, now: i64) -> String {
-        let fallback = order.waits_for_better(self.standing, running);
-        self.opened.fallback.store(fallback, Ordering::Relaxed);
+    fn stays(&self, store: &Store, now: i64) -> String {
+        self.opened
+            .fallback
+            .store(self.outranked, Ordering::Relaxed);
         remember(store, &self.opened, now);
         NO_BETTER.to_owned()
     }
@@ -2299,7 +2301,14 @@ async fn open_release<R: Releases>(
             else {
                 return Err("the search did not find the open release".to_owned());
             };
-            Some(Again { opened, standing })
+            let outranked = candidates
+                .iter()
+                .any(|candidate| ahead(candidate, standing));
+            Some(Again {
+                opened,
+                standing,
+                outranked,
+            })
         }
         None => None,
     };
@@ -2337,7 +2346,7 @@ async fn open_release<R: Releases>(
                     .as_ref()
                     .is_some_and(|candidate| ahead(candidate, again.standing))
             {
-                return Err(again.stays(&order, &running, &marks.0, now));
+                return Err(again.stays(&marks.0, now));
             }
             match candidate {
                 Some(candidate) => {
@@ -2372,7 +2381,7 @@ async fn open_release<R: Releases>(
                         if let Some(again) = &again
                             && !ahead(&candidate, again.standing)
                         {
-                            return Err(again.stays(&order, &running, &marks.0, now));
+                            return Err(again.stays(&marks.0, now));
                         }
                         eprintln!(
                             "{}: a release is slow to open, so the next one opens too",
