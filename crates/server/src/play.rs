@@ -67,6 +67,8 @@ const LINK_MARGIN_SECONDS: i64 = 5 * 60;
 const SEARCH_ALLOWANCE: Duration = Duration::from_secs(120);
 const MAX_USER_SESSIONS: usize = 16;
 const SLOW_OPEN: &str = "the open took too long";
+const OTHER_RELEASE: &str = "another release is open";
+const RESUMED_RELEASES: usize = 1;
 const SPECIALS_SEASON: u16 = 0;
 const MAX_SCRIPTS: usize = 8;
 const EXTRACTION_LIMIT: Duration = Duration::from_secs(900);
@@ -631,6 +633,12 @@ impl<M> Opened<M> {
     }
 
     #[cfg(test)]
+    pub fn idle(&self) {
+        self.used
+            .fetch_sub(OPEN_LIFETIME_SECONDS, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
     pub fn age_lease(&self) {
         if let Some(lease) = &self.lease {
             lease
@@ -808,7 +816,7 @@ fn alternatives<M>(
     known
 }
 
-pub fn same_file<M>(old: &Opened<M>, new: &Opened<M>) -> bool {
+fn same_file<M>(old: &Opened<M>, new: &Opened<M>) -> bool {
     old.release.identity == new.release.identity && old.info == new.info
 }
 
@@ -876,6 +884,7 @@ pub struct Play<M> {
     failing: Mutex<Option<Fault>>,
     refused: Mutex<Vec<Identity>>,
     reopens: Flights<usize, Arc<Opened<M>>, String>,
+    resumed: Flights<(), Arc<Opened<M>>, String>,
     cause: Arc<Cause>,
     stop: Arc<Stop>,
     transcode: tokio::sync::Mutex<Option<Transcode>>,
@@ -2831,10 +2840,10 @@ impl<R: Releases> Playback<R> {
             sessions.order.retain(|known| known != id);
             sessions.entries.remove(id)
         };
-        if let Some(play) = &ended {
-            let now = crate::web::now();
-            play.opened.settle(now);
-            play.active().settle(now);
+        if let Some(play) = &ended
+            && let Some(shared) = self.known(play.opened.key, play.opened.taste)
+        {
+            shared.settle(crate::web::now());
         }
         drop(ended);
         let mut ended = lock(&self.ended);
@@ -2948,6 +2957,55 @@ impl<R: Releases> Playback<R> {
         Ok(self.taken(opened, now))
     }
 
+    pub async fn resume<S: Source>(
+        &self,
+        meta: &Meta<S>,
+        play: &Play<R::Media>,
+        now: i64,
+    ) -> Result<Arc<Opened<R::Media>>, String> {
+        let held = &play.opened;
+        let shares = self
+            .opened
+            .get(&(held.key, held.taste))
+            .is_some_and(|flight| {
+                flight
+                    .peek()
+                    .and_then(Result::ok)
+                    .is_none_or(|shared| same_file(held, &shared))
+            });
+        if shares
+            && let Ok(shared) = self.open(meta, held.key, held.taste, now).await
+            && same_file(held, &shared)
+        {
+            return Ok(shared);
+        }
+        if held.failed() {
+            return Err(OTHER_RELEASE.to_owned());
+        }
+        let known = Pick::Known {
+            releases: vec![held.ranked()],
+            awaited: held.awaited(),
+        };
+        let work = open_release(
+            self.stores(),
+            held.lineup(),
+            known,
+            now,
+            self.head_start,
+            None,
+        );
+        let mut flight = play.resumed.renew((), |opened| opened.usable(now), work);
+        let own = tokio::time::timeout(open_wait(), flight.wait())
+            .await
+            .map_err(|_| SLOW_OPEN.to_owned())?
+            .unwrap_or_else(|| Err(OPEN_STOPPED.to_owned()))?;
+        if !same_file(held, &own) {
+            return Err(OTHER_RELEASE.to_owned());
+        }
+        own.touch(now);
+        Ok(self.taken(own, now))
+    }
+
     fn taken(&self, opened: Arc<Opened<R::Media>>, now: i64) -> Arc<Opened<R::Media>> {
         opened.claim();
         opened.settle(now);
@@ -2964,14 +3022,10 @@ impl<R: Releases> Playback<R> {
     }
 
     fn in_use(&self, opened: &Opened<R::Media>) -> bool {
-        let plays: Vec<Arc<Play<R::Media>>> =
-            lock(&self.sessions).entries.values().cloned().collect();
-        let holds = |held: &Opened<R::Media>| {
-            held.key == opened.key && held.taste == opened.taste && same_file(held, opened)
-        };
-        plays
-            .iter()
-            .any(|play| holds(&play.opened) || holds(&play.active()))
+        lock(&self.sessions)
+            .entries
+            .values()
+            .any(|play| (play.opened.key, play.opened.taste) == (opened.key, opened.taste))
     }
 
     fn add_better(&self, opened: &Opened<R::Media>, now: i64) {
@@ -3501,6 +3555,7 @@ impl<R: Releases> Playback<R> {
             failing: Mutex::new(None),
             refused: Mutex::new(Vec::new()),
             reopens: Flights::new(MAX_REOPENS),
+            resumed: Flights::new(RESUMED_RELEASES),
             cause: Arc::new(Cause::default()),
             stop: Stop::new(),
             transcode: tokio::sync::Mutex::new(None),

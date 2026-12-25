@@ -119,19 +119,14 @@ async fn opened<B: Backend>(
         if !play.opened.expired() {
             return Ok(Arc::clone(&play.opened));
         }
-        let next = app
+        return app
             .play
-            .open(&app.meta, key, viewer.taste(), now)
+            .resume(&app.meta, &play, now)
             .await
             .map_err(|error| {
                 eprintln!("{}: the item cannot be opened again: {error}", crate::NAME);
                 StatusCode::NOT_FOUND
-            })?;
-        return if crate::play::same_file(&play.opened, &next) {
-            Ok(next)
-        } else {
-            Err(StatusCode::NOT_FOUND)
-        };
+            });
     }
     if let Some(play) = app
         .play
