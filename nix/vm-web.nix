@@ -762,7 +762,7 @@ let
 
             step("search")
             browser.go(BASE + "/web/#/search?query=Synthetic")
-            browser.until("the search result", "const card = Array.from(document.querySelectorAll(arguments[0])).find(c => c.innerText.includes(arguments[1])); const link = card && card.querySelector('a, button'); if (link) { link.click(); } return !!link;", ACTIVE + ".card", TITLE)
+            browser.until("the search result", "const card = Array.from(document.querySelectorAll(arguments[0])).find(c => c.innerText.includes(arguments[1])); const link = card && card.querySelector('a, button'); if (link) { link.click(); } return !!link;", "#searchPage .card", TITLE)
             details = browser.until("the details page", "return location.hash.includes('details') && location.href;")
             item = re.search(r"id=([0-9a-f]+)", details).group(1)
             browser.until("the poster through the server", "return performance.getEntriesByType('resource').some(e => e.name.includes('/Items/' + arguments[0] + '/Images/Primary') && e.responseStatus === 200);", item)
