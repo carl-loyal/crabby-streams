@@ -1612,7 +1612,10 @@ async fn a_slow_release_gets_a_head_start_and_then_the_next_one_opens_too() {
     releases.uncached.store(true, Ordering::SeqCst);
     let movie = ItemKey::Movie(ARRIVAL);
     let started = std::time::Instant::now();
-    let (session, source) = client.session(movie, &direct_profile()).await;
+    let (session, source) =
+        tokio::time::timeout(HEDGED_OPEN_LIMIT, client.session(movie, &direct_profile()))
+            .await
+            .expect("an open beside the slow release");
     assert!(started.elapsed() >= super::HEAD_START);
     assert_eq!(source["Name"], json!(WORKING));
     assert_eq!(
@@ -1650,7 +1653,7 @@ async fn a_release_with_a_negative_score_does_not_replace_a_prepared_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_release_that_torbox_prepares_is_not_asked_again_after_a_failure() {
+async fn a_new_open_with_the_known_releases_asks_the_waiting_ones_in_turn() {
     let client = flaky_client().await;
     let releases = &client.harness.releases;
     releases.preparing.store(1, Ordering::SeqCst);
@@ -1669,9 +1672,10 @@ async fn a_release_that_torbox_prepares_is_not_asked_again_after_a_failure() {
         .play
         .session(&session, client.harness.user.id, web::now())
         .expect("the session");
+    assert!(play.opened.release.immediate && !play.opened.release.preparing);
     client.harness.play.fail(&play.opened, "a test");
     let (_, again) = client.session(movie, &direct_profile()).await;
-    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(again["Name"], json!(PREPARING));
     assert_eq!(releases.searched().len(), 1);
     assert_eq!(
         releases.opened(),
@@ -1679,7 +1683,43 @@ async fn a_release_that_torbox_prepares_is_not_asked_again_after_a_failure() {
             (PREPARING, Patience::Brief),
             (FLAKY, Patience::Brief),
             (BROKEN, Patience::Brief),
-            (WORKING, Patience::Brief),
+            (PREPARING, Patience::Brief),
+            (PREPARING, Patience::Long),
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_that_waits_asks_no_more_releases_than_the_attempts_allow() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases
+        .preparing
+        .store(PREPARING_HASHES.len(), Ordering::SeqCst);
+    releases.unasked.store(true, Ordering::SeqCst);
+    releases.slow_prepare.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    client
+        .harness
+        .app()
+        .store()
+        .mark_failure(
+            &mark(movie, WORKING_HASH),
+            "a test",
+            web::now() + MARK_SECONDS,
+        )
+        .await
+        .expect("a failure mark");
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(PREPARING));
+    assert_eq!(
+        releases.opened(),
+        expected(&[
+            (BROKEN, Patience::Brief),
+            (PREPARING, Patience::Brief),
+            (PREPARING, Patience::Long),
+            (PREPARING, Patience::Brief),
+            (PREPARING, Patience::Long),
         ])
     );
 }

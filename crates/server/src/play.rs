@@ -1959,7 +1959,6 @@ struct Order {
     prepared: Vec<Identity>,
     attempts: usize,
     clear: usize,
-    searched: bool,
     preload: bool,
     patient: bool,
 }
@@ -1993,7 +1992,6 @@ impl Order {
             prepared: Vec::new(),
             attempts: 0,
             clear,
-            searched,
             preload,
             patient: false,
         }
@@ -2013,8 +2011,7 @@ impl Order {
             self.has_budget(release)
         } else {
             let waits = candidate.rank >= self.clear
-                || release.preparing
-                || (self.searched && !release.immediate)
+                || !release.immediate
                 || (release.format_score < 0 && !self.held.is_empty())
                 || !self.has_budget(release);
             if waits {
@@ -2169,7 +2166,7 @@ async fn open_release<R: Releases>(
     let mut renewed = Vec::new();
     let mut flight = JoinSet::new();
     let mut running: Vec<Running> = Vec::new();
-    let mut launched = Instant::now();
+    let mut next_start = Instant::now();
     loop {
         if running.is_empty() {
             if order.attempts >= MAX_ATTEMPTS {
@@ -2178,7 +2175,7 @@ async fn open_release<R: Releases>(
             match order.next() {
                 Some(candidate) => {
                     running.push(opener.launch(&mut flight, candidate));
-                    launched = Instant::now();
+                    next_start = Instant::now() + head_start;
                 }
                 None if order.wait() => {
                     eprintln!(
@@ -2194,7 +2191,7 @@ async fn open_release<R: Releases>(
             Some(beside) => {
                 let limit = match beside {
                     Beside::Stalled => Instant::now() + HEDGE_DELAY,
-                    Beside::Slow => launched + head_start,
+                    Beside::Slow => next_start,
                 };
                 if let Ok(joined) = tokio::time::timeout_at(limit, flight.join_next_with_id()).await
                 {
@@ -2210,7 +2207,7 @@ async fn open_release<R: Releases>(
                             crate::NAME
                         );
                         running.push(opener.launch(&mut flight, candidate));
-                        launched = Instant::now();
+                        next_start = Instant::now() + head_start;
                     }
                     continue;
                 }
@@ -2246,6 +2243,7 @@ async fn open_release<R: Releases>(
                 }
             }
             Tried::Refused(refusal) => {
+                next_start = Instant::now();
                 order.fail(&candidate.release, refusal.tried);
                 eprintln!(
                     "{}: a release cannot be opened: {}",
@@ -2258,6 +2256,7 @@ async fn open_release<R: Releases>(
                 last = refusal.reason;
             }
             Tried::Failed(failure) => {
+                next_start = Instant::now();
                 order.fail(&candidate.release, true);
                 eprintln!(
                     "{}: a release cannot be probed: {}",
@@ -2303,6 +2302,7 @@ async fn open_release<R: Releases>(
                     key,
                     release: Found {
                         preparing: false,
+                        immediate: true,
                         ..candidate.release
                     },
                     upstream,
