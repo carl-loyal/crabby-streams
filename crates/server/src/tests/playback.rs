@@ -221,6 +221,10 @@ impl Clips {
     fn opened(&self) -> Vec<(String, Patience)> {
         self.opened.lock().expect("the opened releases").clone()
     }
+
+    fn touched(&self) -> Vec<String> {
+        self.touched.lock().expect("the touched releases").clone()
+    }
 }
 
 fn found(title: &str, hash: &str) -> Found {
@@ -1396,7 +1400,7 @@ async fn a_playback_takes_a_fast_release_and_adds_the_better_one_in_the_backgrou
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_preload_keeps_the_quality_order_and_adds_nothing() {
+async fn a_preload_takes_a_fast_release_and_the_playback_adds_the_better_one() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
     releases.better.store(true, Ordering::SeqCst);
@@ -1405,16 +1409,37 @@ async fn a_preload_keeps_the_quality_order_and_adds_nothing() {
         .fetch("GET", &format!("/Items/{}", id(movie)), None)
         .await;
     assert_eq!(details.status(), StatusCode::OK);
+    let taste = Viewer::new(client.harness.user.clone()).taste();
+    assert!(eventually(|| client.harness.play.known(movie, taste).is_some()).await);
+    assert_eq!(
+        releases.opened(),
+        expected(&[(BROKEN, Patience::Brief), (WORKING, Patience::Brief)])
+    );
+    assert!(releases.touched().is_empty());
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 1);
+    assert_eq!(releases.opened().len(), 2);
+    assert_eq!(releases.touched(), [BETTER]);
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(releases.touched(), [BETTER]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preload_does_not_ask_a_release_that_is_not_cached() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.preparing.store(1, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let details = client
+        .fetch("GET", &format!("/Items/{}", id(movie)), None)
+        .await;
+    assert_eq!(details.status(), StatusCode::OK);
     assert!(eventually(|| releases.searched().len() == 1).await);
     tokio::time::sleep(POLL_PAUSE).await;
-    assert_eq!(releases.opens.load(Ordering::SeqCst), 0);
-    assert!(
-        releases
-            .touched
-            .lock()
-            .expect("the touched releases")
-            .is_empty()
-    );
+    assert!(releases.opened().is_empty());
+    assert!(releases.touched().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

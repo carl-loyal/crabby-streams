@@ -497,6 +497,7 @@ pub struct Opened<M> {
     taste: Taste,
     wanted: Wanted,
     pub(crate) candidates: Vec<Found>,
+    better: Mutex<Option<Found>>,
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
@@ -1981,7 +1982,7 @@ impl Order {
                 asked: false,
             })
             .collect();
-        if searched && !preload {
+        if searched {
             queue.sort_by_key(|candidate| place(clear, candidate));
         }
         queue.truncate(MAX_CANDIDATES + 1);
@@ -2145,10 +2146,8 @@ async fn open_release<R: Releases>(
     let (ranked, avoided): (VecDeque<Found>, VecDeque<Found>) = ranked
         .into_iter()
         .partition(|release| !marks.marked(key, release, now));
-    if searched
-        && !preload
-        && let Some(better) = better(&ranked)
-    {
+    let better = better(&ranked).filter(|_| searched).cloned();
+    if !preload && let Some(better) = &better {
         releases.touch(better, now);
     }
     let mut order = Order::new(ranked, avoided, searched, preload);
@@ -2317,6 +2316,7 @@ async fn open_release<R: Releases>(
                     taste,
                     wanted,
                     candidates,
+                    better: Mutex::new(better.filter(|_| preload)),
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
@@ -2655,6 +2655,10 @@ impl<R: Releases> Playback<R> {
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let opened = self.open_as(meta, key, taste, now, false).await?;
         opened.claim();
+        let better = lock(&opened.better).take();
+        if let Some(better) = better {
+            self.releases.touch(&better, now);
+        }
         Ok(opened)
     }
 
