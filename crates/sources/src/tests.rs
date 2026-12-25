@@ -511,6 +511,7 @@ async fn a_slow_source_does_not_block_the_others() {
         report.found[0].origins
     );
     assert_eq!(report.failed, vec![("slow", Error::Timeout)]);
+    assert!(!report.complete());
     assert!(
         mock.calls()
             .iter()
@@ -3534,6 +3535,7 @@ async fn an_addon_gets_one_plain_public_request() {
     }];
     let report = search(&mock, list, &episode_query(), NOW).await;
     assert_eq!(report.found.len(), 1);
+    assert!(report.complete());
     let calls = mock.calls();
     assert_eq!(calls.len(), 1);
     let call = &calls[0];

@@ -122,6 +122,10 @@ pub fn save(
     waiting.is_some()
 }
 
+pub fn waits(store: &Store, item: ItemKey, taste: Taste) -> bool {
+    load(store, item, taste).is_some_and(|pick| pick.waiting.is_some())
+}
+
 pub fn forget(store: &Store, item: ItemKey, taste: Taste) {
     if let Err(error) = store.put_probe(&key(item, taste), Arc::from([]), crate::web::now()) {
         eprintln!(

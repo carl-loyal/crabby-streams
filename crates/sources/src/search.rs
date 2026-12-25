@@ -78,6 +78,12 @@ pub struct Report {
     pub failed: Vec<(&'static str, Error)>,
 }
 
+impl Report {
+    pub fn complete(&self) -> bool {
+        self.failed.is_empty()
+    }
+}
+
 async fn run<H: Http>(
     http: &Arc<H>,
     source: &Source,

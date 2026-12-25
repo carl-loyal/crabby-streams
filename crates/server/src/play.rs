@@ -145,7 +145,7 @@ pub trait Releases: Send + Sync + 'static {
         title: Title,
         taste: Taste,
         now: i64,
-    ) -> impl Future<Output = Vec<Found>> + Send;
+    ) -> impl Future<Output = Hits> + Send;
 
     fn open(
         &self,
@@ -162,6 +162,11 @@ pub trait Releases: Send + Sync + 'static {
     fn cache(&self, _: &Found, _: Wanted) -> Option<(Arc<MediaCache>, String)> {
         None
     }
+}
+
+pub struct Hits {
+    pub releases: Vec<Found>,
+    pub complete: bool,
 }
 
 pub struct Opening<M> {
@@ -401,10 +406,13 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         }));
     }
 
-    async fn find(&self, query: Query, title: Title, taste: Taste, now: i64) -> Vec<Found> {
+    async fn find(&self, query: Query, title: Title, taste: Taste, now: i64) -> Hits {
         let Some(profile) = crabby_sources::profile(&title, taste) else {
             eprintln!("{}: no TRaSH profile fits the user", crate::NAME);
-            return Vec::new();
+            return Hits {
+                releases: Vec::new(),
+                complete: false,
+            };
         };
         let picks = title
             .anilist
@@ -423,7 +431,10 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         for (source, error) in &selection.report.failed {
             eprintln!("{}: the source {source} failed: {error}", crate::NAME);
         }
-        selection.ranked
+        Hits {
+            complete: selection.report.complete(),
+            releases: selection.ranked,
+        }
     }
 
     async fn open(
@@ -533,6 +544,7 @@ pub struct Opened<M> {
     pub release: Found,
     rank: usize,
     awaited: Option<Merit>,
+    sure: bool,
     pub upstream: Arc<M>,
     pub spans: Arc<Spans>,
     pub info: MediaInfo,
@@ -2113,26 +2125,23 @@ struct Again<M> {
 }
 
 impl<M> Again<M> {
-    fn stays(&self, order: &Order, store: &Store, now: i64) -> String {
-        let outranked = order.unsettled(&[]).is_some_and(|best| best < self.limit);
-        self.opened.fallback.store(outranked, Ordering::Relaxed);
-        remember(store, &self.opened, now);
+    fn stays(&self, order: &Order, store: &Store, now: i64, sure: bool) -> String {
+        if sure {
+            let outranked = order.unsettled(&[]).is_some_and(|best| best < self.limit);
+            self.opened.fallback.store(outranked, Ordering::Relaxed);
+        }
+        remember(store, &self.opened, now, sure);
         NO_BETTER.to_owned()
     }
 }
 
-fn remember<M>(store: &Store, opened: &Opened<M>, now: i64) {
+fn remember<M>(store: &Store, opened: &Opened<M>, now: i64, sure: bool) {
     if opened.failed() {
         return;
     }
-    let waits = picked::save(
-        store,
-        opened.key,
-        opened.taste,
-        &opened.release,
-        now,
-        opened.is_fallback(),
-    );
+    let (key, taste) = (opened.key, opened.taste);
+    let fallback = opened.is_fallback() || (!sure && picked::waits(store, key, taste));
+    let waits = picked::save(store, key, taste, &opened.release, now, fallback);
     opened.fallback.store(waits, Ordering::Relaxed);
 }
 
@@ -2358,18 +2367,19 @@ async fn open_release<R: Releases>(
         preload,
     } = lineup;
     let searched = matches!(pick, Pick::Search(..));
-    let (ranked, carried) = match pick {
+    let (ranked, carried, sure) = match pick {
         Pick::Search(query, title) => {
-            let found = releases.find(query, title, taste, now).await;
+            let hits = releases.find(query, title, taste, now).await;
             timeline.mark("search");
-            let ranked = found
+            let ranked = hits
+                .releases
                 .into_iter()
                 .enumerate()
                 .map(|(rank, release)| Ranked { rank, release })
                 .collect();
-            (ranked, None)
+            (ranked, None, hits.complete)
         }
-        Pick::Known { releases, awaited } => (releases, awaited),
+        Pick::Known { releases, awaited } => (releases, awaited, false),
     };
     let candidates: Vec<Candidate> = ranked
         .into_iter()
@@ -2392,7 +2402,7 @@ async fn open_release<R: Releases>(
                 .map(merit)
             else {
                 opened.settle(now);
-                remember(&marks.0, &opened, now);
+                remember(&marks.0, &opened, now, false);
                 return Err("the search did not find the open release".to_owned());
             };
             Some(Again { opened, limit })
@@ -2583,6 +2593,7 @@ async fn open_release<R: Releases>(
                     key,
                     rank: candidate.rank,
                     awaited,
+                    sure,
                     release: Found {
                         preparing: false,
                         immediate: true,
@@ -2638,7 +2649,7 @@ async fn open_release<R: Releases>(
     if !order.held_back() {
         again.opened.settle(now);
     }
-    Err(again.stays(&order, &marks.0, now))
+    Err(again.stays(&order, &marks.0, now, sure))
 }
 
 struct Opener<R> {
@@ -3071,7 +3082,7 @@ impl<R: Releases> Playback<R> {
 
     fn taken(&self, opened: Arc<Opened<R::Media>>, now: i64) -> Arc<Opened<R::Media>> {
         if opened.claim() {
-            remember(&self.store, &opened, now);
+            remember(&self.store, &opened, now, opened.sure);
         }
         opened.settle(now);
         self.add_better(&opened, now);
@@ -3335,7 +3346,7 @@ impl<R: Releases> Playback<R> {
             let mut flight = self.checks.renew(key.clone(), usable, async move {
                 let found = work.await?;
                 if !(preload && found.is_fallback()) {
-                    remember(&store, &found, now);
+                    remember(&store, &found, now, found.sure);
                 }
                 Ok(found)
             });
@@ -3383,7 +3394,7 @@ impl<R: Releases> Playback<R> {
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
             let opened = work.await?;
             if !(preload && opened.is_fallback()) {
-                remember(&store, &opened, now);
+                remember(&store, &opened, now, opened.sure);
             }
             Ok(opened)
         });
