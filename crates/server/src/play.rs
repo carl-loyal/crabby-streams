@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
 const MAX_SESSIONS: usize = 64;
 const MAX_OPENED: usize = 16;
+const MAX_STREAMED_ITEMS: usize = 64;
 const MAX_LEASE_INTERVAL_SECONDS: u64 = 10 * 60;
 const LEASES_PER_IDLE_TIME: u64 = 4;
 const LEASE_INTERVAL_SECONDS: i64 = {
@@ -560,7 +561,6 @@ pub struct Opened<M> {
     fallback: AtomicBool,
     settled: AtomicI64,
     previewed: AtomicI64,
-    streamed: AtomicI64,
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
@@ -698,22 +698,6 @@ impl<M> Opened<M> {
         self.settled.store(settled, Ordering::Relaxed);
         let previewed = previous.previewed.load(Ordering::Relaxed);
         self.previewed.store(previewed, Ordering::Relaxed);
-        let streamed = previous.streamed.load(Ordering::Relaxed);
-        self.streamed.store(streamed, Ordering::Relaxed);
-    }
-
-    fn stream(&self, now: i64) {
-        self.streamed.fetch_max(now, Ordering::Relaxed);
-    }
-
-    fn streams(&self, now: i64) -> bool {
-        now.saturating_sub(self.streamed.load(Ordering::Relaxed)) < OPEN_LIFETIME_SECONDS
-    }
-
-    #[cfg(test)]
-    pub fn pause_stream(&self) {
-        self.streamed
-            .fetch_sub(OPEN_LIFETIME_SECONDS, Ordering::Relaxed);
     }
 
     fn rested(&self, now: i64) -> bool {
@@ -1364,6 +1348,28 @@ impl<M> Sessions<M> {
 
 type OpenKey = (ItemKey, Taste);
 
+#[derive(Default)]
+struct Streamed {
+    running: AtomicUsize,
+    ended: AtomicI64,
+}
+
+impl Streamed {
+    fn lasts(&self, now: i64) -> bool {
+        self.running.load(Ordering::SeqCst) > 0
+            || now.saturating_sub(self.ended.load(Ordering::SeqCst)) < OPEN_LIFETIME_SECONDS
+    }
+}
+
+pub struct Streaming(Arc<Streamed>);
+
+impl Drop for Streaming {
+    fn drop(&mut self) {
+        self.0.ended.fetch_max(crate::web::now(), Ordering::SeqCst);
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CheckKey {
     open: OpenKey,
@@ -1389,6 +1395,7 @@ pub struct Playback<R: Releases> {
     opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     preloaded: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     checks: Flights<CheckKey, Arc<Opened<R::Media>>, String>,
+    streamed: Mutex<HashMap<OpenKey, Arc<Streamed>>>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
@@ -2631,7 +2638,6 @@ async fn open_release<R: Releases>(
                     fallback: AtomicBool::new(awaited.is_some_and(|best| best < reached)),
                     settled: AtomicI64::new(now),
                     previewed: AtomicI64::new(0),
-                    streamed: AtomicI64::new(0),
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
@@ -2805,6 +2811,7 @@ impl<R: Releases> Playback<R> {
             opened: Flights::new(MAX_OPENED),
             preloaded: Flights::new(MAX_PRELOADS),
             checks: Flights::new(MAX_CHECKS),
+            streamed: Mutex::new(HashMap::new()),
             sessions: Mutex::new(Sessions {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -2831,6 +2838,13 @@ impl<R: Releases> Playback<R> {
     #[cfg(test)]
     pub fn looks(&self) -> usize {
         self.checks.len()
+    }
+
+    #[cfg(test)]
+    pub fn pause_streams(&self, key: ItemKey, taste: Taste) {
+        if let Some(item) = lock(&self.streamed).get(&(key, taste)) {
+            item.ended.store(0, Ordering::SeqCst);
+        }
     }
 
     pub fn preload<S: Source + 'static>(
@@ -3008,12 +3022,29 @@ impl<R: Releases> Playback<R> {
         key: ItemKey,
         taste: Taste,
         now: i64,
-    ) -> Result<Arc<Opened<R::Media>>, String> {
+    ) -> Result<(Arc<Opened<R::Media>>, Streaming), String> {
         let opened = self
             .open_as(meta, key, taste, now, Purpose::Continue)
             .await?;
-        opened.stream(now);
-        Ok(self.taken(opened, now))
+        let streaming = self.streaming((key, taste), now);
+        let shared = self.opened.get(&(key, taste)).and_then(finished);
+        Ok((self.taken(shared.unwrap_or(opened), now), streaming))
+    }
+
+    fn streaming(&self, key: OpenKey, now: i64) -> Streaming {
+        let mut streamed = lock(&self.streamed);
+        if streamed.len() >= MAX_STREAMED_ITEMS {
+            streamed.retain(|_, item| item.lasts(now));
+        }
+        let item = Arc::clone(streamed.entry(key).or_default());
+        item.running.fetch_add(1, Ordering::SeqCst);
+        Streaming(item)
+    }
+
+    fn streams(&self, key: OpenKey, now: i64) -> bool {
+        lock(&self.streamed)
+            .get(&key)
+            .is_some_and(|item| item.lasts(now))
     }
 
     pub async fn resume(
@@ -3108,7 +3139,7 @@ impl<R: Releases> Playback<R> {
     }
 
     fn in_use(&self, opened: &Opened<R::Media>, now: i64) -> bool {
-        opened.streams(now)
+        self.streams((opened.key, opened.taste), now)
             || lock(&self.sessions)
                 .entries
                 .values()
@@ -3180,9 +3211,10 @@ impl<R: Releases> Playback<R> {
                     releases: previous.candidates.clone(),
                     awaited: previous.awaited(),
                 };
-                return self.start_open(lineup, known, now).await;
+                return self.start_open(lineup, known, None, now).await;
             }
-            if !previous.failed() && previous.recent(now) && !chosen {
+            let lasting = previous.recent(now) || self.streams(flight_key, now);
+            if !previous.failed() && lasting && !chosen {
                 let mut known = Vec::with_capacity(previous.candidates.len() + 1);
                 known.push(previous.ranked());
                 known.extend(previous.candidates.iter().cloned());
@@ -3190,8 +3222,7 @@ impl<R: Releases> Playback<R> {
                     releases: known,
                     awaited: previous.awaited(),
                 };
-                let opened = self.start_open(lineup, known, now).await?;
-                opened.follow(&previous);
+                let opened = self.start_open(lineup, known, Some(previous), now).await?;
                 let opened = self.checked(meta, opened, now, purpose).await;
                 opened.touch(now);
                 return Ok(opened);
@@ -3206,7 +3237,7 @@ impl<R: Releases> Playback<R> {
                 releases: vec![Ranked::first(found)],
                 awaited: None,
             };
-            match self.start_open(lineup.clone(), saved, now).await {
+            match self.start_open(lineup.clone(), saved, None, now).await {
                 Ok(opened) => return Ok(opened),
                 Err(error) => eprintln!(
                     "{}: the saved release of {} does not open, so a search starts: {error}",
@@ -3215,8 +3246,8 @@ impl<R: Releases> Playback<R> {
                 ),
             }
         }
-        self.start_open(lineup, Pick::Search(target.query, target.title), now)
-            .await
+        let search = Pick::Search(target.query, target.title);
+        self.start_open(lineup, search, None, now).await
     }
 
     async fn checked<S: Source>(
@@ -3241,11 +3272,7 @@ impl<R: Releases> Playback<R> {
             return kept;
         }
         match self.check(meta, &kept, &look, now).await {
-            Ok(_) if self.in_use(&kept, now) => kept,
-            Ok(found) => {
-                self.checks.cancel(&look);
-                self.replaced(&kept, found, now)
-            }
+            Ok(found) => self.replaced(&kept, found, now),
             Err(error) => {
                 eprintln!(
                     "{}: the release {} stays open: {error}",
@@ -3304,9 +3331,6 @@ impl<R: Releases> Playback<R> {
         if purpose == Purpose::Preload {
             return Some(found);
         }
-        for key in &keys {
-            self.checks.cancel(key);
-        }
         Some(self.replaced(kept, found, now))
     }
 
@@ -3316,21 +3340,24 @@ impl<R: Releases> Playback<R> {
         found: Arc<Opened<R::Media>>,
         now: i64,
     ) -> Arc<Opened<R::Media>> {
-        eprintln!(
-            "{}: the release {} replaces the release {}",
-            crate::NAME,
-            found.release.title,
-            kept.release.title
-        );
-        let current =
-            |known: &Arc<Opened<R::Media>>| known.usable(now) && !Arc::ptr_eq(known, kept);
-        let swapped = self
-            .opened
-            .put((kept.key, kept.taste), current, Arc::clone(&found));
-        match swapped.peek() {
-            Some(Ok(known)) => known,
-            _ => found,
+        let key = (kept.key, kept.taste);
+        let stays = |known: &Arc<Opened<R::Media>>| {
+            known.usable(now) && (!Arc::ptr_eq(known, kept) || self.streams(key, now))
+        };
+        let shared = self.opened.put(key, stays, Arc::clone(&found));
+        let opened = shared.peek().and_then(Result::ok).unwrap_or(found);
+        if !Arc::ptr_eq(&opened, kept) {
+            for check in check_keys(kept) {
+                self.checks.cancel(&check);
+            }
+            eprintln!(
+                "{}: the release {} replaces the release {}",
+                crate::NAME,
+                opened.release.title,
+                kept.release.title
+            );
         }
+        opened
     }
 
     async fn check<S: Source>(
@@ -3381,9 +3408,10 @@ impl<R: Releases> Playback<R> {
         &self,
         lineup: Lineup,
         pick: Pick,
+        previous: Option<Arc<Opened<R::Media>>>,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
-        let opened = self.fly(lineup, pick, now).await?;
+        let opened = self.fly(lineup, pick, previous, now).await?;
         opened.touch(now);
         Ok(opened)
     }
@@ -3392,6 +3420,7 @@ impl<R: Releases> Playback<R> {
         &self,
         lineup: Lineup,
         pick: Pick,
+        previous: Option<Arc<Opened<R::Media>>>,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (lineup.key, lineup.taste);
@@ -3405,6 +3434,9 @@ impl<R: Releases> Playback<R> {
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
             let opened = work.await?;
+            if let Some(previous) = &previous {
+                opened.follow(previous);
+            }
             if !(preload && opened.is_fallback()) {
                 remember(&store, &opened, now, opened.sure);
             }

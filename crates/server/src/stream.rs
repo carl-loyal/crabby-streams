@@ -17,11 +17,12 @@ use crabby_pipeline::{Feed, Upstream};
 use crate::app::{App, Backend, Viewer};
 use crate::external;
 use crate::items;
-use crate::play::{Opened, Play};
+use crate::play::{Opened, Play, Streaming};
 use crate::playback;
 use crate::web;
 
 type Media<B> = <<B as Backend>::Releases as crate::play::Releases>::Media;
+type Served<B> = (Arc<Opened<Media<B>>>, Option<Streaming>);
 
 const SESSION_KEY: &str = "playsessionid";
 const PLAYLIST_TYPE: &str = "application/vnd.apple.mpegurl";
@@ -123,32 +124,45 @@ async fn opened<B: Backend>(
     viewer: &Viewer,
     key: ItemKey,
     uri: &Uri,
-) -> Result<Arc<Opened<Media<B>>>, StatusCode> {
+) -> Result<Served<B>, StatusCode> {
     let now = web::now();
     let query = web::query(uri);
     if let Some(play) = own_session(app, viewer, key, &query) {
         if !play.opened.expired() {
-            return Ok(Arc::clone(&play.opened));
+            return Ok((Arc::clone(&play.opened), None));
         }
-        return resumed(app, &play, now).await;
+        return Ok((resumed(app, &play, now).await?, None));
     }
     if let Some(play) = app.play.latest(viewer.user.id, key) {
         if play.opened.fresh(now) {
             app.play.used(&play, now);
-            return Ok(Arc::clone(&play.opened));
+            return Ok((Arc::clone(&play.opened), None));
         }
-        return resumed(app, &play, now).await;
+        return Ok((resumed(app, &play, now).await?, None));
     }
     if !visible(app, viewer, key, now).await {
         return Err(StatusCode::NOT_FOUND);
     }
-    app.play
-        .open(&app.meta, key, viewer.taste(), now)
-        .await
-        .map_err(|error| {
+    match app.play.open(&app.meta, key, viewer.taste(), now).await {
+        Ok((opened, streaming)) => Ok((opened, Some(streaming))),
+        Err(error) => {
             eprintln!("{}: the item cannot be opened: {error}", crate::NAME);
-            StatusCode::NOT_FOUND
-        })
+            Err(StatusCode::NOT_FOUND)
+        }
+    }
+}
+
+struct Held<S> {
+    feed: S,
+    _streaming: Option<Streaming>,
+}
+
+impl<S: futures_core::Stream + Unpin> futures_core::Stream for Held<S> {
+    type Item = S::Item;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.feed).poll_next(context)
+    }
 }
 
 async fn session<B: Backend>(
@@ -271,8 +285,8 @@ pub async fn direct<B: Backend>(
     let Some(key) = playable(param(&params, "s2")) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let opened = match opened(&app, &viewer, key, &uri).await {
-        Ok(opened) => opened,
+    let (opened, streaming) = match opened(&app, &viewer, key, &uri).await {
+        Ok(served) => served,
         Err(status) => return status.into_response(),
     };
     let size = opened.upstream.size();
@@ -292,16 +306,18 @@ pub async fn direct<B: Backend>(
     } else {
         let playback = Arc::clone(&app.play);
         let failed = Arc::clone(&opened);
-        Body::from_stream(
-            Feed::start(
-                Arc::clone(&opened.upstream),
-                Some(Arc::clone(&opened.spans)),
-                start,
-                end,
-                media::READ_AHEAD_BYTES,
-            )
-            .on_failure(move |error| playback.note(&failed, error)),
+        let feed = Feed::start(
+            Arc::clone(&opened.upstream),
+            Some(Arc::clone(&opened.spans)),
+            start,
+            end,
+            media::READ_AHEAD_BYTES,
         )
+        .on_failure(move |error| playback.note(&failed, error));
+        Body::from_stream(Held {
+            feed,
+            _streaming: streaming,
+        })
     };
     let mut response = Response::new(body);
     *response.status_mut() = status;
@@ -468,8 +484,8 @@ pub async fn subtitle<B: Backend>(
     ) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let opened = match opened(&app, &viewer, key, &uri).await {
-        Ok(opened) => opened,
+    let (opened, _streaming) = match opened(&app, &viewer, key, &uri).await {
+        Ok(served) => served,
         Err(status) => return status.into_response(),
     };
     if index == external::index(&opened.info) {
@@ -559,8 +575,8 @@ pub async fn attachment<B: Backend>(
     let Some(index) = param(&params, "s5").and_then(|index| index.parse::<usize>().ok()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let opened = match opened(&app, &viewer, key, &uri).await {
-        Ok(opened) => opened,
+    let (opened, _streaming) = match opened(&app, &viewer, key, &uri).await {
+        Ok(served) => served,
         Err(status) => return status.into_response(),
     };
     let Some(kind) = opened
