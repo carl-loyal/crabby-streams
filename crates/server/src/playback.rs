@@ -692,7 +692,7 @@ pub async fn playback_info<B: Backend>(
             .and_then(|_| app.subtitles.begin(&app.meta, key, viewer.language, now))
     };
     let mut search = saved.is_none().then(begin).flatten();
-    let opened = match app.play.open(&app.meta, key, viewer.taste(), now).await {
+    let opened = match app.play.start(&app.meta, key, viewer.taste(), now).await {
         Ok(opened) => opened,
         Err(error) => {
             eprintln!("{}: the item cannot be played: {error}", crate::NAME);

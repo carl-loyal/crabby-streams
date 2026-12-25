@@ -59,6 +59,10 @@ pub(crate) const SEARCH_LANGUAGE: Language = Language::En;
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 const SPARE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OPEN_LIFETIME_SECONDS: i64 = 30 * 60;
+const FALLBACK_REST_SECONDS: i64 = 30;
+const CHECK_LIMIT: Duration = Duration::from_secs(5);
+const SLOW_CHECK: &str = "the check for a better release took too long";
+const NO_BETTER: &str = "no better release can start now";
 const LINK_MARGIN_SECONDS: i64 = 5 * 60;
 const SEARCH_ALLOWANCE: Duration = Duration::from_secs(120);
 const MAX_USER_SESSIONS: usize = 16;
@@ -81,6 +85,7 @@ const IDLE_TRANSCODE_SECONDS: i64 = 120;
 const PERMIT_WAIT: Duration = Duration::from_secs(20);
 const INIT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_PRELOADS: usize = 4;
+const MAX_CHECKS: usize = 4;
 const PRELOAD_HOLD: Duration = SPARE_LIMIT;
 const CHANGED_SIZE: &str = "the stored release has a new size";
 const OPEN_STOPPED: &str = "the open stopped";
@@ -477,6 +482,20 @@ struct Lineup {
     preload: bool,
 }
 
+impl Lineup {
+    fn of((key, taste): OpenKey, target: &Target, preload: bool) -> Self {
+        Self {
+            key,
+            taste,
+            wanted: target.title.wanted,
+            anime: target.title.anime,
+            original_language: Some(target.original_language.clone())
+                .filter(|code| !code.is_empty()),
+            preload,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Ranked {
     pub(crate) rank: usize,
@@ -487,6 +506,13 @@ impl Ranked {
     fn first(release: Found) -> Self {
         Self { rank: 0, release }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Start,
+    Continue,
+    Preload,
 }
 
 #[derive(Clone)]
@@ -511,7 +537,8 @@ pub struct Opened<M> {
     wanted: Wanted,
     pub(crate) candidates: Vec<Ranked>,
     better: Mutex<Option<Found>>,
-    fallback: bool,
+    fallback: AtomicBool,
+    settled: AtomicI64,
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
@@ -618,6 +645,24 @@ impl<M> Opened<M> {
             rank: self.rank,
             release: self.release.clone(),
         }
+    }
+
+    pub(crate) fn is_fallback(&self) -> bool {
+        self.fallback.load(Ordering::Relaxed)
+    }
+
+    fn settle(&self, now: i64) {
+        self.settled.fetch_max(now, Ordering::Relaxed);
+    }
+
+    fn rested(&self, now: i64) -> bool {
+        now.saturating_sub(self.settled.load(Ordering::Relaxed)) >= FALLBACK_REST_SECONDS
+    }
+
+    #[cfg(test)]
+    pub fn rest(&self) {
+        self.settled
+            .fetch_sub(FALLBACK_REST_SECONDS, Ordering::Relaxed);
     }
 
     fn lineup(&self) -> Lineup {
@@ -1227,6 +1272,7 @@ impl<M> Sessions<M> {
 }
 
 type OpenKey = (ItemKey, Taste);
+type CheckKey = (OpenKey, Identity);
 pub type Preloading<M> = oneshot::Receiver<Arc<Opened<M>>>;
 
 enum Launch {
@@ -1244,10 +1290,12 @@ pub struct Playback<R: Releases> {
     reports: Mutex<()>,
     opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     preloaded: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
+    checks: Flights<CheckKey, Arc<Opened<R::Media>>, String>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
     head_start: Duration,
+    check_limit: Duration,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1986,10 +2034,47 @@ fn merit(candidate: &Candidate) -> (bool, usize) {
     (candidate.release.format_score < 0, candidate.rank)
 }
 
-fn waits_ahead(waiting: &Candidate, opened: &Candidate) -> bool {
-    !waiting.marked
-        && !waiting.release.immediate
-        && (opened.marked || merit(waiting) < merit(opened))
+#[derive(Clone, Copy)]
+struct Standing {
+    marked: bool,
+    merit: (bool, usize),
+}
+
+impl Standing {
+    fn of(candidate: &Candidate) -> Self {
+        Self {
+            marked: candidate.marked,
+            merit: merit(candidate),
+        }
+    }
+}
+
+fn ahead(candidate: &Candidate, opened: Standing) -> bool {
+    !candidate.marked && (opened.marked || merit(candidate) < opened.merit)
+}
+
+fn waits_ahead(waiting: &Candidate, opened: Standing) -> bool {
+    !waiting.release.immediate && ahead(waiting, opened)
+}
+
+struct Again<M> {
+    opened: Arc<Opened<M>>,
+    standing: Standing,
+}
+
+impl<M> Again<M> {
+    fn stays(&self, order: &Order, running: &[Running], store: &Store, now: i64) -> String {
+        let fallback = order.waits_for_better(self.standing, running);
+        self.opened.fallback.store(fallback, Ordering::Relaxed);
+        remember(store, &self.opened, now);
+        NO_BETTER.to_owned()
+    }
+}
+
+fn remember<M>(store: &Store, opened: &Opened<M>, now: i64) {
+    if !opened.is_fallback() {
+        picked::save(store, opened.key, opened.taste, &opened.release, now);
+    }
 }
 
 struct Order {
@@ -2128,7 +2213,7 @@ impl Order {
         }
     }
 
-    fn waits_for_better(&self, opened: &Candidate, running: &[Running]) -> bool {
+    fn waits_for_better(&self, opened: Standing, running: &[Running]) -> bool {
         self.left
             .iter()
             .chain(&self.queue)
@@ -2145,15 +2230,25 @@ impl Order {
     }
 }
 
-async fn open_release<R: Releases>(
+struct Stores<R> {
     releases: Arc<R>,
     marks: Marks,
     probes: Arc<Probes>,
+}
+
+async fn open_release<R: Releases>(
+    stores: Stores<R>,
     lineup: Lineup,
     pick: Pick,
     now: i64,
     head_start: Duration,
+    again: Option<Arc<Opened<R::Media>>>,
 ) -> Result<Arc<Opened<R::Media>>, String> {
+    let Stores {
+        releases,
+        marks,
+        probes,
+    } = stores;
     let timeline = Arc::new(Timeline::new());
     let Lineup {
         key,
@@ -2189,6 +2284,19 @@ async fn open_release<R: Releases>(
     if !preload && let Some(better) = &better {
         releases.touch(better, now);
     }
+    let again = match again {
+        Some(opened) => {
+            let Some(standing) = candidates
+                .iter()
+                .find(|candidate| candidate.release.identity == opened.release.identity)
+                .map(Standing::of)
+            else {
+                return Err("the search did not find the open release".to_owned());
+            };
+            Some(Again { opened, standing })
+        }
+        None => None,
+    };
     let mut order = Order::new(candidates, searched, preload);
     if order.queue.is_empty() {
         return Err("no release was found".to_owned());
@@ -2217,7 +2325,15 @@ async fn open_release<R: Releases>(
             if order.attempts >= MAX_ATTEMPTS {
                 break;
             }
-            match order.next() {
+            let candidate = order.next();
+            if let Some(again) = &again
+                && !candidate
+                    .as_ref()
+                    .is_some_and(|candidate| ahead(candidate, again.standing))
+            {
+                return Err(again.stays(&order, &running, &marks.0, now));
+            }
+            match candidate {
                 Some(candidate) => {
                     running.push(opener.launch(&mut flight, candidate));
                     next_start = Instant::now() + head_start;
@@ -2247,6 +2363,11 @@ async fn open_release<R: Releases>(
                         Beside::Slow => true,
                     };
                     if slow && let Some(candidate) = order.next() {
+                        if let Some(again) = &again
+                            && !ahead(&candidate, again.standing)
+                        {
+                            return Err(again.stays(&order, &running, &marks.0, now));
+                        }
                         eprintln!(
                             "{}: a release is slow to open, so the next one opens too",
                             crate::NAME
@@ -2341,7 +2462,7 @@ async fn open_release<R: Releases>(
                     cues,
                     ..
                 } = probed;
-                let fallback = order.waits_for_better(&candidate, &running);
+                let fallback = order.waits_for_better(Standing::of(&candidate), &running);
                 let mut candidates = order.rest();
                 candidates.extend(running.drain(..).map(|entry| entry.candidate.ranked()));
                 return Ok(Arc::new(Opened {
@@ -2364,7 +2485,8 @@ async fn open_release<R: Releases>(
                     wanted,
                     candidates,
                     better: Mutex::new(better.filter(|_| preload)),
-                    fallback,
+                    fallback: AtomicBool::new(fallback),
+                    settled: AtomicI64::new(now),
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
@@ -2518,6 +2640,7 @@ impl<R: Releases> Playback<R> {
             reports: Mutex::new(()),
             opened: Flights::new(MAX_OPENED),
             preloaded: Flights::new(MAX_PRELOADS),
+            checks: Flights::new(MAX_CHECKS),
             sessions: Mutex::new(Sessions {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -2525,7 +2648,14 @@ impl<R: Releases> Playback<R> {
             transcoders: Transcoders::default(),
             preloads: Arc::new(Semaphore::new(MAX_PRELOADS)),
             head_start: PREPARE_HEAD_START,
+            check_limit: CHECK_LIMIT,
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_check_limit(mut self, check_limit: Duration) -> Self {
+        self.check_limit = check_limit;
+        self
     }
 
     #[cfg(test)]
@@ -2555,9 +2685,11 @@ impl<R: Releases> Playback<R> {
         let meta = Arc::clone(meta);
         let (opened_now, receiver) = oneshot::channel();
         drop(tokio::spawn(async move {
-            let opened =
-                tokio::time::timeout(PRELOAD_HOLD, playback.open_as(&meta, key, taste, now, true))
-                    .await;
+            let opened = tokio::time::timeout(
+                PRELOAD_HOLD,
+                playback.open_as(&meta, key, taste, now, Purpose::Preload),
+            )
+            .await;
             drop(permit);
             let failed = match opened {
                 Ok(Ok(opened)) => {
@@ -2606,6 +2738,11 @@ impl<R: Releases> Playback<R> {
             sessions.order.retain(|known| known != id);
             sessions.entries.remove(id)
         };
+        if let Some(play) = &ended {
+            let now = crate::web::now();
+            play.opened.settle(now);
+            play.active().settle(now);
+        }
         drop(ended);
         let mut ended = lock(&self.ended);
         if ended.len() >= MAX_ENDED_SESSIONS {
@@ -2694,6 +2831,17 @@ impl<R: Releases> Playback<R> {
         lock(&self.reports)
     }
 
+    pub async fn start<S: Source>(
+        &self,
+        meta: &Meta<S>,
+        key: ItemKey,
+        taste: Taste,
+        now: i64,
+    ) -> Result<Arc<Opened<R::Media>>, String> {
+        let opened = self.open_as(meta, key, taste, now, Purpose::Start).await?;
+        Ok(self.taken(opened, now))
+    }
+
     pub async fn open<S: Source>(
         &self,
         meta: &Meta<S>,
@@ -2701,10 +2849,40 @@ impl<R: Releases> Playback<R> {
         taste: Taste,
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
-        let opened = self.open_as(meta, key, taste, now, false).await?;
+        let opened = self
+            .open_as(meta, key, taste, now, Purpose::Continue)
+            .await?;
+        Ok(self.taken(opened, now))
+    }
+
+    fn taken(&self, opened: Arc<Opened<R::Media>>, now: i64) -> Arc<Opened<R::Media>> {
         opened.claim();
+        opened.settle(now);
         self.add_better(&opened, now);
-        Ok(opened)
+        opened
+    }
+
+    fn stores(&self) -> Stores<R> {
+        Stores {
+            releases: Arc::clone(&self.releases),
+            marks: self.marks.clone(),
+            probes: Arc::clone(&self.probes),
+        }
+    }
+
+    fn in_use(&self, opened: &Opened<R::Media>) -> bool {
+        let plays: Vec<Arc<Play<R::Media>>> =
+            lock(&self.sessions).entries.values().cloned().collect();
+        let holds = |held: &Opened<R::Media>| {
+            held.key == opened.key && held.taste == opened.taste && same_file(held, opened)
+        };
+        plays
+            .iter()
+            .any(|play| holds(&play.opened) || holds(&play.active()))
+    }
+
+    fn due(&self, opened: &Opened<R::Media>, now: i64) -> bool {
+        opened.is_fallback() && opened.rested(now) && !self.in_use(opened)
     }
 
     fn add_better(&self, opened: &Opened<R::Media>, now: i64) {
@@ -2720,8 +2898,9 @@ impl<R: Releases> Playback<R> {
         key: ItemKey,
         taste: Taste,
         now: i64,
-        preload: bool,
+        purpose: Purpose,
     ) -> Result<Arc<Opened<R::Media>>, String> {
+        let preload = purpose == Purpose::Preload;
         let flight_key = (key, taste);
         let mut previous = None;
         if !preload && let Some(opened) = self.adopted(flight_key, now) {
@@ -2734,6 +2913,11 @@ impl<R: Releases> Playback<R> {
         if let Some(mut flight) = self.opened.get(&flight_key) {
             match tokio::time::timeout(open_wait(), flight.wait()).await {
                 Ok(Some(Ok(opened))) if opened.usable(now) => {
+                    let opened = if purpose == Purpose::Continue || !self.due(&opened, now) {
+                        opened
+                    } else {
+                        self.checked(meta, opened, now, purpose).await
+                    };
                     opened.touch(now);
                     return Ok(opened);
                 }
@@ -2766,14 +2950,7 @@ impl<R: Releases> Playback<R> {
         let target = target(meta, key, now)
             .await
             .ok_or_else(|| "the item is not known".to_owned())?;
-        let lineup = Lineup {
-            key,
-            taste,
-            wanted: target.title.wanted,
-            anime: target.title.anime,
-            original_language: Some(target.original_language).filter(|code| !code.is_empty()),
-            preload,
-        };
+        let lineup = Lineup::of(flight_key, &target, preload);
         if let Some(found) = self.usable_pick(key, taste, now) {
             match self
                 .start_open(lineup.clone(), Pick::Known(vec![Ranked::first(found)]), now)
@@ -2789,6 +2966,80 @@ impl<R: Releases> Playback<R> {
         }
         self.start_open(lineup, Pick::Search(target.query, target.title), now)
             .await
+    }
+
+    async fn checked<S: Source>(
+        &self,
+        meta: &Meta<S>,
+        kept: Arc<Opened<R::Media>>,
+        now: i64,
+        purpose: Purpose,
+    ) -> Arc<Opened<R::Media>> {
+        let flight_key = (kept.key, kept.taste);
+        let check_key = (flight_key, kept.release.identity.clone());
+        let found = match self.check(meta, &kept, &check_key, now).await {
+            Ok(found) => found,
+            Err(error) => {
+                eprintln!(
+                    "{}: the release {} stays open: {error}",
+                    crate::NAME,
+                    kept.release.title
+                );
+                kept.settle(now);
+                return kept;
+            }
+        };
+        if purpose == Purpose::Preload {
+            return found;
+        }
+        eprintln!(
+            "{}: the release {} replaces the release {}",
+            crate::NAME,
+            found.release.title,
+            kept.release.title
+        );
+        let ready = Arc::clone(&found);
+        let current =
+            |known: &Arc<Opened<R::Media>>| known.usable(now) && !Arc::ptr_eq(known, &kept);
+        let swapped = self
+            .opened
+            .renew(flight_key, current, async move { Ok(ready) });
+        self.checks.cancel(&check_key);
+        match swapped.peek() {
+            Some(Ok(known)) => known,
+            _ => found,
+        }
+    }
+
+    async fn check<S: Source>(
+        &self,
+        meta: &Meta<S>,
+        kept: &Arc<Opened<R::Media>>,
+        check_key: &CheckKey,
+        now: i64,
+    ) -> Result<Arc<Opened<R::Media>>, String> {
+        let target = target(meta, kept.key, now)
+            .await
+            .ok_or_else(|| "the item is not known".to_owned())?;
+        let work = open_release(
+            self.stores(),
+            Lineup::of(check_key.0, &target, false),
+            Pick::Search(target.query, target.title),
+            now,
+            self.head_start,
+            Some(Arc::clone(kept)),
+        );
+        let store = Arc::clone(&self.store);
+        let usable = |found: &Arc<Opened<R::Media>>| found.usable(now);
+        let mut flight = self.checks.renew(check_key.clone(), usable, async move {
+            let found = work.await?;
+            remember(&store, &found, now);
+            Ok(found)
+        });
+        tokio::time::timeout(self.check_limit, flight.wait())
+            .await
+            .map_err(|_| SLOW_CHECK.to_owned())?
+            .unwrap_or_else(|| Err(OPEN_STOPPED.to_owned()))
     }
 
     async fn start_open(
@@ -2814,21 +3065,11 @@ impl<R: Releases> Playback<R> {
         } else {
             &self.opened
         };
-        let work = open_release(
-            Arc::clone(&self.releases),
-            self.marks.clone(),
-            Arc::clone(&self.probes),
-            lineup,
-            pick,
-            now,
-            self.head_start,
-        );
+        let work = open_release(self.stores(), lineup, pick, now, self.head_start, None);
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
             let opened = work.await?;
-            if !opened.fallback {
-                picked::save(&store, opened.key, opened.taste, &opened.release, now);
-            }
+            remember(&store, &opened, now);
             Ok(opened)
         });
         tokio::time::timeout(open_wait(), flight.wait())
@@ -3009,13 +3250,12 @@ impl<R: Releases> Playback<R> {
             play.reopens.start(
                 flight_key,
                 open_release(
-                    Arc::clone(&self.releases),
-                    self.marks.clone(),
-                    Arc::clone(&self.probes),
+                    self.stores(),
                     active.lineup(),
                     Pick::Known(known),
                     now,
                     self.head_start,
+                    None,
                 ),
             )
         };
