@@ -2954,6 +2954,11 @@ impl<R: Releases> Playback<R> {
             .filter(|found| !self.marks.marked(key, found, now))
     }
 
+    fn kept_pick(&self, key: ItemKey, taste: Taste, now: i64) -> Option<Found> {
+        picked::kept(&self.store, key, taste, now)
+            .filter(|found| !self.marks.marked(key, found, now))
+    }
+
     pub fn saved_release(&self, key: ItemKey, taste: Taste, now: i64) -> Option<Identity> {
         self.usable_pick(key, taste, now)
             .map(|found| found.identity)
@@ -3232,7 +3237,12 @@ impl<R: Releases> Playback<R> {
             .await
             .ok_or_else(|| "the item is not known".to_owned())?;
         let lineup = Lineup::of(flight_key, &target, preload);
-        if let Some(found) = self.usable_pick(key, taste, now) {
+        let saved = if purpose == Purpose::Continue {
+            self.kept_pick(key, taste, now)
+        } else {
+            self.usable_pick(key, taste, now)
+        };
+        if let Some(found) = saved {
             let saved = Pick::Known {
                 releases: vec![Ranked::first(found)],
                 awaited: None,

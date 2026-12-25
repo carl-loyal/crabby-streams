@@ -91,9 +91,17 @@ fn decoded(data: &[u8]) -> Option<Pick> {
 }
 
 pub fn fresh(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Found> {
-    load(store, item, taste)
-        .filter(|pick| pick.waiting.is_none() && pick.found.cached && pick.valid(now))
+    usable(store, item, taste, now)
+        .filter(|pick| pick.waiting.is_none())
         .map(|pick| pick.found)
+}
+
+pub fn kept(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Found> {
+    usable(store, item, taste, now).map(|pick| pick.found)
+}
+
+fn usable(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Pick> {
+    load(store, item, taste).filter(|pick| pick.found.cached && pick.valid(now))
 }
 
 pub fn save(

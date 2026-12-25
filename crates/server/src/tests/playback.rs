@@ -2120,13 +2120,7 @@ async fn a_fallback_is_not_saved_as_the_chosen_release() {
     assert!(chosen(&client, movie).is_none());
     releases.better.store(false, Ordering::SeqCst);
     let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
-    let taste = Viewer::new(client.harness.user.clone()).taste();
-    let opened = restarted
-        .open(&client.harness.meta, movie, taste, web::now())
-        .await
-        .expect("an open")
-        .0;
-    assert_eq!(opened.release.title, WORKING);
+    assert_eq!(started(&restarted, &client, movie).await, WORKING);
     assert_eq!(releases.searched().len(), 2);
     assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
 }
@@ -3049,6 +3043,79 @@ async fn a_stream_without_a_session_keeps_its_file_when_its_link_ran_out_and_a_b
         assert_eq!(client.streams(movie).await.release.title, WORKING);
         assert_eq!(releases.searched().len(), 2);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_takes_the_waiting_release_again_after_a_restart() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let session = client.fallback(movie).await;
+    client.end(&session);
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+    releases.ready_better.store(true, Ordering::SeqCst);
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    let streamed = restarted
+        .open(&client.harness.meta, movie, client.taste(), web::now())
+        .await
+        .expect("an open")
+        .0;
+    assert_eq!(streamed.release.title, WORKING);
+    assert!(streamed.is_fallback());
+    assert_eq!(releases.searched().len(), 1);
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+    restarted.pause_streams(movie, client.taste());
+    streamed.rest();
+    assert_eq!(started(&restarted, &client, movie).await, BETTER);
+    assert_eq!(releases.searched().len(), 2);
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_view_searches_again_after_a_restart_when_a_release_waits() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let session = client.fallback(movie).await;
+    client.end(&session);
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+    releases.ready_better.store(true, Ordering::SeqCst);
+    let restarted = Arc::new(Playback::new(
+        Arc::clone(releases),
+        Arc::clone(&client.harness.store),
+    ));
+    let found = restarted
+        .preload(
+            &client.harness.meta,
+            movie,
+            client.taste(),
+            Keep::Memory(None),
+        )
+        .expect("a preload")
+        .await
+        .expect("a release");
+    assert_eq!(found.release.title, BETTER);
+    assert_eq!(releases.searched().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_does_not_take_a_waiting_release_that_has_a_failure_mark() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.spare.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let session = client.fallback(movie).await;
+    client.end(&session);
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+    give_mark(&client, movie, WORKING_HASH).await;
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&client.harness.store));
+    let streamed = restarted
+        .open(&client.harness.meta, movie, client.taste(), web::now())
+        .await
+        .expect("an open")
+        .0;
+    assert_eq!(streamed.release.title, SPARE);
+    assert_eq!(releases.searched().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
