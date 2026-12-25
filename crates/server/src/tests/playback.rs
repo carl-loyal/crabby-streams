@@ -6,7 +6,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use crabby_meta::{ItemKey, Mapping};
 use crabby_pipeline::{Sink, Upstream};
-use crabby_sources::{AniList, Found, Identity, InfoHash, Query, Taste, Title, Wanted};
+use crabby_sources::{AniList, Found, Identity, InfoHash, Patience, Query, Taste, Title, Wanted};
 use serde_json::{Value, json};
 
 use super::catalog::{ANIME_SHOW, ARRIVAL, ARRIVAL_MINUTES, BRAVE, COASTLINE, SKIP_INTRO};
@@ -16,7 +16,7 @@ use crate::external::External;
 use crate::items::{TICKS_PER_SECOND, id};
 use crate::media_cache::MediaCache;
 use crate::play::checked;
-use crate::play::{Lease, Opening, Playback, Refusal, Releases, anilist};
+use crate::play::{Lease, Opening, Playback, Refusal, Releases, anilist, refused};
 use crate::probes::{Probed, Probes};
 use crate::web;
 use crabby_subtitles::{
@@ -69,6 +69,15 @@ const SLOW_LINK_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SLOW_LINK_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 const SPARE: &str = "Spare.Release.2016.1080p.WEB-DL-GRP";
 const SPARE_HASH: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const PREPARING: &str = "Preparing.Release.2016.2160p.WEB-DL-GRP";
+const PREPARING_HASHES: [&str; 4] = [
+    "cccccccccccccccccccccccccccccccccccccccc",
+    "dddddddddddddddddddddddddddddddddddddddd",
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "ffffffffffffffffffffffffffffffffffffffff",
+];
+const PREPARE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+const ASKED_PREPARING: usize = 3;
 const LIMITED: &str = "Limited.Release.2016.1080p.WEB-DL-GRP";
 const LIMITED_HASHES: [&str; 3] = [
     "6666666666666666666666666666666666666666",
@@ -179,6 +188,11 @@ pub struct Clips {
     touched: Mutex<Vec<String>>,
     kept: Arc<Mutex<Vec<String>>>,
     forgotten: Mutex<Vec<String>>,
+    preparing: AtomicUsize,
+    unasked: AtomicBool,
+    stuck: AtomicBool,
+    slow_prepare: AtomicBool,
+    opened: Mutex<Vec<(String, Patience)>>,
 }
 
 impl Clips {
@@ -202,6 +216,10 @@ impl Clips {
 
     fn take_kept(&self) -> Vec<String> {
         std::mem::take(&mut *self.kept.lock().expect("the leases"))
+    }
+
+    fn opened(&self) -> Vec<(String, Patience)> {
+        self.opened.lock().expect("the opened releases").clone()
     }
 }
 
@@ -276,11 +294,44 @@ impl Releases for Clips {
             ranked.insert(0, found(SLOW_LINK, SLOW_LINK_HASH));
             ranked.push(found(SPARE, SPARE_HASH));
         }
+        let preparing = self.preparing.load(Ordering::SeqCst);
+        for hash in PREPARING_HASHES.iter().take(preparing) {
+            let mut release = found(PREPARING, hash);
+            release.cached = false;
+            release.immediate = !self.unasked.load(Ordering::SeqCst);
+            ranked.insert(0, release);
+        }
         ranked
     }
 
-    async fn open(&self, found: &Found, _: Wanted, _: i64) -> Result<Opening<Clip>, Refusal> {
+    async fn open(
+        &self,
+        found: &Found,
+        _: Wanted,
+        _: i64,
+        patience: Patience,
+    ) -> Result<Opening<Clip>, Refusal> {
         self.opens.fetch_add(1, Ordering::SeqCst);
+        self.opened
+            .lock()
+            .expect("the opened releases")
+            .push((found.title.clone(), patience));
+        if found.title == PREPARING {
+            if patience == Patience::Brief {
+                return Err(Refusal {
+                    reason: "TorBox repairs the release".to_owned(),
+                    dead: false,
+                    tried: true,
+                    preparing: true,
+                });
+            }
+            if self.stuck.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.slow_prepare.load(Ordering::SeqCst) {
+                tokio::time::sleep(PREPARE_DELAY).await;
+            }
+        }
         if found.title == STALLED {
             std::future::pending::<()>().await;
         }
@@ -296,6 +347,7 @@ impl Releases for Clips {
                 reason: "a dead link".to_owned(),
                 dead: true,
                 tried: true,
+                preparing: false,
             });
         }
         if found.title == LIMITED {
@@ -303,6 +355,7 @@ impl Releases for Clips {
                 reason: "the indexer limit is used".to_owned(),
                 dead: false,
                 tried: false,
+                preparing: false,
             });
         }
         let length = self.bytes().len();
@@ -1380,6 +1433,216 @@ async fn a_playback_does_not_prefer_a_fast_release_with_a_negative_score() {
             .lock()
             .expect("the touched releases")
             .is_empty()
+    );
+}
+
+fn expected(opens: &[(&str, Patience)]) -> Vec<(String, Patience)> {
+    opens
+        .iter()
+        .map(|(title, patience)| ((*title).to_owned(), *patience))
+        .collect()
+}
+
+fn candidates_of(client: &Client, session: &str) -> Vec<Found> {
+    client
+        .harness
+        .play
+        .session(session, client.harness.user.id, web::now())
+        .expect("the session")
+        .opened
+        .candidates
+        .clone()
+}
+
+#[test]
+fn a_release_that_torbox_prepares_is_refused_without_a_mark() {
+    for error in [
+        crabby_sources::Error::Repairing,
+        crabby_sources::Error::Preparing,
+    ] {
+        let refusal = refused(&error);
+        assert!(refusal.preparing, "{error}");
+        assert!(refusal.tried, "{error}");
+        assert!(!refusal.dead, "{error}");
+    }
+    let late = refused(&crabby_sources::Error::Timeout);
+    assert!(!late.preparing && late.tried && !late.dead);
+    let failed = refused(&crabby_sources::Error::Failed);
+    assert!(!failed.preparing && failed.tried && failed.dead);
+    let limited = refused(&crabby_sources::Error::Quota);
+    assert!(!limited.preparing && !limited.tried && !limited.dead);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn releases_that_torbox_prepares_do_not_use_the_attempts() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases
+        .preparing
+        .store(PREPARING_HASHES.len(), Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(
+        releases.opened(),
+        expected(&[
+            (PREPARING, Patience::Brief),
+            (PREPARING, Patience::Brief),
+            (PREPARING, Patience::Brief),
+            (BROKEN, Patience::Brief),
+            (WORKING, Patience::Brief),
+        ])
+    );
+    let candidates = candidates_of(&client, &session);
+    let (left, held) = candidates.split_at(1);
+    assert!(candidates.iter().all(|found| found.title == PREPARING));
+    assert!(left.iter().all(|found| found.immediate && !found.preparing));
+    assert_eq!(held.len(), ASKED_PREPARING);
+    assert!(held.iter().all(|found| !found.immediate && found.preparing));
+    tokio::time::sleep(POLL_PAUSE).await;
+    for hash in PREPARING_HASHES {
+        assert!(!client.marked(movie, hash));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playback_waits_for_a_prepared_release_before_it_takes_a_marked_one() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.preparing.store(1, Ordering::SeqCst);
+    releases.slow_prepare.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    client
+        .harness
+        .app()
+        .store()
+        .mark_failure(
+            &mark(movie, WORKING_HASH),
+            "a test",
+            web::now() + MARK_SECONDS,
+        )
+        .await
+        .expect("a failure mark");
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(PREPARING));
+    assert_eq!(
+        releases.opened(),
+        expected(&[
+            (PREPARING, Patience::Brief),
+            (BROKEN, Patience::Brief),
+            (PREPARING, Patience::Long),
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_was_not_asked_is_asked_before_the_open_waits_for_it() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.preparing.store(1, Ordering::SeqCst);
+    releases.unasked.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    client
+        .harness
+        .app()
+        .store()
+        .mark_failure(
+            &mark(movie, WORKING_HASH),
+            "a test",
+            web::now() + MARK_SECONDS,
+        )
+        .await
+        .expect("a failure mark");
+    let (_, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(PREPARING));
+    assert_eq!(
+        releases.opened(),
+        expected(&[
+            (BROKEN, Patience::Brief),
+            (PREPARING, Patience::Brief),
+            (PREPARING, Patience::Long),
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_release_gets_a_head_start_and_then_the_next_one_opens_too() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.preparing.store(1, Ordering::SeqCst);
+    releases.stuck.store(true, Ordering::SeqCst);
+    releases.uncached.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let started = std::time::Instant::now();
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert!(started.elapsed() >= super::HEAD_START);
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(
+        releases.opened(),
+        expected(&[
+            (PREPARING, Patience::Brief),
+            (BROKEN, Patience::Brief),
+            (PREPARING, Patience::Long),
+            (WORKING, Patience::Brief),
+        ])
+    );
+    let candidates = candidates_of(&client, &session);
+    let titles: Vec<&str> = candidates
+        .iter()
+        .map(|found| found.title.as_str())
+        .collect();
+    assert_eq!(titles, [PREPARING]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_with_a_negative_score_does_not_replace_a_prepared_one() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.preparing.store(1, Ordering::SeqCst);
+    releases.slow_prepare.store(true, Ordering::SeqCst);
+    releases.negative.store(true, Ordering::SeqCst);
+    let (_, source) = client
+        .session(ItemKey::Movie(ARRIVAL), &direct_profile())
+        .await;
+    assert_eq!(source["Name"], json!(PREPARING));
+    assert_eq!(
+        releases.opened(),
+        expected(&[(PREPARING, Patience::Brief), (PREPARING, Patience::Long)])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_torbox_prepares_is_not_asked_again_after_a_failure() {
+    let client = flaky_client().await;
+    let releases = &client.harness.releases;
+    releases.preparing.store(1, Ordering::SeqCst);
+    releases.uncached.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(FLAKY));
+    let candidates = candidates_of(&client, &session);
+    let titles: Vec<&str> = candidates
+        .iter()
+        .map(|found| found.title.as_str())
+        .collect();
+    assert_eq!(titles, [BROKEN, PREPARING, WORKING]);
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("the session");
+    client.harness.play.fail(&play.opened, "a test");
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 1);
+    assert_eq!(
+        releases.opened(),
+        expected(&[
+            (PREPARING, Patience::Brief),
+            (FLAKY, Patience::Brief),
+            (BROKEN, Patience::Brief),
+            (WORKING, Patience::Brief),
+        ])
     );
 }
 

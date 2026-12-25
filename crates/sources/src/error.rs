@@ -19,6 +19,7 @@ pub enum Error {
     Usenet(crabby_usenet::Error),
     Incomplete(usize),
     Repairing,
+    Preparing,
 }
 
 impl fmt::Display for Error {
@@ -43,6 +44,7 @@ impl fmt::Display for Error {
                 write!(formatter, "the news server does not have {count} articles")
             }
             Self::Repairing => formatter.write_str("TorBox repairs the release"),
+            Self::Preparing => formatter.write_str("TorBox prepares the release"),
         }
     }
 }

@@ -85,6 +85,12 @@ impl Listings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Patience {
+    Brief,
+    Long,
+}
+
 pub enum Resolved<C: Connect> {
     Link(Link),
     Direct(Direct<C>),
@@ -304,6 +310,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         found: &Found,
         wanted: Wanted,
         now: i64,
+        patience: Patience,
     ) -> Result<Resolved<C>, Error> {
         let key = (found.identity.clone(), wanted);
         if let Some(link) = self
@@ -315,32 +322,25 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                 .await?;
             return Ok(Resolved::Link(link));
         }
-        let (kind, id, wait) = match &found.identity {
-            Identity::Torrent(hash) => {
-                let wait = if found.cached {
-                    CACHED_WAIT
-                } else {
-                    torbox::UNCACHED_WAIT
-                };
-                (
-                    DownloadKind::Torrent,
-                    self.torrent(*hash, found.cached, now).await?,
-                    wait,
-                )
-            }
-            Identity::Nzb(identity) => match self.usenet(found, wanted, identity, now).await? {
-                Usenet::Direct(direct) => return Ok(Resolved::Direct(direct)),
-                Usenet::Download { id, cached } => {
-                    let wait = if cached {
-                        CACHED_WAIT
-                    } else {
-                        torbox::UNCACHED_WAIT
-                    };
-                    (DownloadKind::Usenet, id, wait)
+        let (kind, id, cached) = match &found.identity {
+            Identity::Torrent(hash) => (
+                DownloadKind::Torrent,
+                self.torrent(*hash, found.cached, now).await?,
+                found.cached,
+            ),
+            Identity::Nzb(identity) => {
+                match self.usenet(found, wanted, identity, now, patience).await? {
+                    Usenet::Direct(direct) => return Ok(Resolved::Direct(direct)),
+                    Usenet::Download { id, cached } => (DownloadKind::Usenet, id, cached),
                 }
-            },
+            }
         };
-        let download = self.ready(kind, id, wait).await?;
+        let (wait, late) = match (cached, patience) {
+            (true, _) => (CACHED_WAIT, Error::Timeout),
+            (false, Patience::Long) => (torbox::UNCACHED_WAIT, Error::Timeout),
+            (false, Patience::Brief) => (Duration::ZERO, Error::Preparing),
+        };
+        let download = self.ready(kind, id, wait, late).await?;
         let file = pick(&download.files, wanted, found.filename.as_deref()).ok_or(Error::NoFile)?;
         let url = self
             .torbox
@@ -540,10 +540,11 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         wanted: Wanted,
         identity: &str,
         now: i64,
+        patience: Patience,
     ) -> Result<Usenet<C>, Error> {
         let stored = self.added_usenet(identity).await?;
         if let Some((id, settled)) = stored
-            && (settled || self.direct.is_none())
+            && (settled || self.direct.is_none() || patience == Patience::Long)
         {
             return Ok(Usenet::Download { id, cached: false });
         }
@@ -567,8 +568,11 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                     if !repairable(pool, &nzb).await {
                         return Err(error);
                     }
-                    self.create_usenet(found, identity, nzb, false, now).await?;
-                    return Err(Error::Repairing);
+                    let id = self.create_usenet(found, identity, nzb, false, now).await?;
+                    return match patience {
+                        Patience::Brief => Err(Error::Repairing),
+                        Patience::Long => Ok(Usenet::Download { id, cached: false }),
+                    };
                 }
                 Err(_) => {}
             }
@@ -591,7 +595,13 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                 .is_ok_and(|cached| keys.iter().any(|key| cached.contains(key)))
     }
 
-    async fn ready(&self, kind: DownloadKind, id: i64, wait: Duration) -> Result<Download, Error> {
+    async fn ready(
+        &self,
+        kind: DownloadKind,
+        id: i64,
+        wait: Duration,
+        late: Error,
+    ) -> Result<Download, Error> {
         if let Some(listed) = self.fresh_listing(kind).and_then(|downloads| {
             downloads
                 .iter()
@@ -619,7 +629,7 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                 }
             }
             if Instant::now() + self.poll > until {
-                return Err(Error::Timeout);
+                return Err(late);
             }
             sleep(self.poll).await;
         }

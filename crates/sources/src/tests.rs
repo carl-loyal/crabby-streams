@@ -881,6 +881,7 @@ async fn a_finished_download_without_files_is_still_processing() {
             &found("Show.S01", Identity::Torrent(hash())),
             episode(),
             NOW,
+            Patience::Long,
         )
         .await
         .expect("a link")
@@ -902,7 +903,7 @@ async fn a_torrent_is_added_waited_for_and_linked() {
         ..found("Show.S01.1080p", Identity::Torrent(hash()))
     };
     let link = resolver
-        .resolve(&release, episode(), NOW)
+        .resolve(&release, episode(), NOW, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -920,7 +921,7 @@ async fn a_torrent_is_added_waited_for_and_linked() {
     assert_eq!(requests[0].route, Route::TorBoxToken);
     assert_eq!(parameter(&requests[0], "torrent_id"), Some("77"));
     let again = resolver
-        .resolve(&release, episode(), NOW + 60)
+        .resolve(&release, episode(), NOW + 60, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -968,7 +969,7 @@ async fn a_link_is_reused_while_an_hour_and_a_half_of_its_three_hours_remain() {
         let release = &release;
         async move {
             resolver
-                .resolve(release, episode(), now)
+                .resolve(release, episode(), now, Patience::Long)
                 .await
                 .expect("a link")
                 .into_link()
@@ -1018,7 +1019,7 @@ async fn an_owned_torrent_is_reused_and_kept() {
     assert!(releases[0].cached);
     assert!(!releases[1].cached);
     let link = resolver
-        .resolve(&releases[0], Wanted::Movie, NOW)
+        .resolve(&releases[0], Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -1082,7 +1083,7 @@ async fn a_removed_download_is_not_found_in_the_known_list() {
     resolver.mark_cached(&mut releases).await.expect("marked");
     assert_eq!(resolver.remove_idle(NOW).await, Ok(1));
     let link = resolver
-        .resolve(&releases[0], Wanted::Movie, NOW)
+        .resolve(&releases[0], Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -1116,7 +1117,7 @@ async fn an_old_download_list_is_read_again() {
     resolver.mark_cached(&mut releases).await.expect("marked");
     tokio::time::advance(Duration::from_secs(31)).await;
     resolver
-        .resolve(&releases[0], Wanted::Movie, NOW)
+        .resolve(&releases[0], Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a link");
     assert_eq!(mock.count("torrents/mylist"), 2);
@@ -1141,7 +1142,7 @@ async fn a_failed_torrent_of_the_user_is_not_removed() {
     let release = found("Show", Identity::Torrent(hash()));
     assert_eq!(
         resolver
-            .resolve(&release, Wanted::Movie, NOW)
+            .resolve(&release, Wanted::Movie, NOW, Patience::Long)
             .await
             .expect_err("a failed torrent"),
         Error::Failed
@@ -1185,7 +1186,7 @@ async fn a_failed_download_is_removed_and_reported() {
     };
     assert_eq!(
         resolver
-            .resolve(&release, Wanted::Movie, NOW)
+            .resolve(&release, Wanted::Movie, NOW, Patience::Long)
             .await
             .expect_err("a failed download"),
         Error::Failed
@@ -1235,7 +1236,7 @@ async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
         ..found("The.Matrix.1999.1080p.WEB-DL", Identity::nzb(NZB_LINK))
     };
     let link = resolver
-        .resolve(&release, Wanted::Movie, NOW)
+        .resolve(&release, Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -1265,7 +1266,7 @@ async fn an_nzb_goes_through_the_indexer_and_is_uploaded() {
     assert_eq!(stored, Some(9));
     let other = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
     other
-        .resolve(&release, Wanted::Movie, NOW + 1)
+        .resolve(&release, Wanted::Movie, NOW + 1, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -1285,7 +1286,7 @@ async fn a_download_that_never_finishes_times_out() {
     };
     assert_eq!(
         resolver
-            .resolve(&release, episode(), NOW)
+            .resolve(&release, episode(), NOW, Patience::Long)
             .await
             .map(Resolved::into_link),
         Err(Error::Timeout)
@@ -1645,8 +1646,11 @@ async fn a_dropped_resolve_still_records_the_torrent_it_created() {
     let mock = Mock::with_slow(account(0), vec![Route::TorBox]);
     let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
     let release = found("Show.S01", Identity::Torrent(hash()));
-    let dropped =
-        tokio::time::timeout(SLOW * 3 / 2, resolver.resolve(&release, episode(), NOW)).await;
+    let dropped = tokio::time::timeout(
+        SLOW * 3 / 2,
+        resolver.resolve(&release, episode(), NOW, Patience::Long),
+    )
+    .await;
     assert!(dropped.is_err());
     assert_eq!(mock.count("createtorrent"), 1);
     let recorded = || {
@@ -1738,13 +1742,13 @@ async fn different_nzbs_with_similar_titles_have_their_own_downloads() {
     let first = release("\u{9032}\u{6483}\u{306e}\u{5de8}\u{4eba} 01", "first");
     let second = release("\u{9b3c}\u{6ec5}\u{306e}\u{5203} 01", "second");
     let one = resolver
-        .resolve(&first, Wanted::Movie, NOW)
+        .resolve(&first, Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a link")
         .into_link()
         .expect("a link");
     let two = resolver
-        .resolve(&second, Wanted::Movie, NOW)
+        .resolve(&second, Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -1788,7 +1792,7 @@ async fn a_queued_torrent_is_adopted_when_it_starts() {
     let release = found("Show.S01", Identity::Torrent(hash()));
     assert_eq!(
         resolver
-            .resolve(&release, episode(), NOW)
+            .resolve(&release, episode(), NOW, Patience::Long)
             .await
             .map(Resolved::into_link),
         Err(Error::Queued(5))
@@ -1801,7 +1805,7 @@ async fn a_queued_torrent_is_adopted_when_it_starts() {
     );
     started.store(true, Ordering::SeqCst);
     let link = resolver
-        .resolve(&release, episode(), NOW + 10)
+        .resolve(&release, episode(), NOW + 10, Patience::Long)
         .await
         .expect("a link")
         .into_link()
@@ -2199,7 +2203,7 @@ async fn a_stored_nzb_download_is_used_when_the_grab_fails() {
         .with_poll(Duration::from_millis(1))
         .with_direct(pool);
     let link = resolver
-        .resolve(&release, Wanted::Movie, NOW)
+        .resolve(&release, Wanted::Movie, NOW, Patience::Brief)
         .await
         .expect("a source")
         .into_link()
@@ -2332,7 +2336,7 @@ async fn a_failed_link_request_keeps_the_download_list() {
     for _ in 0..2 {
         assert!(
             resolver
-                .resolve(&release, Wanted::Movie, NOW)
+                .resolve(&release, Wanted::Movie, NOW, Patience::Long)
                 .await
                 .is_err()
         );
@@ -2365,7 +2369,7 @@ async fn a_refused_link_reads_the_download_list_again() {
     for _ in 0..2 {
         assert_eq!(
             resolver
-                .resolve(&release, Wanted::Movie, NOW)
+                .resolve(&release, Wanted::Movie, NOW, Patience::Long)
                 .await
                 .expect_err("a refused link"),
             Error::Api("ITEM_NOT_FOUND".to_owned())
@@ -2398,7 +2402,7 @@ async fn an_unready_stored_nzb_download_is_streamed_directly() {
     let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), store).with_direct(pool);
     let resolved = resolver
-        .resolve(&release, Wanted::Movie, NOW)
+        .resolve(&release, Wanted::Movie, NOW, Patience::Brief)
         .await
         .expect("a source");
     assert!(matches!(resolved, Resolved::Direct(_)));
@@ -2432,7 +2436,7 @@ async fn a_grabbed_nzb_gets_its_cache_status_from_its_message_ids() {
     assert!(!releases[0].cached);
     assert_eq!(mock.count("usenet/checkcached"), 0);
     let resolved = resolver
-        .resolve(&releases[0], Wanted::Movie, NOW)
+        .resolve(&releases[0], Wanted::Movie, NOW, Patience::Brief)
         .await
         .expect("a source");
     assert!(matches!(resolved, Resolved::Direct(_)));
@@ -2521,7 +2525,7 @@ async fn an_uncached_nzb_streams_from_the_news_server() {
     let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
     let resolved = resolver
-        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Brief)
         .await
         .expect("a source");
     let Resolved::Direct(direct) = resolved else {
@@ -2589,14 +2593,14 @@ async fn missing_articles_with_recovery_data_are_added_for_repair_and_skipped() 
     let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(true)), None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
     let result = resolver
-        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Brief)
         .await
         .map(Resolved::into_link);
     assert_eq!(result, Err(Error::Repairing));
     assert_eq!(mock.count("usenet/createusenetdownload"), 1);
     assert_eq!(mock.count("usenet/mylist"), 0);
     let again = resolver
-        .resolve(&movie_release(), Wanted::Movie, NOW + 60)
+        .resolve(&movie_release(), Wanted::Movie, NOW + 60, Patience::Brief)
         .await
         .map(Resolved::into_link);
     assert_eq!(again, Err(Error::Repairing));
@@ -2610,7 +2614,7 @@ async fn missing_articles_with_lost_recovery_data_refuse_the_release() {
     let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(false)), None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
     let result = resolver
-        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Long)
         .await
         .map(Resolved::into_link);
     assert_eq!(result, Err(Error::Incomplete(1)));
@@ -2624,7 +2628,7 @@ async fn missing_articles_refuse_the_direct_route() {
     let pool = Arc::new(Pool::new(LocalNews(news_with(&[1])), None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), directory.store()).with_direct(pool);
     let result = resolver
-        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Long)
         .await
         .map(Resolved::into_link);
     assert_eq!(result, Err(Error::Incomplete(1)));
@@ -2645,7 +2649,7 @@ async fn a_failed_direct_route_falls_back_to_torbox() {
         .with_poll(Duration::from_millis(5))
         .with_direct(pool);
     let link = resolver
-        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a source")
         .into_link()
@@ -2665,7 +2669,7 @@ async fn a_cached_nzb_uses_the_torbox_download() {
         .with_poll(Duration::from_millis(5))
         .with_direct(pool);
     let link = resolver
-        .resolve(&movie_release(), Wanted::Movie, NOW)
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Long)
         .await
         .expect("a source")
         .into_link()
@@ -2685,6 +2689,186 @@ fn grabs(mock: &Mock) -> usize {
         .iter()
         .filter(|call| call.url.starts_with("https://indexer.example.org/"))
         .count()
+}
+
+#[tokio::test]
+async fn a_brief_resolve_does_not_wait_for_an_uncached_torrent() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let created = AtomicBool::new(false);
+    let polls = AtomicUsize::new(0);
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.ends_with("torrents/mylist") && parameter(call, "id").is_none() {
+            if created.load(Ordering::SeqCst) {
+                data(json!([{"id": 77, "hash": HASH, "download_present": false, "files": []}]))
+            } else {
+                data(json!([]))
+            }
+        } else if url.ends_with("torrents/createtorrent") {
+            created.store(true, Ordering::SeqCst);
+            data(json!({"torrent_id": 77, "hash": HASH, "auth_id": "x"}))
+        } else if url.ends_with("torrents/mylist") {
+            let ready = polls.fetch_add(1, Ordering::SeqCst) > 0;
+            data(
+                json!({"id": 77, "hash": HASH, "download_present": ready, "files": torrent_files()}),
+            )
+        } else if url.ends_with("torrents/requestdl") {
+            data(json!("https://cdn.example.org/torrent"))
+        } else {
+            reply(404, "")
+        }
+    });
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store));
+    let release = sized("Show.S01", HASH, 1, false);
+    let first = resolver
+        .resolve(&release, episode(), NOW, Patience::Brief)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(first, Err(Error::Preparing));
+    assert_eq!(mock.count("torrents/createtorrent"), 1);
+    assert_eq!(mock.count("torrents/requestdl"), 0);
+    assert!(
+        store
+            .added_download(DownloadKind::Torrent, 77)
+            .expect("read")
+            .is_some()
+    );
+    let link = resolver
+        .resolve(&release, episode(), NOW + 1, Patience::Brief)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.download, 77);
+    assert_eq!(mock.count("torrents/createtorrent"), 1);
+}
+
+fn unready_usenet_mock(finished: Arc<AtomicBool>, nzb: String) -> Arc<Mock> {
+    Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, nzb.clone())
+        } else if url.ends_with("usenet/checkcached") {
+            data(json!([]))
+        } else if url.ends_with("usenet/createusenetdownload") {
+            data(json!({"usenetdownload_id": 9, "hash": "h", "auth_id": "x"}))
+        } else if url.ends_with("usenet/mylist") && finished.load(Ordering::SeqCst) {
+            data(
+                json!({"id": 9, "hash": "h", "download_state": "completed", "download_present": true, "files": [{"id": 1, "name": MOVIE_NAME, "size": 5}]}),
+            )
+        } else if url.ends_with("usenet/mylist") {
+            data(
+                json!({"id": 9, "hash": "h", "download_state": "repairing", "download_present": false, "files": []}),
+            )
+        } else if url.ends_with("usenet/requestdl") {
+            data(json!("https://cdn.example.org/usenet"))
+        } else {
+            reply(404, "")
+        }
+    })
+}
+
+fn unreadable_news() -> Arc<NewsMock> {
+    let news = news_with(&[2]);
+    news.articles
+        .lock()
+        .expect("articles")
+        .insert("part1@test".to_owned(), b"not yEnc\r\n".to_vec());
+    news
+}
+
+#[tokio::test]
+async fn a_brief_resolve_leaves_a_release_that_cannot_stream_to_torbox() {
+    let directory = TestDirectory::new();
+    let finished = Arc::new(AtomicBool::new(false));
+    let mock = unready_usenet_mock(Arc::clone(&finished), movie_nzb());
+    let pool = Arc::new(Pool::new(LocalNews(unreadable_news()), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store())
+        .with_poll(Duration::from_millis(5))
+        .with_direct(pool);
+    let release = movie_release();
+    for now in [NOW, NOW + 60] {
+        let result = resolver
+            .resolve(&release, Wanted::Movie, now, Patience::Brief)
+            .await
+            .map(Resolved::into_link);
+        assert_eq!(result, Err(Error::Preparing));
+    }
+    assert_eq!(mock.count("usenet/createusenetdownload"), 1);
+    assert_eq!(mock.count("usenet/requestdl"), 0);
+    assert_eq!(grabs(&mock), 2);
+    let waiting = {
+        let finished = Arc::clone(&finished);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            finished.store(true, Ordering::SeqCst);
+        })
+    };
+    let link = resolver
+        .resolve(&release, Wanted::Movie, NOW + 120, Patience::Long)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    waiting.await.expect("the task");
+    assert_eq!(link.download, 9);
+    assert_eq!(mock.count("usenet/createusenetdownload"), 1);
+    assert_eq!(grabs(&mock), 2);
+}
+
+#[tokio::test]
+async fn a_long_resolve_waits_for_the_repair() {
+    let directory = TestDirectory::new();
+    let finished = Arc::new(AtomicBool::new(false));
+    let mock = unready_usenet_mock(Arc::clone(&finished), repairable_nzb());
+    let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(true)), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store())
+        .with_poll(Duration::from_millis(5))
+        .with_direct(pool);
+    let release = movie_release();
+    let brief = resolver
+        .resolve(&release, Wanted::Movie, NOW, Patience::Brief)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(brief, Err(Error::Repairing));
+    let waiting = {
+        let finished = Arc::clone(&finished);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            finished.store(true, Ordering::SeqCst);
+        })
+    };
+    let link = resolver
+        .resolve(&release, Wanted::Movie, NOW + 60, Patience::Long)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    waiting.await.expect("the task");
+    assert_eq!(link.download, 9);
+    assert!(mock.count("usenet/mylist") > 2);
+    assert_eq!(mock.count("usenet/createusenetdownload"), 1);
+    assert_eq!(grabs(&mock), 1);
+}
+
+#[tokio::test]
+async fn a_long_resolve_adds_a_damaged_release_and_waits_for_it() {
+    let directory = TestDirectory::new();
+    let finished = Arc::new(AtomicBool::new(true));
+    let mock = unready_usenet_mock(finished, repairable_nzb());
+    let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(true)), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), directory.store())
+        .with_poll(Duration::from_millis(5))
+        .with_direct(pool);
+    let link = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Long)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.download, 9);
+    assert_eq!(mock.count("usenet/createusenetdownload"), 1);
 }
 
 #[tokio::test]
@@ -2716,7 +2900,7 @@ async fn a_stored_usenet_download_that_failed_is_removed_and_refused() {
     let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(true)), None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_direct(pool);
     let result = resolver
-        .resolve(&release, Wanted::Movie, NOW)
+        .resolve(&release, Wanted::Movie, NOW, Patience::Brief)
         .await
         .map(Resolved::into_link);
     assert_eq!(result, Err(Error::Failed));

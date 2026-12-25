@@ -22,14 +22,15 @@ use crabby_pipeline::{
     Timeline, Transcode, Transcoders, Upstream,
 };
 use crabby_sources::{
-    AniList, Found, Http, Identity, LINK_RESERVE_SECONDS, Link, Query, Resolved, Resolver, Taste,
-    Title, Wanted, seadex::SeaDex,
+    AniList, Found, Http, Identity, LINK_RESERVE_SECONDS, Link, Patience, Query, Resolved,
+    Resolver, Taste, Title, Wanted, seadex::SeaDex,
 };
 use crabby_store::{Store, UserId};
 use crabby_usenet::Connect;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::media_cache::{Claim, MediaCache};
 use crate::picked;
@@ -101,6 +102,7 @@ const KIBIBYTE: u64 = 1024;
 const CHECK_BYTES: u64 = 4 * 1024;
 const PROBE_TAIL_BYTES: u64 = 1024 * 1024;
 const HEDGE_DELAY: Duration = Duration::from_secs(2);
+const PREPARE_HEAD_START: Duration = Duration::from_secs(30);
 const FONT_PACK_BYTES: u64 = 48 * 1024 * 1024;
 pub(crate) const ASS_CODECS: [&str; 2] = ["ass", "ssa"];
 const FONT_CHOICE_WAIT: Duration = Duration::from_secs(2);
@@ -143,6 +145,7 @@ pub trait Releases: Send + Sync + 'static {
         found: &Found,
         wanted: Wanted,
         now: i64,
+        patience: Patience,
     ) -> impl Future<Output = Result<Opening<Self::Media>, Refusal>> + Send;
 
     fn forget(&self, _: &Found, _: Wanted) {}
@@ -190,6 +193,7 @@ pub struct Refusal {
     pub reason: String,
     pub dead: bool,
     pub tried: bool,
+    pub preparing: bool,
 }
 
 fn dead_source(error: &crabby_sources::Error) -> bool {
@@ -201,6 +205,18 @@ fn dead_source(error: &crabby_sources::Error) -> bool {
         crabby_sources::Error::Status(status) => GONE_STATUSES.contains(status),
         crabby_sources::Error::Usenet(error) => error.lost(),
         _ => false,
+    }
+}
+
+pub(crate) fn refused(error: &crabby_sources::Error) -> Refusal {
+    Refusal {
+        reason: error.to_string(),
+        dead: dead_source(error),
+        tried: *error != crabby_sources::Error::Quota,
+        preparing: matches!(
+            error,
+            crabby_sources::Error::Repairing | crabby_sources::Error::Preparing
+        ),
     }
 }
 
@@ -317,7 +333,7 @@ impl<H: Http, C: Connect> Live<H, C> {
         let found = found.clone();
         let forgotten = (Arc::clone(&cache), name.clone());
         let task = tokio::spawn(async move {
-            let linked = match resolver.resolve(&found, wanted, now).await {
+            let linked = match resolver.resolve(&found, wanted, now, Patience::Long).await {
                 Ok(Resolved::Link(link)) if link.size == size => {
                     Ok((Cdn::new(lanes, &link.url, link.size), link))
                 }
@@ -408,6 +424,7 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         found: &Found,
         wanted: Wanted,
         now: i64,
+        patience: Patience,
     ) -> Result<Opening<Media<C>>, Refusal> {
         if matches!(found.identity, Identity::Torrent(_))
             && let Some(stored) = self.stored(found, wanted)
@@ -416,13 +433,10 @@ impl<H: Http, C: Connect> Releases for Live<H, C> {
         }
         let opening = match self
             .resolver
-            .resolve(found, wanted, now)
+            .resolve(found, wanted, now, patience)
             .await
-            .map_err(|error| Refusal {
-                dead: dead_source(&error),
-                tried: error != crabby_sources::Error::Quota,
-                reason: error.to_string(),
-            })? {
+            .map_err(|error| refused(&error))?
+        {
             Resolved::Link(link) => {
                 let kept = link.clone();
                 let lease = link_lease(&self.resolver, move || Some(kept.clone()), now);
@@ -1211,6 +1225,7 @@ pub struct Playback<R: Releases> {
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
+    head_start: Duration,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1505,14 +1520,10 @@ fn fast(release: &Found) -> bool {
     release.immediate && release.format_score >= 0
 }
 
-fn prefer_fast(ranked: VecDeque<Found>) -> (VecDeque<Found>, Option<Found>) {
-    if ranked.front().is_none_or(fast) || !ranked.iter().any(fast) {
-        return (ranked, None);
-    }
-    let better = ranked.front().filter(|release| !release.immediate).cloned();
-    let (mut first, rest): (VecDeque<Found>, VecDeque<Found>) = ranked.into_iter().partition(fast);
-    first.extend(rest);
-    (first, better)
+fn better(ranked: &VecDeque<Found>) -> Option<&Found> {
+    ranked
+        .front()
+        .filter(|front| !front.immediate && ranked.iter().any(fast))
 }
 
 fn open_wait() -> Duration {
@@ -1913,6 +1924,197 @@ fn warm<M: Upstream>(upstream: Arc<M>, spans: Arc<Spans>, lane: Lane) {
     }));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Now,
+    Later,
+    Never,
+}
+
+#[derive(Clone, Copy)]
+enum Beside {
+    Stalled,
+    Slow,
+}
+
+struct Candidate {
+    rank: usize,
+    release: Found,
+    asked: bool,
+}
+
+fn place(clear: usize, candidate: &Candidate) -> (bool, bool, usize) {
+    (
+        candidate.rank >= clear,
+        !fast(&candidate.release),
+        candidate.rank,
+    )
+}
+
+struct Order {
+    queue: VecDeque<Candidate>,
+    held: Vec<Candidate>,
+    left: Vec<Candidate>,
+    prepared: Vec<Identity>,
+    attempts: usize,
+    clear: usize,
+    searched: bool,
+    preload: bool,
+    patient: bool,
+}
+
+impl Order {
+    fn new(
+        ranked: VecDeque<Found>,
+        avoided: VecDeque<Found>,
+        searched: bool,
+        preload: bool,
+    ) -> Self {
+        let clear = ranked.len();
+        let mut queue: Vec<Candidate> = ranked
+            .into_iter()
+            .chain(avoided)
+            .enumerate()
+            .map(|(rank, release)| Candidate {
+                rank,
+                release,
+                asked: false,
+            })
+            .collect();
+        if searched && !preload {
+            queue.sort_by_key(|candidate| place(clear, candidate));
+        }
+        queue.truncate(MAX_CANDIDATES + 1);
+        Self {
+            queue: queue.into(),
+            held: Vec::new(),
+            left: Vec::new(),
+            prepared: Vec::new(),
+            attempts: 0,
+            clear,
+            searched,
+            preload,
+            patient: false,
+        }
+    }
+
+    fn has_budget(&self, release: &Found) -> bool {
+        release.cached
+            || self.prepared.contains(&release.identity)
+            || self.attempts + self.prepared.len() < MAX_ATTEMPTS
+    }
+
+    fn turn(&self, candidate: &Candidate) -> Turn {
+        let release = &candidate.release;
+        let now = if self.preload {
+            release.cached
+        } else if self.patient {
+            self.has_budget(release)
+        } else {
+            let waits = candidate.rank >= self.clear
+                || release.preparing
+                || (self.searched && !release.immediate)
+                || (release.format_score < 0 && !self.held.is_empty())
+                || !self.has_budget(release);
+            if waits {
+                return Turn::Later;
+            }
+            true
+        };
+        if now { Turn::Now } else { Turn::Never }
+    }
+
+    fn settle(&mut self) {
+        while let Some(candidate) = self.queue.front() {
+            let turn = self.turn(candidate);
+            if turn == Turn::Now {
+                return;
+            }
+            let Some(candidate) = self.queue.pop_front() else {
+                return;
+            };
+            if turn == Turn::Later {
+                self.held.push(candidate);
+            } else {
+                self.left.push(candidate);
+            }
+        }
+    }
+
+    fn charge(&mut self, release: &Found) {
+        if !release.cached && !self.prepared.contains(&release.identity) {
+            self.prepared.push(release.identity.clone());
+        }
+    }
+
+    fn next(&mut self) -> Option<Candidate> {
+        self.settle();
+        let candidate = self.queue.pop_front()?;
+        if self.patient {
+            self.charge(&candidate.release);
+        }
+        Some(candidate)
+    }
+
+    fn wait(&mut self) -> bool {
+        if self.patient || self.preload || self.held.is_empty() {
+            return false;
+        }
+        self.patient = true;
+        self.held.sort_by_key(|candidate| candidate.rank);
+        self.queue.extend(self.held.drain(..));
+        true
+    }
+
+    fn prepared(&mut self, mut candidate: Candidate) -> Candidate {
+        candidate.release.preparing = true;
+        candidate.release.immediate = false;
+        candidate.asked = true;
+        self.charge(&candidate.release);
+        candidate
+    }
+
+    fn fail(&mut self, release: &Found, tried: bool) {
+        self.attempts += usize::from(tried);
+        self.prepared
+            .retain(|identity| *identity != release.identity);
+    }
+
+    fn beside(&mut self, running: &[Running]) -> Option<Beside> {
+        if self.preload || self.attempts + running.len() >= MAX_ATTEMPTS {
+            return None;
+        }
+        self.settle();
+        let next = self.queue.front()?;
+        let cached = running
+            .iter()
+            .filter(|entry| entry.candidate.release.cached)
+            .count();
+        if running.len() == 1 && cached == 1 && next.release.cached {
+            Some(Beside::Stalled)
+        } else if self.patient
+            && cached == 0
+            && next.rank < self.clear
+            && next.release.format_score >= 0
+        {
+            Some(Beside::Slow)
+        } else {
+            None
+        }
+    }
+
+    fn rest(mut self) -> Vec<Found> {
+        self.left.extend(self.queue);
+        self.left.extend(self.held);
+        let clear = self.clear;
+        self.left.sort_by_key(|candidate| place(clear, candidate));
+        self.left
+            .into_iter()
+            .map(|candidate| candidate.release)
+            .collect()
+    }
+}
+
 async fn open_release<R: Releases>(
     releases: Arc<R>,
     marks: Marks,
@@ -1920,6 +2122,7 @@ async fn open_release<R: Releases>(
     lineup: Lineup,
     pick: Pick,
     now: i64,
+    head_start: Duration,
 ) -> Result<Arc<Opened<R::Media>>, String> {
     let timeline = Arc::new(Timeline::new());
     let Lineup {
@@ -1939,22 +2142,20 @@ async fn open_release<R: Releases>(
         }
         Pick::Known(candidates) => candidates,
     };
-    let (mut ranked, avoided): (VecDeque<Found>, VecDeque<Found>) = ranked
+    let (ranked, avoided): (VecDeque<Found>, VecDeque<Found>) = ranked
         .into_iter()
         .partition(|release| !marks.marked(key, release, now));
-    if searched && !preload {
-        let (reordered, better) = prefer_fast(ranked);
-        ranked = reordered;
-        if let Some(better) = better {
-            releases.touch(&better, now);
-        }
+    if searched
+        && !preload
+        && let Some(better) = better(&ranked)
+    {
+        releases.touch(better, now);
     }
-    ranked.extend(avoided);
-    ranked.truncate(MAX_CANDIDATES + 1);
-    if ranked.is_empty() {
+    let mut order = Order::new(ranked, avoided, searched, preload);
+    let Some(front) = order.queue.front() else {
         return Err("no release was found".to_owned());
-    }
-    if preload && ranked.front().is_some_and(|release| !release.cached) {
+    };
+    if preload && !front.release.cached {
         return Err("the best release is not cached".to_owned());
     }
     let opener = Opener {
@@ -1965,40 +2166,57 @@ async fn open_release<R: Releases>(
         now,
         lane: if preload { Lane::Spare } else { Lane::Open },
     };
-    let mut skipped = Vec::new();
     let mut last = String::new();
-    let mut attempts = 0;
     let mut renewed = Vec::new();
     let mut flight = JoinSet::new();
     let mut running: Vec<Running> = Vec::new();
+    let mut launched = Instant::now();
     loop {
         if running.is_empty() {
-            if attempts >= MAX_ATTEMPTS {
+            if order.attempts >= MAX_ATTEMPTS {
                 break;
             }
-            let Some(release) = next_release(&mut ranked, preload, &mut skipped) else {
-                break;
-            };
-            running.push(opener.launch(&mut flight, release));
-        }
-        let joined = if !preload && hedgeable(&running, &ranked, attempts) {
-            if let Ok(joined) = tokio::time::timeout(HEDGE_DELAY, flight.join_next_with_id()).await
-            {
-                joined
-            } else {
-                if running.first_mut().is_some_and(stalled)
-                    && let Some(next) = ranked.pop_front()
-                {
+            match order.next() {
+                Some(candidate) => {
+                    running.push(opener.launch(&mut flight, candidate));
+                    launched = Instant::now();
+                }
+                None if order.wait() => {
                     eprintln!(
-                        "{}: a release is slow to open, so the next one opens too",
+                        "{}: no release can start now, so the open waits for one",
                         crate::NAME
                     );
-                    running.push(opener.launch(&mut flight, next));
+                    continue;
                 }
-                continue;
+                None => break,
             }
-        } else {
-            flight.join_next_with_id().await
+        }
+        let joined = match order.beside(&running) {
+            Some(beside) => {
+                let limit = match beside {
+                    Beside::Stalled => Instant::now() + HEDGE_DELAY,
+                    Beside::Slow => launched + head_start,
+                };
+                if let Ok(joined) = tokio::time::timeout_at(limit, flight.join_next_with_id()).await
+                {
+                    joined
+                } else {
+                    let slow = match beside {
+                        Beside::Stalled => running.first_mut().is_some_and(stalled),
+                        Beside::Slow => true,
+                    };
+                    if slow && let Some(candidate) = order.next() {
+                        eprintln!(
+                            "{}: a release is slow to open, so the next one opens too",
+                            crate::NAME
+                        );
+                        running.push(opener.launch(&mut flight, candidate));
+                        launched = Instant::now();
+                    }
+                    continue;
+                }
+            }
+            None => flight.join_next_with_id().await,
         };
         let Some(joined) = joined else {
             break;
@@ -2012,34 +2230,48 @@ async fn open_release<R: Releases>(
         let Some(index) = running.iter().position(|entry| entry.id == id) else {
             continue;
         };
-        let release = running.remove(index).release;
+        let candidate = running.remove(index).candidate;
         match tried {
+            Tried::Refused(refusal) if refusal.preparing && !candidate.asked => {
+                eprintln!(
+                    "{}: a release is not ready: {}",
+                    crate::NAME,
+                    refusal.reason
+                );
+                last = refusal.reason;
+                let candidate = order.prepared(candidate);
+                if order.patient {
+                    running.push(opener.launch(&mut flight, candidate));
+                } else {
+                    order.held.push(candidate);
+                }
+            }
             Tried::Refused(refusal) => {
-                attempts += usize::from(refusal.tried);
+                order.fail(&candidate.release, refusal.tried);
                 eprintln!(
                     "{}: a release cannot be opened: {}",
                     crate::NAME,
                     refusal.reason
                 );
                 if refusal.dead {
-                    marks.mark(key, &release, &refusal.reason, DEAD_HOLD_SECONDS);
+                    marks.mark(key, &candidate.release, &refusal.reason, DEAD_HOLD_SECONDS);
                 }
                 last = refusal.reason;
             }
             Tried::Failed(failure) => {
-                attempts += 1;
+                order.fail(&candidate.release, true);
                 eprintln!(
                     "{}: a release cannot be probed: {}",
                     crate::NAME,
                     failure.reason
                 );
                 if let Some(hold) = failure.hold {
-                    marks.mark(key, &release, &failure.reason, hold);
+                    marks.mark(key, &candidate.release, &failure.reason, hold);
                 }
-                opener.releases.forget(&release, wanted);
-                if failure.expired && !renewed.contains(&release.identity) {
-                    renewed.push(release.identity.clone());
-                    ranked.push_front(release);
+                opener.releases.forget(&candidate.release, wanted);
+                if failure.expired && !renewed.contains(&candidate.release.identity) {
+                    renewed.push(candidate.release.identity.clone());
+                    order.queue.push_front(candidate);
                 }
                 last = failure.reason;
             }
@@ -2066,11 +2298,14 @@ async fn open_release<R: Releases>(
                     cues,
                     ..
                 } = probed;
-                skipped.extend(ranked);
-                skipped.extend(running.drain(..).map(|entry| entry.release));
+                let mut candidates = order.rest();
+                candidates.extend(running.drain(..).map(|entry| entry.candidate.release));
                 return Ok(Arc::new(Opened {
                     key,
-                    release,
+                    release: Found {
+                        preparing: false,
+                        ..candidate.release
+                    },
                     upstream,
                     spans,
                     info,
@@ -2081,7 +2316,7 @@ async fn open_release<R: Releases>(
                     anime,
                     taste,
                     wanted,
-                    candidates: skipped,
+                    candidates,
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
@@ -2111,20 +2346,25 @@ struct Opener<R> {
 }
 
 impl<R: Releases> Opener<R> {
-    fn launch(&self, flight: &mut JoinSet<Tried<R::Media>>, release: Found) -> Running {
+    fn launch(&self, flight: &mut JoinSet<Tried<R::Media>>, candidate: Candidate) -> Running {
         let spans = probe_spans();
+        let patience = if candidate.asked {
+            Patience::Long
+        } else {
+            Patience::Brief
+        };
         let id = flight
             .spawn(attempt(
                 Arc::clone(&self.releases),
                 Arc::clone(&self.probes),
                 Arc::clone(&self.timeline),
-                (release.clone(), self.wanted, self.now),
+                (candidate.release.clone(), self.wanted, self.now, patience),
                 (Arc::clone(&spans), self.lane),
             ))
             .id();
         Running {
             id,
-            release,
+            candidate,
             spans,
             seen: 0,
         }
@@ -2133,7 +2373,7 @@ impl<R: Releases> Opener<R> {
 
 struct Running {
     id: tokio::task::Id,
-    release: Found,
+    candidate: Candidate,
     spans: Arc<Spans>,
     seen: u64,
 }
@@ -2154,28 +2394,6 @@ enum Tried<M> {
     Failed(ProbeFailure),
 }
 
-fn next_release(
-    ranked: &mut VecDeque<Found>,
-    preload: bool,
-    skipped: &mut Vec<Found>,
-) -> Option<Found> {
-    while let Some(release) = ranked.pop_front() {
-        if preload && !release.cached {
-            skipped.push(release);
-            continue;
-        }
-        return Some(release);
-    }
-    None
-}
-
-fn hedgeable(running: &[Running], ranked: &VecDeque<Found>, attempts: usize) -> bool {
-    running.len() == 1
-        && running.iter().all(|entry| entry.release.cached)
-        && ranked.front().is_some_and(|next| next.cached)
-        && attempts + running.len() < MAX_ATTEMPTS
-}
-
 fn stalled(entry: &mut Running) -> bool {
     let bytes = entry.spans.bytes();
     let stalled = bytes == entry.seen && !entry.spans.is_full();
@@ -2187,10 +2405,10 @@ async fn attempt<R: Releases>(
     releases: Arc<R>,
     probes: Arc<Probes>,
     timeline: Arc<Timeline>,
-    (release, wanted, now): (Found, Wanted, i64),
+    (release, wanted, now, patience): (Found, Wanted, i64, Patience),
     (fresh, lane): (Arc<Spans>, Lane),
 ) -> Tried<R::Media> {
-    let opening = match releases.open(&release, wanted, now).await {
+    let opening = match releases.open(&release, wanted, now, patience).await {
         Ok(opening) => opening,
         Err(refusal) => return Tried::Refused(refusal),
     };
@@ -2258,7 +2476,14 @@ impl<R: Releases> Playback<R> {
             }),
             transcoders: Transcoders::default(),
             preloads: Arc::new(Semaphore::new(MAX_PRELOADS)),
+            head_start: PREPARE_HEAD_START,
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_head_start(mut self, head_start: Duration) -> Self {
+        self.head_start = head_start;
+        self
     }
 
     pub fn preload<S: Source + 'static>(
@@ -2537,6 +2762,7 @@ impl<R: Releases> Playback<R> {
             lineup,
             pick,
             now,
+            self.head_start,
         );
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
@@ -2728,6 +2954,7 @@ impl<R: Releases> Playback<R> {
                     active.lineup(),
                     Pick::Known(known),
                     now,
+                    self.head_start,
                 ),
             )
         };
