@@ -1360,7 +1360,7 @@ async fn a_release_that_loses_a_hedge_stops_and_is_tried_last() {
         .opened
         .candidates
         .iter()
-        .map(|found| found.title.as_str())
+        .map(|candidate| candidate.release.title.as_str())
         .collect();
     assert_eq!(candidates, [SPARE, SLOW_LINK]);
     assert!(play.opened.is_claimed());
@@ -1662,7 +1662,9 @@ fn candidates_of(client: &Client, session: &str) -> Vec<Found> {
         .expect("the session")
         .opened
         .candidates
-        .clone()
+        .iter()
+        .map(|candidate| candidate.release.clone())
+        .collect()
 }
 
 #[test]

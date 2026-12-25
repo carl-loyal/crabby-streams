@@ -478,14 +478,27 @@ struct Lineup {
 }
 
 #[derive(Clone)]
+pub(crate) struct Ranked {
+    pub(crate) rank: usize,
+    pub(crate) release: Found,
+}
+
+impl Ranked {
+    fn first(release: Found) -> Self {
+        Self { rank: 0, release }
+    }
+}
+
+#[derive(Clone)]
 enum Pick {
     Search(Query, Title),
-    Known(Vec<Found>),
+    Known(Vec<Ranked>),
 }
 
 pub struct Opened<M> {
     pub key: ItemKey,
     pub release: Found,
+    rank: usize,
     pub upstream: Arc<M>,
     pub spans: Arc<Spans>,
     pub info: MediaInfo,
@@ -496,7 +509,7 @@ pub struct Opened<M> {
     pub anime: bool,
     taste: Taste,
     wanted: Wanted,
-    pub(crate) candidates: Vec<Found>,
+    pub(crate) candidates: Vec<Ranked>,
     better: Mutex<Option<Found>>,
     failed: AtomicBool,
     link_expires: Option<i64>,
@@ -599,6 +612,13 @@ impl<M> Opened<M> {
         !self.failed() && self.fresh(now)
     }
 
+    fn ranked(&self) -> Ranked {
+        Ranked {
+            rank: self.rank,
+            release: self.release.clone(),
+        }
+    }
+
     fn lineup(&self) -> Lineup {
         Lineup {
             key: self.key,
@@ -695,10 +715,10 @@ fn alternatives<M>(
     fault: Fault,
     encoded: bool,
     refused: &[Identity],
-) -> Vec<Found> {
+) -> Vec<Ranked> {
     let mut known = Vec::with_capacity(active.candidates.len() + 1);
     if fault == Fault::Expired && !refused.contains(&active.release.identity) {
-        known.push(active.release.clone());
+        known.push(active.ranked());
     }
     if encoded {
         known.extend(
@@ -706,9 +726,9 @@ fn alternatives<M>(
                 .candidates
                 .iter()
                 .filter(|candidate| {
-                    candidate.cached
-                        && candidate.identity != active.release.identity
-                        && !refused.contains(&candidate.identity)
+                    candidate.release.cached
+                        && candidate.release.identity != active.release.identity
+                        && !refused.contains(&candidate.release.identity)
                 })
                 .cloned(),
         );
@@ -1521,10 +1541,14 @@ fn fast(release: &Found) -> bool {
     release.immediate && release.format_score >= 0
 }
 
-fn better(ranked: &VecDeque<Found>) -> Option<&Found> {
-    ranked
-        .front()
-        .filter(|front| !front.immediate && ranked.iter().any(fast))
+fn better(candidates: &[Candidate]) -> Option<&Found> {
+    let mut clear = candidates.iter().filter(|candidate| !candidate.marked);
+    let front = &clear.next()?.release;
+    (!front.immediate
+        && candidates
+            .iter()
+            .any(|candidate| !candidate.marked && fast(&candidate.release)))
+    .then_some(front)
 }
 
 fn open_wait() -> Duration {
@@ -1941,15 +1965,21 @@ enum Beside {
 struct Candidate {
     rank: usize,
     release: Found,
+    marked: bool,
     asked: bool,
 }
 
-fn place(clear: usize, candidate: &Candidate) -> (bool, bool, usize) {
-    (
-        candidate.rank >= clear,
-        !fast(&candidate.release),
-        candidate.rank,
-    )
+impl Candidate {
+    fn ranked(self) -> Ranked {
+        Ranked {
+            rank: self.rank,
+            release: self.release,
+        }
+    }
+}
+
+fn place(candidate: &Candidate) -> (bool, bool, usize) {
+    (candidate.marked, !fast(&candidate.release), candidate.rank)
 }
 
 struct Order {
@@ -1958,31 +1988,16 @@ struct Order {
     left: Vec<Candidate>,
     prepared: Vec<Identity>,
     attempts: usize,
-    clear: usize,
     preload: bool,
     patient: bool,
 }
 
 impl Order {
-    fn new(
-        ranked: VecDeque<Found>,
-        avoided: VecDeque<Found>,
-        searched: bool,
-        preload: bool,
-    ) -> Self {
-        let clear = ranked.len();
-        let mut queue: Vec<Candidate> = ranked
-            .into_iter()
-            .chain(avoided)
-            .enumerate()
-            .map(|(rank, release)| Candidate {
-                rank,
-                release,
-                asked: false,
-            })
-            .collect();
+    fn new(mut queue: Vec<Candidate>, searched: bool, preload: bool) -> Self {
         if searched {
-            queue.sort_by_key(|candidate| place(clear, candidate));
+            queue.sort_by_key(place);
+        } else {
+            queue.sort_by_key(|candidate| candidate.marked);
         }
         queue.truncate(MAX_CANDIDATES + 1);
         Self {
@@ -1991,7 +2006,6 @@ impl Order {
             left: Vec::new(),
             prepared: Vec::new(),
             attempts: 0,
-            clear,
             preload,
             patient: false,
         }
@@ -2012,7 +2026,7 @@ impl Order {
                 Turn::Never
             };
         }
-        let waits = candidate.rank >= self.clear
+        let waits = candidate.marked
             || !release.immediate
             || (release.format_score < 0 && !self.held.is_empty())
             || !self.has_budget(release);
@@ -2097,26 +2111,18 @@ impl Order {
             .count();
         if running.len() == 1 && cached == 1 && next.release.cached {
             Some(Beside::Stalled)
-        } else if self.patient
-            && cached == 0
-            && next.rank < self.clear
-            && next.release.format_score >= 0
-        {
+        } else if self.patient && cached == 0 && !next.marked && next.release.format_score >= 0 {
             Some(Beside::Slow)
         } else {
             None
         }
     }
 
-    fn rest(mut self) -> Vec<Found> {
+    fn rest(mut self) -> Vec<Ranked> {
         self.left.extend(self.queue);
         self.left.extend(self.held);
-        let clear = self.clear;
-        self.left.sort_by_key(|candidate| place(clear, candidate));
-        self.left
-            .into_iter()
-            .map(|candidate| candidate.release)
-            .collect()
+        self.left.sort_by_key(place);
+        self.left.into_iter().map(Candidate::ranked).collect()
     }
 }
 
@@ -2141,20 +2147,30 @@ async fn open_release<R: Releases>(
     let searched = matches!(pick, Pick::Search(..));
     let ranked = match pick {
         Pick::Search(query, title) => {
-            let ranked = releases.find(query, title, taste, now).await;
+            let found = releases.find(query, title, taste, now).await;
             timeline.mark("search");
-            ranked
+            found
+                .into_iter()
+                .enumerate()
+                .map(|(rank, release)| Ranked { rank, release })
+                .collect()
         }
         Pick::Known(candidates) => candidates,
     };
-    let (ranked, avoided): (VecDeque<Found>, VecDeque<Found>) = ranked
+    let candidates: Vec<Candidate> = ranked
         .into_iter()
-        .partition(|release| !marks.marked(key, release, now));
-    let better = better(&ranked).filter(|_| searched).cloned();
+        .map(|Ranked { rank, release }| Candidate {
+            rank,
+            marked: marks.marked(key, &release, now),
+            release,
+            asked: false,
+        })
+        .collect();
+    let better = better(&candidates).filter(|_| searched).cloned();
     if !preload && let Some(better) = &better {
         releases.touch(better, now);
     }
-    let mut order = Order::new(ranked, avoided, searched, preload);
+    let mut order = Order::new(candidates, searched, preload);
     if order.queue.is_empty() {
         return Err("no release was found".to_owned());
     }
@@ -2307,9 +2323,10 @@ async fn open_release<R: Releases>(
                     ..
                 } = probed;
                 let mut candidates = order.rest();
-                candidates.extend(running.drain(..).map(|entry| entry.candidate.release));
+                candidates.extend(running.drain(..).map(|entry| entry.candidate.ranked()));
                 return Ok(Arc::new(Opened {
                     key,
+                    rank: candidate.rank,
                     release: Found {
                         preparing: false,
                         immediate: true,
@@ -2723,7 +2740,7 @@ impl<R: Releases> Playback<R> {
             }
             if !previous.failed() && previous.recent(now) {
                 let mut known = Vec::with_capacity(previous.candidates.len() + 1);
-                known.push(previous.release.clone());
+                known.push(previous.ranked());
                 known.extend(previous.candidates.iter().cloned());
                 return self.start_open(lineup, Pick::Known(known), now).await;
             }
@@ -2741,7 +2758,7 @@ impl<R: Releases> Playback<R> {
         };
         if let Some(found) = self.usable_pick(key, taste, now) {
             match self
-                .start_open(lineup.clone(), Pick::Known(vec![found]), now)
+                .start_open(lineup.clone(), Pick::Known(vec![Ranked::first(found)]), now)
                 .await
             {
                 Ok(opened) => return Ok(opened),
