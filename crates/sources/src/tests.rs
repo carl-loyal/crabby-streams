@@ -2544,11 +2544,15 @@ async fn an_uncached_nzb_streams_from_the_news_server() {
     assert_eq!(mock.count("usenet/checkcached"), 1);
 }
 
-fn repair_mock() -> Arc<Mock> {
+fn repairable_nzb() -> String {
     let recovery = String::from(
         " <file poster=\"p\" date=\"1\" subject=\"&quot;Movie.2020.vol00+01.par2&quot; yEnc (1/1)\">\n  <segments><segment bytes=\"10\" number=\"1\">par2@test</segment></segments>\n </file>\n</nzb>",
     );
-    let nzb = movie_nzb().replace("</nzb>", &recovery);
+    movie_nzb().replace("</nzb>", &recovery)
+}
+
+fn repair_mock() -> Arc<Mock> {
+    let nzb = repairable_nzb();
     Mock::new(move |call| {
         let url = call.url.as_str();
         if url.starts_with("https://indexer.example.org/") {
@@ -2674,6 +2678,56 @@ async fn a_cached_nzb_uses_the_torbox_download() {
         .expect("an upload");
     assert!(body_text(upload).contains("add_only_if_cached"));
     assert!(upload.timeout.is_some());
+}
+
+fn grabs(mock: &Mock) -> usize {
+    mock.calls()
+        .iter()
+        .filter(|call| call.url.starts_with("https://indexer.example.org/"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_stored_usenet_download_that_failed_is_removed_and_refused() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let nzb = repairable_nzb();
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, nzb.clone())
+        } else if url.ends_with("usenet/checkcached") {
+            data(json!([]))
+        } else if url.ends_with("usenet/mylist") {
+            data(
+                json!({"id": 9, "hash": "h", "download_state": "failed (encrypted)", "download_present": false, "files": []}),
+            )
+        } else if url.ends_with("usenet/controlusenetdownload") {
+            data(Value::Null)
+        } else {
+            reply(404, "")
+        }
+    });
+    let release = movie_release();
+    store
+        .add_download(DownloadKind::Usenet, 9, &release.identity.text(), NOW)
+        .await
+        .expect("added");
+    let pool = Arc::new(Pool::new(LocalNews(news_with_recovery(true)), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_direct(pool);
+    let result = resolver
+        .resolve(&release, Wanted::Movie, NOW)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(result, Err(Error::Failed));
+    assert_eq!(mock.count("usenet/controlusenetdownload"), 1);
+    assert_eq!(grabs(&mock), 0);
+    assert!(
+        store
+            .added_download(DownloadKind::Usenet, 9)
+            .expect("read")
+            .is_none()
+    );
 }
 
 #[tokio::test]

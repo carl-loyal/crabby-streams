@@ -486,7 +486,9 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             .download(DownloadKind::Usenet, added.remote_id)
             .await
         {
-            Ok(Some(download)) => return Ok(Some((added.remote_id, download.ready))),
+            Ok(Some(download)) => {
+                return Ok(Some((added.remote_id, download.ready || download.failed)));
+            }
             Ok(None) | Err(Error::Api(_)) => {}
             Err(error) => return Err(error),
         }
@@ -540,8 +542,8 @@ impl<H: Http, C: Connect> Resolver<H, C> {
         now: i64,
     ) -> Result<Usenet<C>, Error> {
         let stored = self.added_usenet(identity).await?;
-        if let Some((id, ready)) = stored
-            && (ready || self.direct.is_none())
+        if let Some((id, settled)) = stored
+            && (settled || self.direct.is_none())
         {
             return Ok(Usenet::Download { id, cached: false });
         }
