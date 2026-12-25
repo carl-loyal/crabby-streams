@@ -117,7 +117,7 @@ pub fn save(
     let kept = known.filter(|pick| pick.found.identity == found.identity && pick.valid(now));
     let saved = kept.as_ref().map_or(now, |pick| pick.saved);
     let since = kept.and_then(|pick| pick.waiting).unwrap_or(now);
-    let waiting = (fallback && now.saturating_sub(since) < PATIENCE_SECONDS).then_some(since);
+    let waiting = (fallback && patient(since, now)).then_some(since);
     match encoded(found, saved, waiting) {
         Some(data) => {
             if let Err(error) = store.put_probe(&key(item, taste), data.into(), now) {
@@ -130,8 +130,14 @@ pub fn save(
     waiting.is_some()
 }
 
-pub fn waits(store: &Store, item: ItemKey, taste: Taste) -> bool {
-    load(store, item, taste).is_some_and(|pick| pick.waiting.is_some())
+pub fn waits(store: &Store, item: ItemKey, taste: Taste, now: i64) -> bool {
+    load(store, item, taste)
+        .and_then(|pick| pick.waiting)
+        .is_some_and(|since| patient(since, now))
+}
+
+fn patient(since: i64, now: i64) -> bool {
+    now.saturating_sub(since) < PATIENCE_SECONDS
 }
 
 pub fn forget(store: &Store, item: ItemKey, taste: Taste) {

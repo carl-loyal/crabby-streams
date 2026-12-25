@@ -2187,7 +2187,7 @@ fn remember<M>(store: &Store, opened: &Opened<M>, now: i64, sure: bool) {
         return;
     }
     let (key, taste) = (opened.key, opened.taste);
-    let fallback = opened.is_fallback() || (!sure && picked::waits(store, key, taste));
+    let fallback = opened.is_fallback() || (!sure && picked::waits(store, key, taste, now));
     if fallback && !opened.is_claimed() {
         opened.fallback.store(true, Ordering::Relaxed);
         return;

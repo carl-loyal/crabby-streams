@@ -2588,6 +2588,43 @@ async fn the_awaited_release_ends_the_wait_after_the_fallback_failed() {
     assert_eq!(releases.searched().len(), 2);
 }
 
+async fn plays_after_a_wait_of_another_release(age_seconds: i64) -> Client {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    assert!(crate::picked::save(
+        &client.harness.store,
+        movie,
+        client.taste(),
+        &found(SPARE, SPARE_HASH),
+        web::now() - age_seconds,
+        true
+    ));
+    client
+        .harness
+        .releases
+        .partial
+        .store(true, Ordering::SeqCst);
+    assert_eq!(client.plays(movie).await, json!(WORKING));
+    client
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_that_ran_out_does_not_make_a_release_wait_when_a_source_of_the_search_failed() {
+    let client = plays_after_a_wait_of_another_release(DAY_SECONDS + 1).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    assert!(!client.open_release(movie).is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_that_did_not_run_out_makes_a_release_wait_when_a_source_of_the_search_failed() {
+    let client = plays_after_a_wait_of_another_release(DAY_SECONDS - MARK_SECONDS).await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    assert!(client.open_release(movie).is_fallback());
+    assert!(chosen(&client, movie).is_none());
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_view_does_not_make_a_fallback_the_choice_when_a_source_of_its_search_failed() {
     let client = Client::new().await;
