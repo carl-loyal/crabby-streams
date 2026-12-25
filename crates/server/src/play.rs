@@ -2056,14 +2056,12 @@ fn ahead(candidate: &Candidate, opened: Merit) -> bool {
 struct Again<M> {
     opened: Arc<Opened<M>>,
     limit: Merit,
-    outranked: bool,
 }
 
 impl<M> Again<M> {
-    fn stays(&self, store: &Store, now: i64) -> String {
-        self.opened
-            .fallback
-            .store(self.outranked, Ordering::Relaxed);
+    fn stays(&self, order: &Order, store: &Store, now: i64) -> String {
+        let outranked = order.unsettled(&[]).is_some_and(|best| best < self.limit);
+        self.opened.fallback.store(outranked, Ordering::Relaxed);
         remember(store, &self.opened, now);
         NO_BETTER.to_owned()
     }
@@ -2088,12 +2086,14 @@ struct Order {
     cut: Vec<Candidate>,
     prepared: Vec<Identity>,
     attempts: usize,
+    limit: Option<Merit>,
+    spared: Option<Merit>,
     preload: bool,
     patient: bool,
 }
 
 impl Order {
-    fn new(mut queue: Vec<Candidate>, searched: bool, preload: bool) -> Self {
+    fn new(mut queue: Vec<Candidate>, searched: bool, preload: bool, limit: Option<Merit>) -> Self {
         if searched {
             queue.sort_by_key(place);
         } else {
@@ -2107,6 +2107,8 @@ impl Order {
             cut,
             prepared: Vec::new(),
             attempts: 0,
+            limit,
+            spared: None,
             preload,
             patient: false,
         }
@@ -2120,6 +2122,9 @@ impl Order {
 
     fn turn(&self, candidate: &Candidate) -> Turn {
         let release = &candidate.release;
+        if self.limit.is_some_and(|limit| !ahead(candidate, limit)) {
+            return Turn::Never;
+        }
         if self.patient {
             return if self.has_budget(release) {
                 Turn::Now
@@ -2194,10 +2199,14 @@ impl Order {
         candidate
     }
 
-    fn fail(&mut self, release: &Found, tried: bool) {
+    fn fail(&mut self, candidate: &Candidate, tried: bool, settled: bool) {
         self.attempts += usize::from(tried);
         self.prepared
-            .retain(|identity| *identity != release.identity);
+            .retain(|identity| *identity != candidate.release.identity);
+        if !settled {
+            let failed = merit(candidate);
+            self.spared = Some(self.spared.map_or(failed, |best| best.min(failed)));
+        }
     }
 
     fn beside(&mut self, running: &[Running]) -> Option<Beside> {
@@ -2228,6 +2237,19 @@ impl Order {
             .chain(running.iter().map(|entry| &entry.candidate))
             .filter(|candidate| !candidate.marked && !candidate.release.immediate)
             .min_by_key(|candidate| merit(candidate))
+    }
+
+    fn unsettled(&self, running: &[Running]) -> Option<Merit> {
+        self.left
+            .iter()
+            .chain(&self.queue)
+            .chain(&self.held)
+            .chain(&self.cut)
+            .chain(running.iter().map(|entry| &entry.candidate))
+            .filter(|candidate| !candidate.marked)
+            .map(merit)
+            .chain(self.spared)
+            .min()
     }
 
     fn rest(mut self) -> Vec<Ranked> {
@@ -2300,22 +2322,19 @@ async fn open_release<R: Releases>(
                 .find(|candidate| candidate.release.identity == opened.release.identity)
                 .map(merit)
             else {
+                remember(&marks.0, &opened, now);
                 return Err("the search did not find the open release".to_owned());
             };
-            let outranked = candidates.iter().any(|candidate| ahead(candidate, limit));
-            Some(Again {
-                opened,
-                limit,
-                outranked,
-            })
+            Some(Again { opened, limit })
         }
         None => None,
     };
-    let mut order = Order::new(candidates, searched, preload);
+    let limit = again.as_ref().map(|again| again.limit);
+    let mut order = Order::new(candidates, searched, preload, limit);
     if order.queue.is_empty() {
         return Err("no release was found".to_owned());
     }
-    if preload {
+    if preload && again.is_none() {
         order.settle();
         if order.queue.is_empty() {
             return Err("no cached release can start now".to_owned());
@@ -2339,20 +2358,12 @@ async fn open_release<R: Releases>(
             if order.attempts >= MAX_ATTEMPTS {
                 break;
             }
-            let candidate = order.next();
-            if let Some(again) = &again
-                && !candidate
-                    .as_ref()
-                    .is_some_and(|candidate| ahead(candidate, again.limit))
-            {
-                return Err(again.stays(&marks.0, now));
-            }
-            match candidate {
+            match order.next() {
                 Some(candidate) => {
                     running.push(opener.launch(&mut flight, candidate));
                     next_start = Instant::now() + head_start;
                 }
-                None if order.wait() => {
+                None if again.is_none() && order.wait() => {
                     eprintln!(
                         "{}: no release can start now, so the open waits for one",
                         crate::NAME
@@ -2377,11 +2388,6 @@ async fn open_release<R: Releases>(
                         Beside::Slow => true,
                     };
                     if slow && let Some(candidate) = order.next() {
-                        if let Some(again) = &again
-                            && !ahead(&candidate, again.limit)
-                        {
-                            return Err(again.stays(&marks.0, now));
-                        }
                         eprintln!(
                             "{}: a release is slow to open, so the next one opens too",
                             crate::NAME
@@ -2424,7 +2430,7 @@ async fn open_release<R: Releases>(
             }
             Tried::Refused(refusal) => {
                 next_start = Instant::now();
-                order.fail(&candidate.release, refusal.tried);
+                order.fail(&candidate, refusal.tried, refusal.dead);
                 eprintln!(
                     "{}: a release cannot be opened: {}",
                     crate::NAME,
@@ -2437,7 +2443,8 @@ async fn open_release<R: Releases>(
             }
             Tried::Failed(failure) => {
                 next_start = Instant::now();
-                order.fail(&candidate.release, true);
+                let again_soon = failure.expired && !renewed.contains(&candidate.release.identity);
+                order.fail(&candidate, true, failure.hold.is_some() || again_soon);
                 eprintln!(
                     "{}: a release cannot be probed: {}",
                     crate::NAME,
@@ -2447,7 +2454,7 @@ async fn open_release<R: Releases>(
                     marks.mark(key, &candidate.release, &failure.reason, hold);
                 }
                 opener.releases.forget(&candidate.release, wanted);
-                if failure.expired && !renewed.contains(&candidate.release.identity) {
+                if again_soon {
                     renewed.push(candidate.release.identity.clone());
                     order.queue.push_front(candidate);
                 }
@@ -2478,7 +2485,14 @@ async fn open_release<R: Releases>(
                 } = probed;
                 let reached = merit(&candidate);
                 let waiting = order.awaited(&running).filter(|_| searched);
-                let awaited = waiting.map(merit).or(carried);
+                let awaited = if again.is_some() {
+                    order
+                        .unsettled(&running)
+                        .filter(|best| *best < reached)
+                        .or(waiting.map(merit))
+                } else {
+                    waiting.map(merit).or(carried)
+                };
                 let noted = waiting
                     .filter(|waiting| merit(waiting) < reached)
                     .map(|waiting| waiting.release.clone());
@@ -2531,7 +2545,19 @@ async fn open_release<R: Releases>(
             }
         }
     }
-    Err(last)
+    let Some(again) = again else {
+        return Err(last);
+    };
+    if !preload
+        && let Some(waiting) = order.awaited(&[])
+        && merit(waiting) < again.limit
+        && early
+            .as_ref()
+            .is_none_or(|early| early.identity != waiting.release.identity)
+    {
+        opener.releases.touch(&waiting.release, now);
+    }
+    Err(again.stays(&order, &marks.0, now))
 }
 
 struct Opener<R> {

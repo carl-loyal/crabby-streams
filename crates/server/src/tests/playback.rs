@@ -68,6 +68,11 @@ const HEDGED_OPEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(30
 const SLOW_LINK: &str = "Slow.Link.Release.2016.1080p.WEB-DL-GRP";
 const SLOW_LINK_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SLOW_LINK_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+const MIDDLE: &str = "Middle.Release.2016.1080p.WEB-DL-GRP";
+const MIDDLE_HASH: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const REFUSED: &str = "Refused.Release.2016.2160p.WEB-DL-GRP";
+const MAX_OPEN_ATTEMPTS: usize = 3;
+const SLOW_BETTER_DELAY: std::time::Duration = std::time::Duration::from_millis(2500);
 const CROWD: &str = "Crowd.Release.2016.1080p.WEB-DL-GRP";
 const MANY_RELEASES: usize = 12;
 const SPARE: &str = "Spare.Release.2016.1080p.WEB-DL-GRP";
@@ -194,6 +199,12 @@ pub struct Clips {
     direct_better: AtomicBool,
     broken_better: AtomicBool,
     busy_better: AtomicBool,
+    busy_ahead: AtomicUsize,
+    slow_better: AtomicBool,
+    better_reads: Mutex<std::collections::VecDeque<Failure>>,
+    middle: AtomicBool,
+    waiting_middle: AtomicBool,
+    busy_middle: AtomicBool,
     stuck_better: AtomicBool,
     vanished: AtomicBool,
     dropped: AtomicBool,
@@ -243,6 +254,13 @@ impl Clips {
 
     fn touched(&self) -> Vec<String> {
         self.touched.lock().expect("the touched releases").clone()
+    }
+
+    fn unread_better(&self, failures: impl IntoIterator<Item = Failure>) {
+        self.better_reads
+            .lock()
+            .expect("the reads")
+            .extend(failures);
     }
 }
 
@@ -314,6 +332,15 @@ impl Releases for Clips {
             }
             ranked.insert(0, better);
         }
+        if self.middle.load(Ordering::SeqCst) {
+            let mut middle = found(MIDDLE, MIDDLE_HASH);
+            middle.cached = !self.waiting_middle.load(Ordering::SeqCst);
+            middle.immediate = middle.cached;
+            ranked.insert(1, middle);
+        }
+        for index in 0..self.busy_ahead.load(Ordering::SeqCst) {
+            ranked.insert(0, found(REFUSED, &format!("d{index:039x}")));
+        }
         if self.flaky.load(Ordering::SeqCst) {
             ranked.insert(0, found(FLAKY, FLAKY_HASH));
         }
@@ -374,6 +401,9 @@ impl Releases for Clips {
                 tokio::time::sleep(PREPARE_DELAY).await;
             }
         }
+        if found.title == BETTER && self.slow_better.load(Ordering::SeqCst) {
+            tokio::time::sleep(SLOW_BETTER_DELAY).await;
+        }
         let stalled = (found.title == STALLED && self.stalled.load(Ordering::SeqCst))
             || (found.title == BETTER && self.stuck_better.load(Ordering::SeqCst));
         if stalled {
@@ -396,7 +426,10 @@ impl Releases for Clips {
                 preparing: false,
             });
         }
-        if found.title == BETTER && self.busy_better.load(Ordering::SeqCst) {
+        let busy = found.title == REFUSED
+            || (found.title == BETTER && self.busy_better.load(Ordering::SeqCst))
+            || (found.title == MIDDLE && self.busy_middle.load(Ordering::SeqCst));
+        if busy {
             return Err(Refusal {
                 reason: "a busy service".to_owned(),
                 dead: false,
@@ -432,6 +465,13 @@ impl Releases for Clips {
             BUSY => Failure::Passing,
             EXPIRING => Failure::Expired,
             _ => Failure::Dead,
+        };
+        let unread = (found.title == BETTER)
+            .then(|| self.better_reads.lock().expect("the reads").pop_front())
+            .flatten();
+        let (available, failure) = match unread {
+            Some(failure) => (0, failure),
+            None => (available, failure),
         };
         let kept = Arc::clone(&self.kept);
         let title = found.title.clone();
@@ -2364,7 +2404,7 @@ async fn a_fallback_stays_open_when_the_new_search_does_not_find_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_fallback_is_chosen_after_the_better_release_gets_a_failure_mark() {
+async fn a_fallback_is_chosen_when_the_better_release_gets_a_failure_mark() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
     let movie = ItemKey::Movie(ARRIVAL);
@@ -2372,19 +2412,11 @@ async fn a_fallback_is_chosen_after_the_better_release_gets_a_failure_mark() {
     let before = client.open_release(movie);
     releases.ready_better.store(true, Ordering::SeqCst);
     releases.broken_better.store(true, Ordering::SeqCst);
-    let (session, source) = client.session(movie, &direct_profile()).await;
-    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(client.plays(movie).await, json!(WORKING));
     assert_eq!(asked(releases, BETTER), 1);
     assert_eq!(asked(releases, WORKING), 1);
     assert!(Arc::ptr_eq(&before, &client.open_release(movie)));
     assert!(eventually(|| client.marked(movie, BETTER_HASH)).await);
-    assert!(before.is_fallback());
-    assert!(chosen(&client, movie).is_none());
-    client.end(&session);
-    before.rest();
-    assert_eq!(client.plays(movie).await, json!(WORKING));
-    assert_eq!(asked(releases, BETTER), 1);
-    assert!(Arc::ptr_eq(&before, &client.open_release(movie)));
     assert!(!before.is_fallback());
     assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
 }
@@ -2458,26 +2490,203 @@ async fn a_fallback_stays_open_when_no_release_can_start_now() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_better_release_that_stalls_is_tried_again_in_a_later_playback() {
+async fn a_fallback_is_chosen_when_the_better_release_cannot_be_read() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
     let movie = ItemKey::Movie(ARRIVAL);
     client.rested_fallback(movie).await;
-    let before = client.open_release(movie);
     releases.ready_better.store(true, Ordering::SeqCst);
-    releases.stuck_better.store(true, Ordering::SeqCst);
+    releases.unread_better([Failure::Dead]);
+    assert_eq!(client.plays(movie).await, json!(WORKING));
+    assert!(eventually(|| client.marked(movie, BETTER_HASH)).await);
+    assert!(!client.open_release(movie).is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_is_chosen_when_the_better_release_expires_and_then_cannot_be_read() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.unread_better([Failure::Expired, Failure::Dead]);
+    assert_eq!(client.plays(movie).await, json!(WORKING));
+    assert_eq!(asked(releases, BETTER), 2);
+    assert!(eventually(|| client.marked(movie, BETTER_HASH)).await);
+    assert!(!client.open_release(movie).is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_better_release_that_cannot_be_read_now_is_tried_again_in_a_later_playback() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.unread_better([Failure::Passing]);
     let (session, source) = client.session(movie, &direct_profile()).await;
     assert_eq!(source["Name"], json!(WORKING));
+    assert!(!client.marked(movie, BETTER_HASH));
+    assert!(client.open_release(movie).is_fallback());
+    assert!(chosen(&client, movie).is_none());
+    client.end(&session);
+    client.open_release(movie).rest();
+    assert_eq!(client.plays(movie).await, json!(BETTER));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_that_the_search_does_not_find_is_chosen_after_one_day() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.dropped.store(true, Ordering::SeqCst);
+    client.wait_since_yesterday(movie);
+    assert_eq!(client.plays(movie).await, json!(WORKING));
+    assert_eq!(releases.searched().len(), 2);
+    assert!(!client.open_release(movie).is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_playback_adds_the_waiting_release_behind_one_that_fails_without_a_mark() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    assert_eq!(releases.touched(), [BETTER]);
+    releases.busy_ahead.store(1, Ordering::SeqCst);
+    assert_eq!(client.plays(movie).await, json!(WORKING));
+    assert_eq!(asked(releases, REFUSED), 1);
+    assert_eq!(releases.touched(), [BETTER, BETTER]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_after_a_failed_better_one_is_a_fallback_while_another_one_waits() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.middle.store(true, Ordering::SeqCst);
+    releases.waiting_middle.store(true, Ordering::SeqCst);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(BETTER));
+    assert!(!client.open_release(movie).is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("the session");
+    client.harness.play.fail(&play.opened, "a test");
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(releases.searched().len(), 2);
+    assert!(client.open_release(movie).is_fallback());
+    assert!(chosen(&client, movie).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_release_after_a_failed_better_one_is_chosen_when_no_release_waits() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.middle.store(true, Ordering::SeqCst);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(BETTER));
+    assert_eq!(asked(releases, MIDDLE), 0);
+    let play = client
+        .harness
+        .play
+        .session(&session, client.harness.user.id, web::now())
+        .expect("the session");
+    client.harness.play.fail(&play.opened, "a test");
+    releases.busy_middle.store(true, Ordering::SeqCst);
+    let (_, again) = client.session(movie, &direct_profile()).await;
+    assert_eq!(again["Name"], json!(WORKING));
+    assert_eq!(asked(releases, MIDDLE), 1);
+    assert_eq!(releases.searched().len(), 2);
+    assert!(!client.open_release(movie).is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_playback_waits_for_a_better_release_that_opens_slowly() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.slow_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.plays(movie).await, json!(BETTER));
     assert_eq!(asked(releases, BETTER), 1);
     assert_eq!(asked(releases, WORKING), 1);
-    assert!(Arc::ptr_eq(&before, &client.open_release(movie)));
-    assert!(before.is_fallback());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playback_does_not_wait_for_a_better_release_that_does_not_open() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let play = impatient(&client);
+    assert_eq!(started(&play, &client, movie).await, WORKING);
+    rest(&play, &client, movie);
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.stuck_better.store(true, Ordering::SeqCst);
+    assert_eq!(started(&play, &client, movie).await, WORKING);
+    assert_eq!(asked(releases, BETTER), 1);
+    let kept = play.known(movie, client.taste()).expect("an open release");
+    assert!(kept.is_fallback());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_opens_beside_a_stalled_better_one_is_a_fallback_too() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.stuck_better.store(true, Ordering::SeqCst);
+    releases.middle.store(true, Ordering::SeqCst);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(MIDDLE));
+    assert!(client.keeps_open(movie, MIDDLE).await);
+    assert!(client.open_release(movie).is_fallback());
     assert!(chosen(&client, movie).is_none());
     releases.stuck_better.store(false, Ordering::SeqCst);
     client.end(&session);
-    before.rest();
+    client.open_release(movie).rest();
     assert_eq!(client.plays(movie).await, json!(BETTER));
-    assert_eq!(asked(releases, BETTER), 2);
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_uses_all_attempts_keeps_the_fallback_until_one_day_is_over() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases
+        .busy_ahead
+        .store(MAX_OPEN_ATTEMPTS, Ordering::SeqCst);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(WORKING));
+    assert_eq!(asked(releases, REFUSED), MAX_OPEN_ATTEMPTS);
+    assert!(client.open_release(movie).is_fallback());
+    assert!(chosen(&client, movie).is_none());
+    client.end(&session);
+    client.open_release(movie).rest();
+    client.wait_since_yesterday(movie);
+    assert_eq!(client.plays(movie).await, json!(WORKING));
+    assert!(!client.open_release(movie).is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
 }
 
 #[tokio::test(flavor = "multi_thread")]
