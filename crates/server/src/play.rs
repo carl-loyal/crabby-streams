@@ -2964,32 +2964,23 @@ impl<R: Releases> Playback<R> {
     }
 
     fn adopted(&self, key: OpenKey, now: i64) -> Option<Arc<Opened<R::Media>>> {
-        let flight = self.preloaded.get(&key)?;
-        if self.opening(key, now) {
-            self.preloaded.cancel(&key);
-            return None;
-        }
-        match flight.peek() {
-            Some(Ok(opened)) => {
-                self.preloaded.cancel(&key);
-                if !opened.usable(now) {
-                    return Some(opened);
-                }
-                let ready = Arc::clone(&opened);
-                let kept =
-                    self.opened
-                        .renew(key, |known| known.usable(now), async move { Ok(ready) });
-                match kept.peek() {
-                    Some(Ok(known)) => Some(known),
-                    _ => Some(opened),
-                }
-            }
-            Some(Err(_)) => None,
+        let opened = match self.preloaded.get(&key)?.peek() {
+            Some(Ok(opened)) => opened,
+            Some(Err(_)) => return None,
             None => {
                 self.preloaded.cancel_running(&key);
-                None
+                return None;
             }
+        };
+        if !opened.usable(now) {
+            self.preloaded.cancel(&key);
+            return (!self.opening(key, now)).then_some(opened);
         }
+        let kept = self
+            .opened
+            .put(key, |known| known.usable(now), Arc::clone(&opened));
+        self.preloaded.cancel(&key);
+        kept.peek().and_then(Result::ok)
     }
 
     pub fn has_ended(&self, id: &str) -> bool {
@@ -3331,12 +3322,11 @@ impl<R: Releases> Playback<R> {
             found.release.title,
             kept.release.title
         );
-        let ready = Arc::clone(&found);
         let current =
             |known: &Arc<Opened<R::Media>>| known.usable(now) && !Arc::ptr_eq(known, kept);
         let swapped = self
             .opened
-            .renew((kept.key, kept.taste), current, async move { Ok(ready) });
+            .put((kept.key, kept.taste), current, Arc::clone(&found));
         match swapped.peek() {
             Some(Ok(known)) => known,
             _ => found,

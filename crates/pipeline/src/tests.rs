@@ -804,6 +804,34 @@ async fn renew_replaces_only_a_stale_value() {
 }
 
 #[tokio::test]
+async fn put_gives_a_ready_value_at_once_and_keeps_a_good_or_a_running_entry() {
+    let flights: Flights<u32, u32, String> = Flights::new(4);
+    let mut ready = flights.put(1, |_| true, 1);
+    assert_eq!(ready.peek(), Some(Ok(1)));
+    assert!(!ready.is_running());
+    assert_eq!(ready.wait().await, Some(Ok(1)));
+    assert_eq!(
+        flights.get(&1).and_then(|flight| flight.peek()),
+        Some(Ok(1))
+    );
+    let kept = flights.put(1, |value| *value == 1, 2);
+    assert_eq!(kept.peek(), Some(Ok(1)));
+    let replaced = flights.put(1, |value| *value == 2, 3);
+    assert_eq!(replaced.peek(), Some(Ok(3)));
+    assert_eq!(
+        flights.get(&1).and_then(|flight| flight.peek()),
+        Some(Ok(3))
+    );
+    let mut joined = flights.renew(1, |value| *value == 3, async { Ok(4) });
+    assert_eq!(joined.wait().await, Some(Ok(3)));
+    let running = flights.start(2, std::future::pending());
+    let beside = flights.put(2, |_| false, 5);
+    assert_eq!(beside.peek(), None);
+    assert!(running.is_running());
+    assert_eq!(flights.len(), 2);
+}
+
+#[tokio::test]
 async fn a_panicked_flight_runs_again() {
     let flights: Flights<u32, u32, String> = Flights::new(2);
     let mut broken = flights.start(1, async { panic!("the work failed") });

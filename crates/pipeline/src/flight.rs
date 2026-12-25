@@ -11,7 +11,7 @@ type Outcome<V, E> = Option<Result<V, E>>;
 struct Entry<V, E> {
     receiver: watch::Receiver<Outcome<V, E>>,
     id: u64,
-    _task: Task<()>,
+    _task: Option<Task<()>>,
 }
 
 impl<V, E> Entry<V, E> {
@@ -167,6 +167,32 @@ where
                 }
             }
         });
+        self.admit(inner, key, id, (receiver, Some(task)))
+    }
+
+    pub fn put<S>(&self, key: K, keep: S, value: V) -> Flight<V, E>
+    where
+        S: FnOnce(&V) -> bool,
+    {
+        let mut inner = lock(&self.inner);
+        if let Some(entry) = inner.entries.get(&key)
+            && entry.kept(keep)
+        {
+            return Flight(entry.receiver.clone());
+        }
+        inner.sequence += 1;
+        let id = inner.sequence;
+        let (_, receiver) = watch::channel(Some(Ok(value)));
+        self.admit(inner, key, id, (receiver, None))
+    }
+
+    fn admit(
+        &self,
+        mut inner: MutexGuard<'_, Inner<K, V, E>>,
+        key: K,
+        id: u64,
+        (receiver, task): (watch::Receiver<Outcome<V, E>>, Option<Task<()>>),
+    ) -> Flight<V, E> {
         let flight = Flight(receiver.clone());
         let replaced = inner.entries.insert(
             key.clone(),

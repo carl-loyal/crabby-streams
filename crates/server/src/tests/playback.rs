@@ -3503,6 +3503,24 @@ async fn a_page_view_looks_for_the_better_release_when_the_preloaded_fallback_re
     assert_eq!(asked(releases, BETTER), 1);
 }
 
+#[tokio::test]
+async fn a_playback_makes_the_better_release_of_a_page_view_the_open_release() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    let play = &client.harness.play;
+    assert_eq!(viewed_title(play, &client, movie).await, WORKING);
+    rest(play, &client, movie);
+    releases.ready_better.store(true, Ordering::SeqCst);
+    assert_eq!(viewed_title(play, &client, movie).await, BETTER);
+    assert_eq!(started(play, &client, movie).await, BETTER);
+    assert_eq!(client.open_release(movie).release.title, BETTER);
+    assert_eq!(started(play, &client, movie).await, BETTER);
+    assert_eq!(releases.searched().len(), 2);
+    assert_eq!(play.looks(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_preload_looks_for_the_better_release_only_after_a_rest() {
     let client = Client::new().await;
