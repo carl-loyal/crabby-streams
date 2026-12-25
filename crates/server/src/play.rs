@@ -515,16 +515,22 @@ enum Purpose {
     Preload,
 }
 
+type Merit = (bool, usize);
+
 #[derive(Clone)]
 enum Pick {
     Search(Query, Title),
-    Known(Vec<Ranked>),
+    Known {
+        releases: Vec<Ranked>,
+        awaited: Option<Merit>,
+    },
 }
 
 pub struct Opened<M> {
     pub key: ItemKey,
     pub release: Found,
     rank: usize,
+    awaited: Option<Merit>,
     pub upstream: Arc<M>,
     pub spans: Arc<Spans>,
     pub info: MediaInfo,
@@ -649,6 +655,15 @@ impl<M> Opened<M> {
 
     pub(crate) fn is_fallback(&self) -> bool {
         self.fallback.load(Ordering::Relaxed)
+    }
+
+    fn merit(&self) -> Merit {
+        (self.release.format_score < 0, self.rank)
+    }
+
+    fn awaited(&self) -> Option<Merit> {
+        self.awaited
+            .filter(|best| self.is_fallback() || *best >= self.merit())
     }
 
     fn settle(&self, now: i64) {
@@ -2030,36 +2045,17 @@ fn place(candidate: &Candidate) -> (bool, bool, usize) {
     (candidate.marked, !fast(&candidate.release), candidate.rank)
 }
 
-fn merit(candidate: &Candidate) -> (bool, usize) {
+fn merit(candidate: &Candidate) -> Merit {
     (candidate.release.format_score < 0, candidate.rank)
 }
 
-#[derive(Clone, Copy)]
-struct Standing {
-    marked: bool,
-    merit: (bool, usize),
-}
-
-impl Standing {
-    fn of(candidate: &Candidate) -> Self {
-        Self {
-            marked: candidate.marked,
-            merit: merit(candidate),
-        }
-    }
-}
-
-fn ahead(candidate: &Candidate, opened: Standing) -> bool {
-    !candidate.marked && (opened.marked || merit(candidate) < opened.merit)
-}
-
-fn waits_ahead(waiting: &Candidate, opened: Standing) -> bool {
-    !waiting.release.immediate && ahead(waiting, opened)
+fn ahead(candidate: &Candidate, opened: Merit) -> bool {
+    !candidate.marked && merit(candidate) < opened
 }
 
 struct Again<M> {
     opened: Arc<Opened<M>>,
-    standing: Standing,
+    limit: Merit,
     outranked: bool,
 }
 
@@ -2089,6 +2085,7 @@ struct Order {
     queue: VecDeque<Candidate>,
     held: Vec<Candidate>,
     left: Vec<Candidate>,
+    cut: Vec<Candidate>,
     prepared: Vec<Identity>,
     attempts: usize,
     preload: bool,
@@ -2102,11 +2099,12 @@ impl Order {
         } else {
             queue.sort_by_key(|candidate| candidate.marked);
         }
-        queue.truncate(MAX_CANDIDATES + 1);
+        let cut = queue.split_off(queue.len().min(MAX_CANDIDATES + 1));
         Self {
             queue: queue.into(),
             held: Vec::new(),
             left: Vec::new(),
+            cut,
             prepared: Vec::new(),
             attempts: 0,
             preload,
@@ -2221,13 +2219,15 @@ impl Order {
         }
     }
 
-    fn waits_for_better(&self, opened: Standing, running: &[Running]) -> bool {
+    fn awaited<'a>(&'a self, running: &'a [Running]) -> Option<&'a Candidate> {
         self.left
             .iter()
             .chain(&self.queue)
             .chain(&self.held)
+            .chain(&self.cut)
             .chain(running.iter().map(|entry| &entry.candidate))
-            .any(|waiting| waits_ahead(waiting, opened))
+            .filter(|candidate| !candidate.marked && !candidate.release.immediate)
+            .min_by_key(|candidate| merit(candidate))
     }
 
     fn rest(mut self) -> Vec<Ranked> {
@@ -2267,17 +2267,18 @@ async fn open_release<R: Releases>(
         preload,
     } = lineup;
     let searched = matches!(pick, Pick::Search(..));
-    let ranked = match pick {
+    let (ranked, carried) = match pick {
         Pick::Search(query, title) => {
             let found = releases.find(query, title, taste, now).await;
             timeline.mark("search");
-            found
+            let ranked = found
                 .into_iter()
                 .enumerate()
                 .map(|(rank, release)| Ranked { rank, release })
-                .collect()
+                .collect();
+            (ranked, None)
         }
-        Pick::Known(candidates) => candidates,
+        Pick::Known { releases, awaited } => (releases, awaited),
     };
     let candidates: Vec<Candidate> = ranked
         .into_iter()
@@ -2288,25 +2289,23 @@ async fn open_release<R: Releases>(
             asked: false,
         })
         .collect();
-    let better = better(&candidates).filter(|_| searched).cloned();
-    if !preload && let Some(better) = &better {
-        releases.touch(better, now);
+    let early = better(&candidates).filter(|_| searched).cloned();
+    if !preload && let Some(early) = &early {
+        releases.touch(early, now);
     }
     let again = match again {
         Some(opened) => {
-            let Some(standing) = candidates
+            let Some(limit) = candidates
                 .iter()
                 .find(|candidate| candidate.release.identity == opened.release.identity)
-                .map(Standing::of)
+                .map(merit)
             else {
                 return Err("the search did not find the open release".to_owned());
             };
-            let outranked = candidates
-                .iter()
-                .any(|candidate| ahead(candidate, standing));
+            let outranked = candidates.iter().any(|candidate| ahead(candidate, limit));
             Some(Again {
                 opened,
-                standing,
+                limit,
                 outranked,
             })
         }
@@ -2344,7 +2343,7 @@ async fn open_release<R: Releases>(
             if let Some(again) = &again
                 && !candidate
                     .as_ref()
-                    .is_some_and(|candidate| ahead(candidate, again.standing))
+                    .is_some_and(|candidate| ahead(candidate, again.limit))
             {
                 return Err(again.stays(&marks.0, now));
             }
@@ -2379,7 +2378,7 @@ async fn open_release<R: Releases>(
                     };
                     if slow && let Some(candidate) = order.next() {
                         if let Some(again) = &again
-                            && !ahead(&candidate, again.standing)
+                            && !ahead(&candidate, again.limit)
                         {
                             return Err(again.stays(&marks.0, now));
                         }
@@ -2477,12 +2476,26 @@ async fn open_release<R: Releases>(
                     cues,
                     ..
                 } = probed;
-                let fallback = order.waits_for_better(Standing::of(&candidate), &running);
+                let reached = merit(&candidate);
+                let waiting = order.awaited(&running).filter(|_| searched);
+                let awaited = waiting.map(merit).or(carried);
+                let noted = waiting
+                    .filter(|waiting| merit(waiting) < reached)
+                    .map(|waiting| waiting.release.clone());
+                if !preload
+                    && let Some(noted) = &noted
+                    && early
+                        .as_ref()
+                        .is_none_or(|early| early.identity != noted.identity)
+                {
+                    opener.releases.touch(noted, now);
+                }
                 let mut candidates = order.rest();
                 candidates.extend(running.drain(..).map(|entry| entry.candidate.ranked()));
                 return Ok(Arc::new(Opened {
                     key,
                     rank: candidate.rank,
+                    awaited,
                     release: Found {
                         preparing: false,
                         immediate: true,
@@ -2499,8 +2512,8 @@ async fn open_release<R: Releases>(
                     taste,
                     wanted,
                     candidates,
-                    better: Mutex::new(better.filter(|_| preload)),
-                    fallback: AtomicBool::new(fallback),
+                    better: Mutex::new(noted.filter(|_| preload)),
+                    fallback: AtomicBool::new(awaited.is_some_and(|best| best < reached)),
                     settled: AtomicI64::new(now),
                     failed: AtomicBool::new(false),
                     link_expires,
@@ -2951,15 +2964,21 @@ impl<R: Releases> Playback<R> {
                 ..previous.lineup()
             };
             if previous.failed() && !previous.candidates.is_empty() {
-                return self
-                    .start_open(lineup, Pick::Known(previous.candidates.clone()), now)
-                    .await;
+                let known = Pick::Known {
+                    releases: previous.candidates.clone(),
+                    awaited: previous.awaited(),
+                };
+                return self.start_open(lineup, known, now).await;
             }
             if !previous.failed() && previous.recent(now) {
                 let mut known = Vec::with_capacity(previous.candidates.len() + 1);
                 known.push(previous.ranked());
                 known.extend(previous.candidates.iter().cloned());
-                return self.start_open(lineup, Pick::Known(known), now).await;
+                let known = Pick::Known {
+                    releases: known,
+                    awaited: previous.awaited(),
+                };
+                return self.start_open(lineup, known, now).await;
             }
         }
         let target = target(meta, key, now)
@@ -2967,10 +2986,11 @@ impl<R: Releases> Playback<R> {
             .ok_or_else(|| "the item is not known".to_owned())?;
         let lineup = Lineup::of(flight_key, &target, preload);
         if let Some(found) = self.usable_pick(key, taste, now) {
-            match self
-                .start_open(lineup.clone(), Pick::Known(vec![Ranked::first(found)]), now)
-                .await
-            {
+            let saved = Pick::Known {
+                releases: vec![Ranked::first(found)],
+                awaited: None,
+            };
+            match self.start_open(lineup.clone(), saved, now).await {
                 Ok(opened) => return Ok(opened),
                 Err(error) => eprintln!(
                     "{}: the saved release of {} does not open, so a search starts: {error}",
@@ -3270,7 +3290,10 @@ impl<R: Releases> Playback<R> {
                 open_release(
                     self.stores(),
                     active.lineup(),
-                    Pick::Known(known),
+                    Pick::Known {
+                        releases: known,
+                        awaited: active.awaited(),
+                    },
                     now,
                     self.head_start,
                     None,
