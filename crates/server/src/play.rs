@@ -532,11 +532,17 @@ enum Purpose {
 type Merit = (bool, usize);
 
 #[derive(Clone)]
+struct Awaited {
+    merit: Merit,
+    release: Option<Identity>,
+}
+
+#[derive(Clone)]
 enum Pick {
     Search(Query, Title),
     Known {
         releases: Vec<Ranked>,
-        awaited: Option<Merit>,
+        awaited: Option<Awaited>,
     },
 }
 
@@ -544,7 +550,7 @@ pub struct Opened<M> {
     pub key: ItemKey,
     pub release: Found,
     rank: usize,
-    awaited: Option<Merit>,
+    awaited: Option<Awaited>,
     sure: bool,
     pub upstream: Arc<M>,
     pub spans: Arc<Spans>,
@@ -684,9 +690,16 @@ impl<M> Opened<M> {
         (self.release.format_score < 0, self.rank)
     }
 
-    fn awaited(&self) -> Option<Merit> {
+    fn awaited(&self) -> Option<Awaited> {
         self.awaited
-            .filter(|best| self.is_fallback() || *best >= self.merit())
+            .clone()
+            .filter(|best| self.is_fallback() || best.merit >= self.merit())
+    }
+
+    fn awaits(&self, release: &Identity) -> bool {
+        self.awaited
+            .as_ref()
+            .is_some_and(|best| best.release.as_ref() == Some(release))
     }
 
     fn settle(&self, now: i64) {
@@ -2192,7 +2205,7 @@ struct Order {
     attempts: usize,
     limit: Option<Merit>,
     spared: Option<Merit>,
-    delayed: Option<Merit>,
+    delayed: Option<Awaited>,
     preload: bool,
     patient: bool,
 }
@@ -2312,8 +2325,12 @@ impl Order {
         if !settled {
             let failed = merit(candidate);
             self.spared = Some(self.spared.map_or(failed, |best| best.min(failed)));
-            if !candidate.marked && !candidate.release.immediate {
-                self.delayed = Some(self.delayed.map_or(failed, |best| best.min(failed)));
+            let waited = !candidate.marked && !candidate.release.immediate;
+            if waited && self.delayed.as_ref().is_none_or(|best| failed < best.merit) {
+                self.delayed = Some(Awaited {
+                    merit: failed,
+                    release: Some(candidate.release.identity.clone()),
+                });
             }
         }
     }
@@ -2351,6 +2368,12 @@ impl Order {
         self.unopened(running)
             .filter(|candidate| !candidate.release.immediate)
             .min_by_key(|candidate| merit(candidate))
+    }
+
+    fn release(&self, wanted: Merit, running: &[Running]) -> Option<Identity> {
+        self.unopened(running)
+            .find(|candidate| merit(candidate) == wanted)
+            .map(|candidate| candidate.release.identity.clone())
     }
 
     fn unsettled(&self, running: &[Running]) -> Option<Merit> {
@@ -2608,12 +2631,25 @@ async fn open_release<R: Releases>(
                         .unsettled(&running)
                         .filter(|best| *best < reached)
                         .or(waiting.map(merit))
+                        .map(|best| Awaited {
+                            merit: best,
+                            release: order.release(best, &running),
+                        })
                 } else {
-                    [waiting.map(merit), order.delayed, carried]
+                    let hoped = waiting.map(|waiting| Awaited {
+                        merit: merit(waiting),
+                        release: Some(waiting.release.identity.clone()),
+                    });
+                    [hoped, order.delayed.clone(), carried.clone()]
                         .into_iter()
                         .flatten()
-                        .min()
+                        .min_by_key(|best| best.merit)
                 };
+                let fallback = awaited.as_ref().is_some_and(|best| best.merit < reached);
+                let sure = sure
+                    || again
+                        .as_ref()
+                        .is_some_and(|again| again.opened.awaits(&candidate.release.identity));
                 let noted = waiting
                     .filter(|waiting| merit(waiting) < reached)
                     .map(|waiting| waiting.release.clone());
@@ -2649,7 +2685,7 @@ async fn open_release<R: Releases>(
                     wanted,
                     candidates,
                     better: Mutex::new(noted.filter(|_| preload)),
-                    fallback: AtomicBool::new(awaited.is_some_and(|best| best < reached)),
+                    fallback: AtomicBool::new(fallback),
                     settled: AtomicI64::new(now),
                     previewed: AtomicI64::new(0),
                     failed: AtomicBool::new(false),
