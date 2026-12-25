@@ -2914,10 +2914,157 @@ async fn a_stored_usenet_download_that_failed_is_removed_and_refused() {
     );
 }
 
+const FAILED_DOWNLOAD: i64 = 7;
+
+fn failed_download() -> Reply {
+    data(
+        json!({"id": FAILED_DOWNLOAD, "hash": "h", "download_state": "failed (aborted)", "download_present": false, "files": []}),
+    )
+}
+
+async fn store_with_failed_download(directory: &TestDirectory) -> Arc<Store> {
+    let store = directory.store();
+    store
+        .add_download(
+            DownloadKind::Usenet,
+            FAILED_DOWNLOAD,
+            &movie_release().identity.text(),
+            NOW,
+        )
+        .await
+        .expect("added");
+    store
+}
+
+fn keeps_failed_download(mock: &Mock, store: &Store) -> bool {
+    mock.count("usenet/controlusenetdownload") == 0
+        && store
+            .added_download(DownloadKind::Usenet, FAILED_DOWNLOAD)
+            .expect("read")
+            .is_some()
+}
+
 #[tokio::test]
 async fn a_release_streams_directly_when_only_its_torbox_download_failed() {
+    for patience in [Patience::Brief, Patience::Long] {
+        let directory = TestDirectory::new();
+        let store = store_with_failed_download(&directory).await;
+        let mock = Mock::new(|call| {
+            let url = call.url.as_str();
+            if url.starts_with("https://indexer.example.org/") {
+                reply(200, movie_nzb())
+            } else if url.ends_with("usenet/checkcached") {
+                data(json!([]))
+            } else if url.ends_with("usenet/mylist") {
+                failed_download()
+            } else {
+                reply(404, "")
+            }
+        });
+        let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+        let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_direct(pool);
+        let resolved = resolver
+            .resolve(&movie_release(), Wanted::Movie, NOW, patience)
+            .await
+            .expect("a source");
+        assert!(matches!(resolved, Resolved::Direct(_)));
+        assert!(keeps_failed_download(&mock, &store));
+    }
+}
+
+#[tokio::test]
+async fn a_failed_torbox_download_is_replaced_when_torbox_has_the_release_cached() {
     let directory = TestDirectory::new();
-    let store = directory.store();
+    let store = store_with_failed_download(&directory).await;
+    let cached = md5_text(&movie_nzb()).to_ascii_uppercase();
+    let mock = Mock::new(move |call| {
+        let url = call.url.as_str();
+        let failed = FAILED_DOWNLOAD.to_string();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(200, movie_nzb())
+        } else if url.ends_with("usenet/checkcached") {
+            data(json!([{"hash": cached, "name": "x", "size": 1}]))
+        } else if url.ends_with("usenet/controlusenetdownload") {
+            data(Value::Null)
+        } else if url.ends_with("usenet/createusenetdownload") {
+            data(json!({"usenetdownload_id": 9, "hash": "h", "auth_id": "x"}))
+        } else if url.ends_with("usenet/mylist") && parameter(call, "id") == Some(failed.as_str()) {
+            failed_download()
+        } else if url.ends_with("usenet/mylist") {
+            data(
+                json!({"id": 9, "hash": "h", "download_present": true, "files": [{"id": 1, "name": MOVIE_NAME, "size": 5}]}),
+            )
+        } else if url.ends_with("usenet/requestdl") {
+            data(json!("https://cdn.example.org/usenet"))
+        } else {
+            reply(404, "")
+        }
+    });
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store))
+        .with_poll(Duration::from_millis(5))
+        .with_direct(pool);
+    let link = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Brief)
+        .await
+        .expect("a source")
+        .into_link()
+        .expect("a link");
+    assert_eq!(link.url, "https://cdn.example.org/usenet");
+    assert_eq!(mock.count("usenet/controlusenetdownload"), 1);
+    assert_eq!(mock.count("usenet/createusenetdownload"), 1);
+    assert!(
+        store
+            .added_download(DownloadKind::Usenet, FAILED_DOWNLOAD)
+            .expect("read")
+            .is_none()
+    );
+    assert!(
+        store
+            .added_download(DownloadKind::Usenet, 9)
+            .expect("read")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn an_indexer_error_does_not_end_a_release_whose_torbox_download_failed() {
+    let directory = TestDirectory::new();
+    let store = store_with_failed_download(&directory).await;
+    let mock = Mock::new(|call| {
+        let url = call.url.as_str();
+        if url.starts_with("https://indexer.example.org/") {
+            reply(503, "")
+        } else if url.ends_with("usenet/mylist") {
+            failed_download()
+        } else {
+            reply(404, "")
+        }
+    });
+    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_direct(pool);
+    let result = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Brief)
+        .await
+        .map(Resolved::into_link);
+    assert_eq!(result, Err(Error::Status(503)));
+    assert!(keeps_failed_download(&mock, &store));
+}
+
+struct NoNews;
+
+impl Connect for NoNews {
+    type Stream = DuplexStream;
+
+    async fn connect(&self) -> std::io::Result<DuplexStream> {
+        Err(std::io::ErrorKind::ConnectionRefused.into())
+    }
+}
+
+#[tokio::test]
+async fn a_news_server_error_does_not_end_a_release_whose_torbox_download_failed() {
+    let directory = TestDirectory::new();
+    let store = store_with_failed_download(&directory).await;
     let mock = Mock::new(|call| {
         let url = call.url.as_str();
         if url.starts_with("https://indexer.example.org/") {
@@ -2925,32 +3072,19 @@ async fn a_release_streams_directly_when_only_its_torbox_download_failed() {
         } else if url.ends_with("usenet/checkcached") {
             data(json!([]))
         } else if url.ends_with("usenet/mylist") {
-            data(
-                json!({"id": 9, "hash": "h", "download_state": "failed (aborted)", "download_present": false, "files": []}),
-            )
+            failed_download()
         } else {
             reply(404, "")
         }
     });
-    let release = movie_release();
-    store
-        .add_download(DownloadKind::Usenet, 9, &release.identity.text(), NOW)
-        .await
-        .expect("added");
-    let pool = Arc::new(Pool::new(LocalNews(news_with(&[1, 2])), None, 2));
+    let pool = Arc::new(Pool::new(NoNews, None, 2));
     let resolver = Resolver::new(Arc::clone(&mock), Arc::clone(&store)).with_direct(pool);
-    let resolved = resolver
-        .resolve(&release, Wanted::Movie, NOW, Patience::Brief)
+    let result = resolver
+        .resolve(&movie_release(), Wanted::Movie, NOW, Patience::Brief)
         .await
-        .expect("a source");
-    assert!(matches!(resolved, Resolved::Direct(_)));
-    assert_eq!(mock.count("usenet/controlusenetdownload"), 0);
-    assert!(
-        store
-            .added_download(DownloadKind::Usenet, 9)
-            .expect("read")
-            .is_some()
-    );
+        .map(Resolved::into_link);
+    assert!(matches!(result, Err(Error::Usenet(_))));
+    assert!(keeps_failed_download(&mock, &store));
 }
 
 #[tokio::test]

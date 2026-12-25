@@ -568,11 +568,14 @@ impl<H: Http, C: Connect> Resolver<H, C> {
             Ok(grabbed) => grabbed,
             Err(error) => {
                 return match stored {
-                    Some((id, _)) => Ok(Usenet::Download { id, cached: false }),
-                    None => Err(error),
+                    Some((id, Stored::Ready | Stored::Unfinished)) => {
+                        Ok(Usenet::Download { id, cached: false })
+                    }
+                    Some((_, Stored::Failed)) | None => Err(error),
                 };
             }
         };
+        let failed = matches!(stored, Some((_, Stored::Failed)));
         if !cached && let Some(pool) = &self.direct {
             let hint = found.filename.as_deref();
             match direct(pool, &nzb, wanted, hint).await {
@@ -594,11 +597,17 @@ impl<H: Http, C: Connect> Resolver<H, C> {
                         Patience::Long => Ok(Usenet::Download { id, cached: false }),
                     };
                 }
+                Err(error) if failed => return Err(error),
                 Err(_) => {}
             }
         }
-        if let Some((id, _)) = stored {
-            return Ok(Usenet::Download { id, cached: false });
+        match stored {
+            Some((id, Stored::Failed)) => {
+                self.delete_checked(DownloadKind::Usenet, id).await?;
+                self.store.remove_download(DownloadKind::Usenet, id).await?;
+            }
+            Some((id, _)) => return Ok(Usenet::Download { id, cached: false }),
+            None => {}
         }
         let id = self
             .create_usenet(found, identity, nzb, cached, now)
