@@ -117,6 +117,7 @@ const TENTHS: i64 = 10;
 const SECONDS_PER_MINUTE: i64 = 60;
 const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
 const DAY_SECONDS: i64 = 24 * SECONDS_PER_HOUR;
+const HALF_HOUR_SECONDS: i64 = SECONDS_PER_HOUR / 2;
 const CHOICE_DAYS: i64 = 14;
 const TICKS_PER_MILLISECOND: i64 = TICKS_PER_SECOND / 1000;
 const LONGER_FILE_SECONDS: i64 = 60;
@@ -5809,7 +5810,7 @@ async fn a_stream_without_a_session_id_passes_a_playback_that_lost_its_release_l
         .play
         .latest(harness.user.id, movie)
         .expect("the session");
-    play.leave();
+    play.leave(HALF_HOUR_SECONDS);
     for _ in 0..2 {
         assert_eq!(data(client.direct(movie).await).await.len(), CLIP.len());
     }
@@ -5838,8 +5839,37 @@ async fn playback_of_the_better_release(client: &Client, movie: ItemKey) -> Arc<
 
 async fn unused_playback_of_the_better_release(client: &Client, movie: ItemKey) -> Arc<Play<Clip>> {
     let play = playback_of_the_better_release(client, movie).await;
-    play.leave();
+    play.leave(HALF_HOUR_SECONDS);
     play
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_id_passes_a_playback_that_was_not_used_for_a_day() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let play = playback_of_the_better_release(&client, movie).await;
+    play.leave(DAY_SECONDS);
+    releases.busy_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.direct(movie).await.status(), StatusCode::OK);
+    assert_eq!(client.open_release(movie).release.title, WORKING);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_of_a_stream_that_passed_a_lost_playback_does_not_bring_the_playback_back() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let play = playback_of_the_better_release(&client, movie).await;
+    client.harness.play.fail(&play.opened, "a test");
+    releases.broken_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+    play.leave(HALF_HOUR_SECONDS);
+    assert_eq!(client.direct(movie).await.status(), StatusCode::OK);
+    let report = json!({"ItemId": id(movie), "PositionTicks": TICKS_PER_SECOND});
+    let status = client.report("/Sessions/Playing/Progress", &report).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(client.direct(movie).await.status(), StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5933,13 +5963,13 @@ async fn a_stream_without_a_session_id_does_not_pass_a_playback_that_still_sends
             .play
             .latest(harness.user.id, movie)
             .expect("the session");
-        play.leave();
+        play.leave(HALF_HOUR_SECONDS);
         play.opened.idle();
         harness.play.fail(&play.opened, "a test");
         assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
         drop(response);
         assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
-        play.leave();
+        play.leave(HALF_HOUR_SECONDS);
         assert_eq!(client.direct(movie).await.status(), StatusCode::OK);
         assert_eq!(client.open_release(movie).release.title, SPARE);
     }
@@ -5959,7 +5989,7 @@ async fn a_stream_without_a_session_id_keeps_a_playback_in_use_that_opens_its_re
         .play
         .latest(harness.user.id, movie)
         .expect("the session");
-    play.leave();
+    play.leave(HALF_HOUR_SECONDS);
     assert_eq!(data(client.direct(movie).await).await.len(), CLIP.len());
     assert_eq!(asked(releases, WORKING), 2);
     let own = harness

@@ -60,6 +60,7 @@ pub(crate) const SEARCH_LANGUAGE: Language = Language::En;
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 const SPARE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OPEN_LIFETIME_SECONDS: i64 = 30 * 60;
+const ABANDONED_SECONDS: i64 = 24 * 60 * 60;
 const FALLBACK_REST_SECONDS: i64 = 30;
 const CHECK_LIMIT: Duration = Duration::from_secs(5);
 const SLOW_CHECK: &str = "the check for a better release took too long";
@@ -988,13 +989,20 @@ impl<M> Play<M> {
         !self.usage.lasts(now)
     }
 
+    fn is_abandoned(&self, now: i64) -> bool {
+        self.stale(now)
+            && now.saturating_sub(self.usage.last.load(Ordering::SeqCst)) >= ABANDONED_SECONDS
+    }
+
     pub fn streaming(&self) -> Streaming {
         Streaming::new(&self.usage)
     }
 
     #[cfg(test)]
-    pub fn leave(&self) {
-        self.usage.last.store(0, Ordering::SeqCst);
+    pub fn leave(&self, seconds: i64) {
+        self.usage
+            .last
+            .store(crate::web::now() - seconds, Ordering::SeqCst);
     }
 
     fn burn(&self) -> Option<usize> {
@@ -3318,6 +3326,7 @@ impl<R: Releases> Playback<R> {
                 Ok(own)
             }
             Err(error) if error == LOST_RELEASE => Err(play.lose()),
+            Err(_) if play.is_abandoned(now) => Err(play.lose()),
             Err(error) => {
                 play.missed.store(true, Ordering::Relaxed);
                 Err(error)
