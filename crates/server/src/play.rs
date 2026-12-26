@@ -42,7 +42,7 @@ const MAX_ATTEMPTS: usize = 3;
 const INDEX_ALLOWANCE: u64 = 8 * 1024 * 1024;
 const MAX_SESSIONS: usize = 64;
 const MAX_OPENED: usize = 16;
-const MAX_STREAMED_ITEMS: usize = 64;
+const MAX_STREAMED_ITEMS: usize = MAX_OPENED;
 const MAX_LEASE_INTERVAL_SECONDS: u64 = 10 * 60;
 const LEASES_PER_IDLE_TIME: u64 = 4;
 const LEASE_INTERVAL_SECONDS: i64 = {
@@ -1418,6 +1418,31 @@ impl Drop for Streaming {
     }
 }
 
+struct Streamed<M> {
+    opened: Arc<Opened<M>>,
+    usage: Arc<Usage>,
+}
+
+impl<M> Streamed<M> {
+    fn held(&self, now: i64) -> Option<Arc<Opened<M>>> {
+        (self.usage.lasts(now) && !self.opened.failed()).then(|| Arc::clone(&self.opened))
+    }
+}
+
+fn make_room<M>(streamed: &mut HashMap<OpenKey, Streamed<M>>) {
+    while streamed.len() >= MAX_STREAMED_ITEMS {
+        let oldest = streamed
+            .iter()
+            .filter(|(_, item)| item.usage.running.load(Ordering::SeqCst) == 0)
+            .min_by_key(|(_, item)| item.usage.last.load(Ordering::SeqCst))
+            .map(|(key, _)| *key);
+        let Some(oldest) = oldest else {
+            return;
+        };
+        streamed.remove(&oldest);
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CheckKey {
     open: OpenKey,
@@ -1443,7 +1468,7 @@ pub struct Playback<R: Releases> {
     opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     preloaded: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     checks: Flights<CheckKey, Arc<Opened<R::Media>>, String>,
-    streamed: Mutex<HashMap<OpenKey, Arc<Usage>>>,
+    streamed: Mutex<HashMap<OpenKey, Streamed<R::Media>>>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
@@ -2917,9 +2942,19 @@ impl<R: Releases> Playback<R> {
 
     #[cfg(test)]
     pub fn pause_streams(&self, key: ItemKey, taste: Taste) {
+        self.last_stream_at(key, taste, 0);
+    }
+
+    #[cfg(test)]
+    pub fn last_stream_at(&self, key: ItemKey, taste: Taste, last: i64) {
         if let Some(item) = lock(&self.streamed).get(&(key, taste)) {
-            item.last.store(0, Ordering::SeqCst);
+            item.usage.last.store(last, Ordering::SeqCst);
         }
+    }
+
+    #[cfg(test)]
+    pub fn streamed_items(&self) -> Vec<(ItemKey, Taste)> {
+        lock(&self.streamed).keys().copied().collect()
     }
 
     pub fn preload<S: Source + 'static>(
@@ -3106,23 +3141,49 @@ impl<R: Releases> Playback<R> {
         let opened = self
             .open_as(meta, key, taste, now, Purpose::Continue)
             .await?;
-        let streaming = self.streaming((key, taste), now);
-        let shared = self.opened.get(&(key, taste)).and_then(finished);
-        Ok((self.taken(shared.unwrap_or(opened), now), streaming))
+        let (opened, streaming) = self.streaming((key, taste), opened, now);
+        Ok((self.taken(opened, now), streaming))
     }
 
-    fn streaming(&self, key: OpenKey, now: i64) -> Streaming {
+    fn streaming(
+        &self,
+        key: OpenKey,
+        opened: Arc<Opened<R::Media>>,
+        now: i64,
+    ) -> (Arc<Opened<R::Media>>, Streaming) {
         let mut streamed = lock(&self.streamed);
-        if streamed.len() >= MAX_STREAMED_ITEMS {
-            streamed.retain(|_, item| item.lasts(now));
+        if let Some(item) = streamed.get_mut(&key).filter(|item| item.usage.lasts(now)) {
+            if !item.opened.usable(now) {
+                item.opened = opened;
+            }
+            return (Arc::clone(&item.opened), Streaming::new(&item.usage));
         }
-        Streaming::new(streamed.entry(key).or_default())
+        let shared = self.opened.get(&key).and_then(finished);
+        let opened = shared.unwrap_or(opened);
+        let usage = Arc::default();
+        let streaming = Streaming::new(&usage);
+        streamed.remove(&key);
+        make_room(&mut streamed);
+        streamed.insert(
+            key,
+            Streamed {
+                opened: Arc::clone(&opened),
+                usage,
+            },
+        );
+        (opened, streaming)
     }
 
     fn streams(&self, key: OpenKey, now: i64) -> bool {
         lock(&self.streamed)
             .get(&key)
-            .is_some_and(|item| item.lasts(now))
+            .is_some_and(|item| item.usage.lasts(now))
+    }
+
+    fn streamed_release(&self, key: OpenKey, now: i64) -> Option<Arc<Opened<R::Media>>> {
+        let mut streamed = lock(&self.streamed);
+        streamed.retain(|_, item| item.usage.lasts(now));
+        streamed.get(&key)?.held(now)
     }
 
     pub async fn resume(
@@ -3246,34 +3307,45 @@ impl<R: Releases> Playback<R> {
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let preload = purpose == Purpose::Preload;
         let flight_key = (key, taste);
+        let streamed = self.streamed_release(flight_key, now);
+        if let Some(opened) = streamed.as_ref().filter(|opened| opened.usable(now)) {
+            opened.touch(now);
+            return Ok(Arc::clone(opened));
+        }
         let mut previous = None;
         let ready = if preload {
             self.preloaded.get(&flight_key).and_then(finished)
         } else {
             self.adopted(flight_key, now)
         };
-        if let Some(opened) = ready {
+        if let Some(mut opened) = ready {
             if opened.usable(now) {
-                let opened = self.checked(meta, opened, now, purpose).await;
-                opened.touch(now);
-                return Ok(opened);
+                opened = self.checked(meta, opened, now, purpose).await;
+                if opened.usable(now) {
+                    opened.touch(now);
+                    return Ok(opened);
+                }
             }
             previous = Some(opened);
         }
         if let Some(mut flight) = self.opened.get(&flight_key) {
             match tokio::time::timeout(open_wait(), flight.wait()).await {
-                Ok(Some(Ok(opened))) if opened.usable(now) => {
-                    let opened = self.checked(meta, opened, now, purpose).await;
-                    opened.touch(now);
-                    return Ok(opened);
+                Ok(Some(Ok(mut opened))) => {
+                    if opened.usable(now) {
+                        opened = self.checked(meta, opened, now, purpose).await;
+                        if opened.usable(now) {
+                            opened.touch(now);
+                            return Ok(opened);
+                        }
+                    }
+                    previous = Some(opened);
                 }
-                Ok(Some(Ok(opened))) => previous = Some(opened),
                 Ok(Some(Err(reason))) => return Err(reason),
                 Ok(None) => {}
                 Err(_) => return Err(SLOW_OPEN.to_owned()),
             }
         }
-        if let Some(previous) = previous {
+        if let Some(previous) = streamed.or(previous) {
             if !preload {
                 self.add_better(&previous, now);
             }
@@ -3284,7 +3356,11 @@ impl<R: Releases> Playback<R> {
             let due = purpose != Purpose::Continue
                 && previous.is_fallback()
                 && !self.in_use(&previous, now);
-            if due && let Some(found) = self.looked(&previous, now, purpose) {
+            if due
+                && let Some(found) = self
+                    .looked(&previous, now, purpose)
+                    .filter(|found| found.usable(now))
+            {
                 found.touch(now);
                 return Ok(found);
             }
@@ -3429,11 +3505,16 @@ impl<R: Releases> Playback<R> {
         now: i64,
     ) -> Arc<Opened<R::Media>> {
         let key = (kept.key, kept.taste);
-        let stays = |known: &Arc<Opened<R::Media>>| {
-            known.usable(now) && (!Arc::ptr_eq(known, kept) || self.streams(key, now))
+        let opened = {
+            let streamed = lock(&self.streamed);
+            if let Some(held) = streamed.get(&key).and_then(|item| item.held(now)) {
+                return held;
+            }
+            let stays =
+                |known: &Arc<Opened<R::Media>>| known.usable(now) && !Arc::ptr_eq(known, kept);
+            let shared = self.opened.put(key, stays, Arc::clone(&found));
+            shared.peek().and_then(Result::ok).unwrap_or(found)
         };
-        let shared = self.opened.put(key, stays, Arc::clone(&found));
-        let opened = shared.peek().and_then(Result::ok).unwrap_or(found);
         if !Arc::ptr_eq(&opened, kept) {
             for check in check_keys(kept) {
                 self.checks.cancel(&check);

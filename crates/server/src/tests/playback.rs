@@ -108,6 +108,7 @@ const REQUIRED_STREAM_FIELDS: [&str; 10] = [
     "Index",
 ];
 const MISSING_MOVIE: u32 = 999_999;
+const OPEN_RELEASES: usize = 16;
 const POLL_ROUNDS: usize = 100;
 const POLL_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const NEAR_END_TENTHS: i64 = 9;
@@ -3141,6 +3142,133 @@ async fn a_long_request_of_a_stream_without_a_session_keeps_its_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_keeps_its_file_when_its_link_runs_out_while_a_look_runs() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.gated.store(true, Ordering::SeqCst);
+    let play = Arc::clone(&client.harness.play);
+    let meta = Arc::clone(&client.harness.meta);
+    let taste = client.taste();
+    let start = tokio::spawn(async move { play.start(&meta, movie, taste, web::now()).await });
+    assert!(eventually(|| releases.searches_started.load(Ordering::SeqCst) == 2).await);
+    let streamed = client.streams(movie).await;
+    assert_eq!(streamed.release.title, WORKING);
+    client.harness.play.note(
+        &streamed,
+        &crabby_pipeline::Error::Expired("a test".to_owned()),
+    );
+    releases.gate.notify_one();
+    let given = start.await.expect("a playback start").expect("an open");
+    assert_eq!(given.release.title, WORKING);
+    assert!(!given.expired());
+    let next = client.streams(movie).await;
+    assert_eq!(next.release.title, WORKING);
+    assert!(Arc::ptr_eq(&given, &next));
+    assert_eq!(asked(releases, WORKING), 2);
+}
+
+fn other_items(client: &Client) -> Vec<(ItemKey, Taste)> {
+    let episode = |episode| ItemKey::Episode {
+        show: COASTLINE,
+        season: 1,
+        episode,
+    };
+    let mut items = Vec::new();
+    for language in crabby_config::Language::ALL {
+        for quality in crabby_config::Quality::ALL {
+            for anime_audio in crabby_config::AnimeAudio::ALL {
+                let taste = Taste {
+                    language: *language,
+                    quality: *quality,
+                    anime_audio: *anime_audio,
+                };
+                if taste != client.taste() {
+                    items.push((ItemKey::Movie(ARRIVAL), taste));
+                }
+                items.extend([(episode(1), taste), (episode(2), taste)]);
+            }
+        }
+    }
+    items
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_keeps_its_file_when_many_other_releases_open() {
+    for link_ran_out in [false, true] {
+        let client = Client::new().await;
+        let releases = &client.harness.releases;
+        let movie = ItemKey::Movie(ARRIVAL);
+        client.rested_fallback(movie).await;
+        let play = &client.harness.play;
+        let meta = &client.harness.meta;
+        let streamed = client.streams(movie).await;
+        assert_eq!(streamed.release.title, WORKING);
+        releases.ready_better.store(true, Ordering::SeqCst);
+        for (item, taste) in other_items(&client).into_iter().take(OPEN_RELEASES) {
+            play.start(meta, item, taste, web::now())
+                .await
+                .expect("an open");
+        }
+        assert!(play.known(movie, client.taste()).is_none());
+        if link_ran_out {
+            play.note(
+                &streamed,
+                &crabby_pipeline::Error::Expired("a test".to_owned()),
+            );
+        }
+        assert_eq!(viewed_title(play, &client, movie).await, WORKING);
+        assert_eq!(started(play, &client, movie).await, WORKING);
+        assert_eq!(client.streams(movie).await.release.title, WORKING);
+        assert_eq!(asked(releases, WORKING), 1 + usize::from(link_ran_out));
+        play.pause_streams(movie, client.taste());
+        streamed.rest();
+        if let Some(open) = play.known(movie, client.taste()) {
+            open.rest();
+        }
+        assert_eq!(started(play, &client, movie).await, BETTER);
+        assert_eq!(client.streams(movie).await.release.title, BETTER);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_running_streams_without_a_session_keep_their_files_above_the_limit() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let play = &client.harness.play;
+    let meta = &client.harness.meta;
+    let first = web::now();
+    let (_, body) = play
+        .open(meta, movie, client.taste(), first)
+        .await
+        .expect("an open");
+    let others = other_items(&client);
+    for (index, (item, taste)) in others.iter().take(OPEN_RELEASES + 1).enumerate() {
+        drop(
+            play.open(meta, *item, *taste, first)
+                .await
+                .expect("an open"),
+        );
+        let last = first + i64::try_from(index).expect("an index");
+        play.last_stream_at(*item, *taste, last);
+    }
+    let kept = play.streamed_items();
+    assert_eq!(kept.len(), OPEN_RELEASES);
+    assert!(kept.contains(&(movie, client.taste())));
+    assert!(!kept.contains(&others[0]));
+    assert!(!kept.contains(&others[1]));
+    assert!(kept.contains(&others[2]));
+    drop(body);
+    let (item, taste) = others[0];
+    play.start(meta, item, taste, first + DAY_SECONDS)
+        .await
+        .expect("an open");
+    assert!(play.streamed_items().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_response_that_is_not_sent_to_its_end_keeps_the_file_of_a_stream_without_a_session() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
@@ -4196,35 +4324,33 @@ async fn a_release_that_fails_while_a_look_runs_is_not_saved() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_better_release_replaces_a_release_that_expired_while_the_look_ran() {
-    let client = Client::new().await;
-    let releases = &client.harness.releases;
-    releases.spare.store(true, Ordering::SeqCst);
-    let movie = ItemKey::Movie(ARRIVAL);
-    client.rested_fallback(movie).await;
-    let kept = client.open_release(movie);
-    releases.ready_better.store(true, Ordering::SeqCst);
-    releases.slow_better.store(true, Ordering::SeqCst);
-    let harness = &client.harness;
-    let changed = async {
-        assert!(eventually(|| asked(releases, BETTER) == 1).await);
-        harness.play.fail(&kept, "a test");
-        let spare = harness
-            .play
-            .open(&harness.meta, movie, client.taste(), web::now())
-            .await
-            .expect("an open")
-            .0;
-        assert_eq!(spare.release.title, SPARE);
-        harness.play.note(
-            &spare,
-            &crabby_pipeline::Error::Expired("a test".to_owned()),
-        );
-    };
-    let (name, ()) = tokio::join!(client.plays(movie), changed);
-    assert_eq!(name, json!(BETTER));
-    assert!(client.keeps_open(movie, BETTER).await);
-    assert_eq!(asked(releases, BETTER), 1);
+async fn a_better_release_replaces_another_release_only_when_that_one_expired_while_the_look_ran() {
+    for (expired, given) in [(true, BETTER), (false, SPARE)] {
+        let client = Client::new().await;
+        let releases = &client.harness.releases;
+        releases.spare.store(true, Ordering::SeqCst);
+        let movie = ItemKey::Movie(ARRIVAL);
+        client.rested_fallback(movie).await;
+        let kept = client.open_release(movie);
+        releases.ready_better.store(true, Ordering::SeqCst);
+        releases.slow_better.store(true, Ordering::SeqCst);
+        let play = &client.harness.play;
+        let changed = async {
+            assert!(eventually(|| asked(releases, BETTER) == 1).await);
+            play.fail(&kept, "a test");
+            assert_eq!(started(play, &client, movie).await, SPARE);
+            if expired {
+                play.note(
+                    &client.open_release(movie),
+                    &crabby_pipeline::Error::Expired("a test".to_owned()),
+                );
+            }
+        };
+        let (name, ()) = tokio::join!(client.plays(movie), changed);
+        assert_eq!(name, json!(given));
+        assert!(client.keeps_open(movie, given).await);
+        assert_eq!(asked(releases, BETTER), 1);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
