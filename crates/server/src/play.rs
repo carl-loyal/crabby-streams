@@ -3221,6 +3221,17 @@ impl<R: Releases> Playback<R> {
         streamed.get(&key)?.held(now)
     }
 
+    fn let_go(&self, lost: &Arc<Opened<R::Media>>) {
+        let key = (lost.key, lost.taste);
+        let mut streamed = lock(&self.streamed);
+        if streamed
+            .get(&key)
+            .is_some_and(|item| Arc::ptr_eq(&item.opened, lost))
+        {
+            streamed.remove(&key);
+        }
+    }
+
     pub async fn resume(
         &self,
         play: &Play<R::Media>,
@@ -3416,8 +3427,13 @@ impl<R: Releases> Playback<R> {
                     releases: known,
                     awaited: previous.awaited(),
                 };
-                let opened = self.start_open(lineup, known, Some(previous), now).await?;
-                let opened = self.checked(meta, opened, now, purpose).await;
+                let opened = self
+                    .start_open(lineup, known, Some(Arc::clone(&previous)), now)
+                    .await;
+                if opened.is_err() && !preload {
+                    self.let_go(&previous);
+                }
+                let opened = self.checked(meta, opened?, now, purpose).await;
                 opened.touch(now);
                 return Ok(opened);
             }
