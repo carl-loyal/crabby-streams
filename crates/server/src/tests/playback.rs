@@ -2917,6 +2917,41 @@ async fn a_search_after_the_wait_makes_the_same_release_the_choice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_page_view_after_the_wait_does_not_make_the_release_the_choice() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    client.wait_since_yesterday(movie);
+    client.open_release(movie).idle();
+    let viewed = client.preloaded(movie).await;
+    assert_eq!(viewed.release.title, WORKING);
+    assert!(chosen(&client, movie).is_none());
+    client
+        .harness
+        .releases
+        .ready_better
+        .store(true, Ordering::SeqCst);
+    viewed.rest();
+    assert_eq!(client.plays(movie).await, json!(BETTER));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_fallback_starts_its_own_wait_after_the_one_of_another_release() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    client.wait_since_yesterday(movie);
+    client.open_release(movie).idle();
+    releases.middle.store(true, Ordering::SeqCst);
+    assert_eq!(client.plays_and_rests(movie).await, json!(MIDDLE));
+    assert!(client.open_release(movie).is_fallback());
+    assert_eq!(client.waits_with(movie).as_deref(), Some(MIDDLE));
+    assert!(client.waits(movie));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_release_does_not_wait_for_itself() {
     let client = Client::new().await;
     let releases = &client.harness.releases;

@@ -2753,6 +2753,7 @@ async fn open_release<R: Releases>(
                 let waited_out = picked::waited_out(&marks.0, key, taste, now);
                 let undecided = !sure && (known_waits || (again.is_some() && waited_out.is_none()));
                 let decided = searched
+                    && !preload
                     && again.is_none()
                     && waited_out.as_ref() == Some(&candidate.release.identity);
                 let fallback = !decided && (best.is_some() || undecided);
