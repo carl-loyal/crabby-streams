@@ -3177,6 +3177,9 @@ impl<R: Releases> Playback<R> {
             .open_as(meta, key, taste, now, Purpose::Continue)
             .await?;
         let (opened, streaming) = self.streaming((key, taste), opened, now);
+        if opened.is_fallback() && picked::ran_out(&self.store, key, taste, now) {
+            opened.claim();
+        }
         Ok((self.taken(opened, now), streaming))
     }
 

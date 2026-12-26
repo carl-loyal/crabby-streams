@@ -2813,6 +2813,26 @@ async fn the_awaited_release_ends_the_wait_when_it_opens_in_place_of_the_fallbac
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_does_not_make_a_fallback_the_choice_when_its_wait_runs_out() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    let response = client.direct(movie).await;
+    client.open_release(movie).idle();
+    client.wait_since_yesterday(movie);
+    assert_eq!(client.direct(movie).await.status(), StatusCode::OK);
+    drop(response);
+    assert!(client.keeps_open(movie, WORKING).await);
+    assert!(chosen(&client, movie).is_none());
+    client.harness.play.pause_streams(movie, client.taste());
+    client.open_release(movie).rest();
+    releases.ready_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.plays(movie).await, json!(BETTER));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_release_after_a_failed_fallback_waits_for_the_release_that_the_last_look_awaited() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
