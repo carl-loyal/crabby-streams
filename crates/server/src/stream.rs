@@ -14,7 +14,7 @@ use crabby_media::{Kind, Segments, TextFormat, master_playlist, media_playlist, 
 use crabby_meta::ItemKey;
 use crabby_pipeline::{Feed, Upstream};
 
-use crate::app::{App, Backend, Viewer};
+use crate::app::{App, Backend, MediaViewer, Viewer};
 use crate::external;
 use crate::items;
 use crate::play::{Opened, Play, Streaming};
@@ -282,7 +282,7 @@ fn font_type(kind: &str) -> Option<&'static str> {
 
 pub async fn direct<B: Backend>(
     State(app): State<App<B>>,
-    viewer: Viewer,
+    MediaViewer(viewer): MediaViewer,
     Path(params): Path<Params>,
     method: Method,
     uri: Uri,
@@ -362,7 +362,7 @@ fn segment_type(segments: Segments) -> &'static str {
 
 pub async fn master<B: Backend>(
     State(app): State<App<B>>,
-    viewer: Viewer,
+    MediaViewer(viewer): MediaViewer,
     Path(params): Path<Params>,
     uri: Uri,
 ) -> Response {
@@ -386,7 +386,7 @@ pub async fn master<B: Backend>(
 
 pub async fn main_playlist<B: Backend>(
     State(app): State<App<B>>,
-    viewer: Viewer,
+    MediaViewer(viewer): MediaViewer,
     Path(params): Path<Params>,
     uri: Uri,
 ) -> Response {
@@ -417,7 +417,7 @@ pub async fn main_playlist<B: Backend>(
 
 pub async fn segment<B: Backend>(
     State(app): State<App<B>>,
-    viewer: Viewer,
+    MediaViewer(viewer): MediaViewer,
     Path(params): Path<Params>,
     uri: Uri,
 ) -> Response {
@@ -470,7 +470,7 @@ fn same_source(params: &Params, key: ItemKey) -> bool {
 
 pub async fn subtitle<B: Backend>(
     State(app): State<App<B>>,
-    viewer: Viewer,
+    MediaViewer(viewer): MediaViewer,
     Path(params): Path<Params>,
     uri: Uri,
 ) -> Response {
@@ -571,7 +571,7 @@ async fn embedded<B: Backend>(
 
 pub async fn attachment<B: Backend>(
     State(app): State<App<B>>,
-    viewer: Viewer,
+    MediaViewer(viewer): MediaViewer,
     Path(params): Path<Params>,
     uri: Uri,
 ) -> Response {

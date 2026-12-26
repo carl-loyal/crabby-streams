@@ -90,18 +90,31 @@ impl<B: Backend> FromRequestParts<App<B>> for Viewer {
     type Rejection = StatusCode;
 
     async fn from_request_parts(parts: &mut Parts, app: &App<B>) -> Result<Self, StatusCode> {
-        let (user, _) =
-            jellyfin::authenticated(&app.auth, &parts.headers, &parts.uri, Binding::Device)
-                .ok_or(StatusCode::UNAUTHORIZED)?;
-        let own = ids::user(&user);
-        let other = web::repeated(&parts.uri)
-            .remove(USER_PARAMETER)
-            .unwrap_or_default()
-            .iter()
-            .any(|claimed| !claimed.is_empty() && !ids::same(claimed, &own));
-        if other {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        Ok(Viewer::new(user))
+        viewer(parts, app, Binding::Device)
     }
+}
+
+pub struct MediaViewer(pub Viewer);
+
+impl<B: Backend> FromRequestParts<App<B>> for MediaViewer {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App<B>) -> Result<Self, StatusCode> {
+        viewer(parts, app, Binding::Token).map(Self)
+    }
+}
+
+fn viewer<B: Backend>(parts: &Parts, app: &App<B>, binding: Binding) -> Result<Viewer, StatusCode> {
+    let (user, _) = jellyfin::authenticated(&app.auth, &parts.headers, &parts.uri, binding)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let own = ids::user(&user);
+    let other = web::repeated(&parts.uri)
+        .remove(USER_PARAMETER)
+        .unwrap_or_default()
+        .iter()
+        .any(|claimed| !claimed.is_empty() && !ids::same(claimed, &own));
+    if other {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Viewer::new(user))
 }

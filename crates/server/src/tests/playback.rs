@@ -1135,6 +1135,62 @@ async fn hls_serves_playlists_and_transport_segments_and_restarts_on_a_seek() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_media_url_works_with_only_the_token() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let item = id(movie);
+    let (session, source) = client.session(movie, &segment_profile("ts")).await;
+    let attachment = source["MediaAttachments"][0]["DeliveryUrl"]
+        .as_str()
+        .and_then(|url| url.split_once('?'))
+        .map(|(path, _)| path.to_owned())
+        .expect("an attachment URL");
+    let base = format!("/Videos/{item}");
+    let query = format!("PlaySessionId={session}");
+    let status = async |uri: String| {
+        client
+            .harness
+            .send(Request::get(uri).body(Body::empty()).expect("a request"))
+            .await
+            .status()
+    };
+    let token = format!("ApiKey={}", client.token);
+    let stranger = "0123456789abcdef0123456789abcdef";
+    for path in [
+        format!("{base}/stream.mkv"),
+        format!("{base}/master.m3u8"),
+        format!("{base}/main.m3u8"),
+        format!("{base}/hls1/main/0.ts"),
+        format!("{base}/{item}/Subtitles/{SUBTITLE_INDEX}/0/Stream.vtt"),
+        attachment,
+    ] {
+        let uri = format!("{path}?{query}&{token}");
+        assert_eq!(status(uri.clone()).await, StatusCode::OK, "{path}");
+        for (extra, expected) in [
+            ("DeviceId=web-1".to_owned(), StatusCode::OK),
+            ("DeviceId=web-2".to_owned(), StatusCode::UNAUTHORIZED),
+            (format!("UserId={stranger}"), StatusCode::FORBIDDEN),
+        ] {
+            let found = status(format!("{uri}&{extra}")).await;
+            assert_eq!(found, expected, "{path} with {extra}");
+        }
+        for token in ["", "&ApiKey=", "&ApiKey=0123"] {
+            let found = status(format!("{path}?{query}{token}")).await;
+            assert_eq!(found, StatusCode::UNAUTHORIZED, "{path} with {token}");
+        }
+    }
+    for path in [
+        format!("/Items/{item}/PlaybackInfo"),
+        format!("/Items/{item}"),
+        "/Users/Me".to_owned(),
+        "/Playback/BitrateTest".to_owned(),
+    ] {
+        let found = status(format!("{path}?{token}")).await;
+        assert_eq!(found, StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_burned_in_transcode_uses_the_codec_of_the_usable_encoder() {
     let client = Client::new().await;
     let movie = ItemKey::Movie(ARRIVAL);
