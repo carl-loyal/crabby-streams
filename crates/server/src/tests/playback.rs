@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
-use axum::http::{Request, StatusCode, header};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use crabby_meta::{ItemKey, Mapping};
 use crabby_pipeline::{Sink, Upstream};
@@ -1178,15 +1178,80 @@ async fn a_media_url_works_with_only_the_token() {
             let found = status(format!("{path}?{query}{token}")).await;
             assert_eq!(found, StatusCode::UNAUTHORIZED, "{path} with {token}");
         }
+        for (device, expected) in [
+            ("web-1", StatusCode::OK),
+            ("web-2", StatusCode::UNAUTHORIZED),
+        ] {
+            let request = Request::get(uri.clone())
+                .header(header::AUTHORIZATION, web_header(&client.token, device))
+                .body(Body::empty())
+                .expect("a request");
+            let found = client.harness.send(request).await.status();
+            assert_eq!(found, expected, "{path} with the header of {device}");
+        }
     }
-    for path in [
-        format!("/Items/{item}/PlaybackInfo"),
-        format!("/Items/{item}"),
-        "/Users/Me".to_owned(),
-        "/Playback/BitrateTest".to_owned(),
-    ] {
-        let found = status(format!("{path}?{token}")).await;
-        assert_eq!(found, StatusCode::UNAUTHORIZED, "{path}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_other_route_refuses_a_token_without_a_device() {
+    let client = Client::new().await;
+    let item = id(ItemKey::Movie(ARRIVAL));
+    let read = [
+        "/DisplayPreferences/usersettings",
+        "/Genres",
+        "/Genres/Drama",
+        "/Items",
+        "/Items/ITEM",
+        "/Items/ITEM/Images",
+        "/Items/ITEM/PlaybackInfo",
+        "/Items/ITEM/Similar",
+        "/Items/Latest",
+        "/MediaSegments/ITEM",
+        "/Movies/Recommendations",
+        "/Persons",
+        "/Persons/ITEM",
+        "/Playback/BitrateTest",
+        "/Search/Hints",
+        "/Shows/ITEM/Episodes",
+        "/Shows/ITEM/Seasons",
+        "/Shows/NextUp",
+        "/System/Info",
+        "/UserItems/ITEM/UserData",
+        "/UserItems/Resume",
+        "/Users/ITEM",
+        "/Users/Me",
+        "/UserViews",
+    ]
+    .map(|path| (Method::GET, path));
+    let sent = [
+        "/DisplayPreferences/usersettings",
+        "/Items/ITEM/PlaybackInfo",
+        "/QuickConnect/Authorize",
+        "/Sessions/Playing",
+        "/Sessions/Playing/Ping",
+        "/Sessions/Playing/Progress",
+        "/Sessions/Playing/Stopped",
+        "/UserFavoriteItems/ITEM",
+        "/UserItems/ITEM/UserData",
+        "/UserPlayedItems/ITEM",
+    ]
+    .map(|path| (Method::POST, path));
+    let removed = [
+        "/UserFavoriteItems/ITEM",
+        "/UserPlayedItems/ITEM",
+        "/Videos/ActiveEncodings",
+    ]
+    .map(|path| (Method::DELETE, path));
+    for (method, path) in read.into_iter().chain(sent).chain(removed) {
+        let uri = format!("{}?ApiKey={}", path.replace("ITEM", &item), client.token);
+        let request = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .expect("a request");
+        let found = client.harness.send(request).await.status();
+        assert_eq!(found, StatusCode::UNAUTHORIZED, "{method} {path}");
     }
 }
 
