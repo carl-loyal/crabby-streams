@@ -207,6 +207,13 @@ fn catalog(path: &str) -> Option<Value> {
                 json!([{"season_number": 1, "episode_count": 1, "name": "Season 1"}]);
             details
         }
+        "tv/301/season/1" => json!({
+            "season_number": 1,
+            "name": "Season 1",
+            "episodes": [
+                {"episode_number": 1, "name": "First", "air_date": "2021-04-01", "runtime": 24},
+            ],
+        }),
         "person/9" => json!({
             "id": PERSON,
             "name": "Pat Person",
