@@ -33,7 +33,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::media_cache::{Claim, MediaCache};
-use crate::picked;
+use crate::picked::{self, Standing};
 use crate::probes::{Probed, Probes};
 use crate::upstream::Later;
 pub use crate::upstream::Media;
@@ -540,7 +540,7 @@ type Merit = (bool, usize);
 #[derive(Clone)]
 struct Awaited {
     merit: Merit,
-    release: Option<Identity>,
+    release: Identity,
 }
 
 #[derive(Clone)]
@@ -557,6 +557,7 @@ pub struct Opened<M> {
     pub release: Found,
     rank: usize,
     awaited: Option<Awaited>,
+    waits_for: Mutex<Option<Identity>>,
     sure: bool,
     pub upstream: Arc<M>,
     pub spans: Arc<Spans>,
@@ -697,15 +698,18 @@ impl<M> Opened<M> {
     }
 
     fn awaited(&self) -> Option<Awaited> {
-        self.awaited
-            .clone()
-            .filter(|best| self.is_fallback() || best.merit >= self.merit())
+        let best = self.awaited.clone()?;
+        if !self.is_fallback() {
+            return Some(best).filter(|best| best.merit >= self.merit());
+        }
+        Some(Awaited {
+            release: self.waits_for().unwrap_or(best.release),
+            ..best
+        })
     }
 
-    fn awaits(&self, release: &Identity) -> bool {
-        self.awaited
-            .as_ref()
-            .is_some_and(|best| best.release.as_ref() == Some(release))
+    fn waits_for(&self) -> Option<Identity> {
+        lock(&self.waits_for).clone()
     }
 
     fn settle(&self, now: i64) {
@@ -2212,6 +2216,17 @@ fn merit(candidate: &Candidate) -> Merit {
     (candidate.release.format_score < 0, candidate.rank)
 }
 
+fn awaited(candidate: &Candidate) -> Awaited {
+    Awaited {
+        merit: merit(candidate),
+        release: candidate.release.identity.clone(),
+    }
+}
+
+fn best_of(awaited: impl IntoIterator<Item = Awaited>) -> Option<Awaited> {
+    awaited.into_iter().min_by_key(|best| best.merit)
+}
+
 fn ahead(candidate: &Candidate, opened: Merit) -> bool {
     !candidate.marked && merit(candidate) < opened
 }
@@ -2223,10 +2238,20 @@ struct Again<M> {
 
 impl<M> Again<M> {
     fn stays(&self, order: &Order, store: &Store, now: i64, sure: bool) -> String {
+        let best = order
+            .unsettled(&[])
+            .filter(|best| best.merit < self.limit)
+            .map(|best| best.release);
         if sure {
-            let outranked = order.unsettled(&[]).is_some_and(|best| best < self.limit);
-            self.opened.fallback.store(outranked, Ordering::Relaxed);
+            self.opened
+                .fallback
+                .store(best.is_some(), Ordering::Relaxed);
         }
+        let mut waits_for = lock(&self.opened.waits_for);
+        if sure || waits_for.is_none() {
+            *waits_for = best;
+        }
+        drop(waits_for);
         remember(store, &self.opened, now, sure);
         NO_BETTER.to_owned()
     }
@@ -2242,7 +2267,13 @@ fn remember<M>(store: &Store, opened: &Opened<M>, now: i64, sure: bool) {
         opened.fallback.store(true, Ordering::Relaxed);
         return;
     }
-    let waits = picked::save(store, key, taste, &opened.release, now, fallback);
+    let waits_for = opened.waits_for();
+    let standing = if fallback {
+        Standing::Fallback(waits_for.as_ref())
+    } else {
+        Standing::Chosen
+    };
+    let waits = picked::save(store, key, taste, &opened.release, now, standing);
     opened.fallback.store(waits, Ordering::Relaxed);
 }
 
@@ -2254,7 +2285,7 @@ struct Order {
     prepared: Vec<Identity>,
     attempts: usize,
     limit: Option<Merit>,
-    spared: Option<Merit>,
+    spared: Option<Awaited>,
     delayed: Option<Awaited>,
     preload: bool,
     patient: bool,
@@ -2373,15 +2404,11 @@ impl Order {
         self.prepared
             .retain(|identity| *identity != candidate.release.identity);
         if !settled {
-            let failed = merit(candidate);
-            self.spared = Some(self.spared.map_or(failed, |best| best.min(failed)));
-            let waited = !candidate.marked && !candidate.release.immediate;
-            if waited && self.delayed.as_ref().is_none_or(|best| failed < best.merit) {
-                self.delayed = Some(Awaited {
-                    merit: failed,
-                    release: Some(candidate.release.identity.clone()),
-                });
+            let failed = awaited(candidate);
+            if !candidate.marked && !candidate.release.immediate {
+                self.delayed = best_of(self.delayed.take().into_iter().chain([failed.clone()]));
             }
+            self.spared = best_of(self.spared.take().into_iter().chain([failed]));
         }
     }
 
@@ -2420,14 +2447,12 @@ impl Order {
             .min_by_key(|candidate| merit(candidate))
     }
 
-    fn release(&self, wanted: Merit, running: &[Running]) -> Option<Identity> {
-        self.unopened(running)
-            .find(|candidate| merit(candidate) == wanted)
-            .map(|candidate| candidate.release.identity.clone())
-    }
-
-    fn unsettled(&self, running: &[Running]) -> Option<Merit> {
-        self.unopened(running).map(merit).chain(self.spared).min()
+    fn unsettled(&self, running: &[Running]) -> Option<Awaited> {
+        best_of(
+            self.unopened(running)
+                .map(awaited)
+                .chain(self.spared.clone()),
+        )
     }
 
     fn held_back(&self) -> bool {
@@ -2478,7 +2503,7 @@ async fn open_release<R: Releases>(
         preload,
     } = lineup;
     let searched = matches!(pick, Pick::Search(..));
-    let (ranked, carried, sure) = match pick {
+    let (ranked, carried, complete) = match pick {
         Pick::Search(query, title) => {
             let hits = releases.find(query, title, taste, now).await;
             timeline.mark("search");
@@ -2492,6 +2517,14 @@ async fn open_release<R: Releases>(
         }
         Pick::Known { releases, awaited } => (releases, awaited, false),
     };
+    let waited_for = again
+        .as_ref()
+        .and_then(|again| again.waits_for())
+        .or_else(|| picked::awaited(&marks.0, key, taste, now));
+    let seen = ranked
+        .iter()
+        .any(|known| Some(&known.release.identity) == waited_for.as_ref());
+    let sure = complete || (searched && seen);
     let candidates: Vec<Candidate> = ranked
         .into_iter()
         .map(|Ranked { rank, release }| Candidate {
@@ -2676,30 +2709,31 @@ async fn open_release<R: Releases>(
                 } = probed;
                 let reached = merit(&candidate);
                 let waiting = order.awaited(&running).filter(|_| searched);
+                let hoped = waiting.map(awaited);
                 let awaited = if again.is_some() {
                     order
                         .unsettled(&running)
-                        .filter(|best| *best < reached)
-                        .or(waiting.map(merit))
-                        .map(|best| Awaited {
-                            merit: best,
-                            release: order.release(best, &running),
-                        })
+                        .filter(|best| best.merit < reached)
+                        .or(hoped)
                 } else {
-                    let hoped = waiting.map(|waiting| Awaited {
-                        merit: merit(waiting),
-                        release: Some(waiting.release.identity.clone()),
-                    });
-                    [hoped, order.delayed.clone(), carried.clone()]
-                        .into_iter()
-                        .flatten()
-                        .min_by_key(|best| best.merit)
+                    best_of(
+                        [hoped, order.delayed.clone(), carried.clone()]
+                            .into_iter()
+                            .flatten(),
+                    )
                 };
-                let fallback = awaited.as_ref().is_some_and(|best| best.merit < reached);
-                let sure = sure
-                    || again
-                        .as_ref()
-                        .is_some_and(|again| again.opened.awaits(&candidate.release.identity));
+                let best = awaited
+                    .clone()
+                    .filter(|best| best.merit < reached)
+                    .map(|best| best.release);
+                let undecided =
+                    again.is_some() && !sure && !picked::ran_out(&marks.0, key, taste, now);
+                let fallback = best.is_some() || undecided;
+                let waits_for = if sure || !searched {
+                    best.or(waited_for)
+                } else {
+                    waited_for.or(best)
+                };
                 let noted = waiting
                     .filter(|waiting| merit(waiting) < reached)
                     .map(|waiting| waiting.release.clone());
@@ -2717,6 +2751,7 @@ async fn open_release<R: Releases>(
                     key,
                     rank: candidate.rank,
                     awaited,
+                    waits_for: Mutex::new(waits_for),
                     sure,
                     release: Found {
                         preparing: false,

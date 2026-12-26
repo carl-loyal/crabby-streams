@@ -16,13 +16,21 @@ const IMMEDIATE: &str = "immediate";
 const SCORE: &str = "score";
 const SAVED: &str = "saved";
 const WAITING: &str = "waiting";
+const AWAITED: &str = "awaited";
 const LIFETIME_SECONDS: i64 = 14 * 24 * 60 * 60;
 const PATIENCE_SECONDS: i64 = 24 * 60 * 60;
+
+#[derive(Clone, Copy)]
+pub enum Standing<'a> {
+    Chosen,
+    Fallback(Option<&'a Identity>),
+}
 
 pub struct Pick {
     pub found: Found,
     saved: i64,
     waiting: Option<i64>,
+    awaited: Option<Identity>,
 }
 
 impl Pick {
@@ -40,7 +48,16 @@ fn key(item: ItemKey, taste: Taste) -> String {
     ])
 }
 
-fn encoded(found: &Found, saved: i64, waiting: Option<i64>) -> Option<Vec<u8>> {
+fn identity(text: &str) -> Identity {
+    InfoHash::parse(text).map_or_else(|| Identity::Nzb(text.to_owned()), Identity::Torrent)
+}
+
+fn encoded(
+    found: &Found,
+    saved: i64,
+    waiting: Option<i64>,
+    awaited: Option<&Identity>,
+) -> Option<Vec<u8>> {
     let Identity::Torrent(hash) = &found.identity else {
         return None;
     };
@@ -55,6 +72,7 @@ fn encoded(found: &Found, saved: i64, waiting: Option<i64>) -> Option<Vec<u8>> {
         SCORE: found.format_score,
         SAVED: saved,
         WAITING: waiting,
+        AWAITED: awaited.map(Identity::text),
     }))
     .ok()
 }
@@ -87,6 +105,7 @@ fn decoded(data: &[u8]) -> Option<Pick> {
         found,
         saved: value.get(SAVED)?.as_i64()?,
         waiting: value.get(WAITING).and_then(Value::as_i64),
+        awaited: value.get(AWAITED).and_then(Value::as_str).map(identity),
     })
 }
 
@@ -112,15 +131,18 @@ pub fn save(
     taste: Taste,
     found: &Found,
     now: i64,
-    fallback: bool,
+    standing: Standing,
 ) -> bool {
     let known = load(store, item, taste);
     let waited = known.as_ref().is_some_and(|pick| pick.waiting.is_some());
     let kept = known.filter(|pick| pick.found.identity == found.identity && pick.valid(now));
     let saved = kept.as_ref().map_or(now, |pick| pick.saved);
     let since = kept.and_then(|pick| pick.waiting).unwrap_or(now);
-    let waiting = (fallback && patient(since, now)).then_some(since);
-    match encoded(found, saved, waiting) {
+    let (waiting, awaited) = match standing {
+        Standing::Fallback(awaited) if patient(since, now) => (Some(since), awaited),
+        _ => (None, None),
+    };
+    match encoded(found, saved, waiting, awaited) {
         Some(data) => {
             if let Err(error) = store.put_probe(&key(item, taste), data.into(), now) {
                 eprintln!("{}: a chosen release cannot be saved: {error}", crate::NAME);
@@ -133,9 +155,21 @@ pub fn save(
 }
 
 pub fn waits(store: &Store, item: ItemKey, taste: Taste, now: i64) -> bool {
+    waiting(store, item, taste, now).is_some()
+}
+
+pub fn awaited(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Identity> {
+    waiting(store, item, taste, now)?.awaited
+}
+
+fn waiting(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Pick> {
+    load(store, item, taste).filter(|pick| pick.waiting.is_some_and(|since| patient(since, now)))
+}
+
+pub fn ran_out(store: &Store, item: ItemKey, taste: Taste, now: i64) -> bool {
     load(store, item, taste)
         .and_then(|pick| pick.waiting)
-        .is_some_and(|since| patient(since, now))
+        .is_some_and(|since| !patient(since, now))
 }
 
 fn patient(since: i64, now: i64) -> bool {
