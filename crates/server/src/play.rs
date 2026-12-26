@@ -2736,8 +2736,9 @@ async fn open_release<R: Releases>(
                         .filter(|best| best.merit < reached)
                         .or(hoped)
                 } else {
+                    let missed = order.spared.clone().filter(|_| waited_for.is_some());
                     best_of(
-                        [hoped, order.delayed.clone(), carried.clone()]
+                        [hoped, order.delayed.clone(), carried.clone(), missed]
                             .into_iter()
                             .flatten(),
                     )
