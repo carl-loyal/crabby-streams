@@ -2535,7 +2535,7 @@ async fn open_release<R: Releases>(
             waits_for,
         } => (releases, awaited, waits_for, false),
     };
-    let waits = again.is_some() || known_wait.is_some();
+    let known_waits = known_wait.is_some();
     let waited_for = again
         .as_ref()
         .and_then(|again| again.waits_for())
@@ -2746,13 +2746,13 @@ async fn open_release<R: Releases>(
                     .clone()
                     .filter(|best| best.merit < reached)
                     .map(|best| best.release);
-                let undecided = waits && !sure && !picked::ran_out(&marks.0, key, taste, now);
-                let fallback = best.is_some() || undecided;
-                let waits_for = if sure {
-                    best.or(waited_for)
-                } else {
-                    waited_for.or(best)
-                };
+                let waited_out = picked::waited_out(&marks.0, key, taste, now);
+                let undecided = !sure && (known_waits || (again.is_some() && waited_out.is_none()));
+                let decided = searched
+                    && again.is_none()
+                    && waited_out.as_ref() == Some(&candidate.release.identity);
+                let fallback = !decided && (best.is_some() || undecided);
+                let waits_for = if sure { best } else { waited_for.or(best) };
                 let noted = waiting
                     .filter(|waiting| merit(waiting) < reached)
                     .map(|waiting| waiting.release.clone());
@@ -3197,9 +3197,6 @@ impl<R: Releases> Playback<R> {
             .open_as(meta, key, taste, now, Purpose::Continue)
             .await?;
         let (opened, streaming) = self.streaming((key, taste), opened, now);
-        if opened.is_fallback() && picked::ran_out(&self.store, key, taste, now) {
-            opened.claim();
-        }
         Ok((self.taken(opened, now), streaming))
     }
 
@@ -3327,8 +3324,14 @@ impl<R: Releases> Playback<R> {
         }
     }
 
+    fn waited_out(&self, opened: &Opened<R::Media>, now: i64) -> bool {
+        opened.is_fallback()
+            && picked::waited_out(&self.store, opened.key, opened.taste, now)
+                .is_some_and(|release| release == opened.release.identity)
+    }
+
     fn taken(&self, opened: Arc<Opened<R::Media>>, now: i64) -> Arc<Opened<R::Media>> {
-        if opened.claim() {
+        if opened.claim() && !self.waited_out(&opened, now) {
             remember(&self.store, &opened, now, opened.sure);
         }
         opened.settle(now);

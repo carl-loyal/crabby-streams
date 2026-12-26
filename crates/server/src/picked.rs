@@ -166,10 +166,10 @@ fn waiting(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Pick>
     load(store, item, taste).filter(|pick| pick.waiting.is_some_and(|since| patient(since, now)))
 }
 
-pub fn ran_out(store: &Store, item: ItemKey, taste: Taste, now: i64) -> bool {
+pub fn waited_out(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Identity> {
     load(store, item, taste)
-        .and_then(|pick| pick.waiting)
-        .is_some_and(|since| !patient(since, now))
+        .filter(|pick| pick.valid(now) && pick.waiting.is_some_and(|since| !patient(since, now)))
+        .map(|pick| pick.found.identity)
 }
 
 fn patient(since: i64, now: i64) -> bool {
