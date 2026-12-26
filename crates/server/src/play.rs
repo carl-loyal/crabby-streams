@@ -2524,7 +2524,7 @@ async fn open_release<R: Releases>(
     let seen = ranked
         .iter()
         .any(|known| Some(&known.release.identity) == waited_for.as_ref());
-    let sure = complete || (searched && seen);
+    let sure = complete || seen;
     let candidates: Vec<Candidate> = ranked
         .into_iter()
         .map(|Ranked { rank, release }| Candidate {

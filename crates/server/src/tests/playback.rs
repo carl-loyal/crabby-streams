@@ -211,6 +211,7 @@ pub struct Clips {
     busy_ahead: AtomicUsize,
     slow_better: AtomicBool,
     slow_working: AtomicBool,
+    busy_working: AtomicBool,
     better_reads: Mutex<std::collections::VecDeque<Failure>>,
     middle: AtomicBool,
     waiting_middle: AtomicBool,
@@ -473,7 +474,8 @@ impl Releases for Clips {
         }
         let busy = found.title == REFUSED
             || (found.title == BETTER && self.busy_better.load(Ordering::SeqCst))
-            || (found.title == MIDDLE && self.busy_middle.load(Ordering::SeqCst));
+            || (found.title == MIDDLE && self.busy_middle.load(Ordering::SeqCst))
+            || (found.title == WORKING && self.busy_working.load(Ordering::SeqCst));
         if busy {
             return Err(Refusal {
                 reason: "a busy service".to_owned(),
@@ -2280,6 +2282,10 @@ impl Client {
             .map(|pick| pick.found.title)
     }
 
+    fn waits(&self, movie: ItemKey) -> bool {
+        crate::picked::waits(&self.harness.store, movie, self.taste(), web::now())
+    }
+
     fn wait_since_yesterday(&self, movie: ItemKey) {
         let store = &self.harness.store;
         crate::picked::forget(store, movie, self.taste());
@@ -2699,6 +2705,24 @@ async fn a_release_that_was_awaited_before_a_better_one_does_not_end_the_wait() 
             assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_awaited_release_ends_the_wait_when_it_opens_in_place_of_the_fallback() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    client.harness.play.note(
+        &client.open_release(movie),
+        &crabby_pipeline::Error::Expired("a test".to_owned()),
+    );
+    releases.busy_working.store(true, Ordering::SeqCst);
+    releases.ready_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.streams(movie).await.release.title, BETTER);
+    assert!(!client.open_release(movie).is_fallback());
+    assert!(!client.waits(movie));
+    assert_eq!(releases.searched().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
