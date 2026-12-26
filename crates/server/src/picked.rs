@@ -97,7 +97,9 @@ pub fn fresh(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Fou
 }
 
 pub fn kept(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Found> {
-    usable(store, item, taste, now).map(|pick| pick.found)
+    usable(store, item, taste, now)
+        .filter(|pick| pick.waiting.is_none_or(|since| patient(since, now)))
+        .map(|pick| pick.found)
 }
 
 fn usable(store: &Store, item: ItemKey, taste: Taste, now: i64) -> Option<Pick> {

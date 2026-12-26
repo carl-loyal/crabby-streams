@@ -3244,6 +3244,21 @@ async fn a_stream_without_a_session_takes_the_waiting_release_again_after_a_rest
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_searches_again_after_a_restart_when_the_wait_ran_out() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    releases.ready_better.store(true, Ordering::SeqCst);
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.wait_since_yesterday(movie);
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+    assert_eq!(client.streams(movie).await.release.title, BETTER);
+    assert_eq!(releases.searched().len(), 1);
+    assert_eq!(asked(releases, WORKING), 0);
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_page_view_searches_again_after_a_restart_when_a_release_waits() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
