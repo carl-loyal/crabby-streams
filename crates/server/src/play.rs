@@ -579,6 +579,7 @@ pub struct Opened<M> {
     failed: AtomicBool,
     link_expires: Option<i64>,
     expired: AtomicBool,
+    unopened: AtomicBool,
     lease: Option<Lease>,
     used: AtomicI64,
     pub(crate) scripts: Flights<usize, Option<Arc<Script>>, String>,
@@ -2794,6 +2795,7 @@ async fn open_release<R: Releases>(
                     failed: AtomicBool::new(false),
                     link_expires,
                     expired: AtomicBool::new(false),
+                    unopened: AtomicBool::new(false),
                     lease,
                     used: AtomicI64::new(crate::web::now()),
                     scripts: Flights::new(MAX_SCRIPTS),
@@ -3238,19 +3240,10 @@ impl<R: Releases> Playback<R> {
 
     fn streamed_release(&self, key: OpenKey, now: i64) -> Option<Arc<Opened<R::Media>>> {
         let mut streamed = lock(&self.streamed);
-        streamed.retain(|_, item| item.usage.lasts(now));
+        streamed.retain(|_, item| {
+            item.usage.lasts(now) && !item.opened.unopened.load(Ordering::Relaxed)
+        });
         streamed.get(&key)?.held(now)
-    }
-
-    fn let_go(&self, lost: &Arc<Opened<R::Media>>) {
-        let key = (lost.key, lost.taste);
-        let mut streamed = lock(&self.streamed);
-        if streamed
-            .get(&key)
-            .is_some_and(|item| Arc::ptr_eq(&item.opened, lost))
-        {
-            streamed.remove(&key);
-        }
     }
 
     pub async fn resume(
@@ -3452,13 +3445,8 @@ impl<R: Releases> Playback<R> {
                     awaited: previous.awaited(),
                     waits_for: previous.fallback_wait(),
                 };
-                let opened = self
-                    .start_open(lineup, known, Some(Arc::clone(&previous)), now)
-                    .await;
-                if opened.is_err() && !preload {
-                    self.let_go(&previous);
-                }
-                let opened = self.checked(meta, opened?, now, purpose).await;
+                let opened = self.start_open(lineup, known, Some(previous), now).await?;
+                let opened = self.checked(meta, opened, now, purpose).await;
                 opened.touch(now);
                 return Ok(opened);
             }
@@ -3668,7 +3656,8 @@ impl<R: Releases> Playback<R> {
         now: i64,
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let flight_key = (lineup.key, lineup.taste);
-        let flights = if lineup.preload && !self.opening(flight_key, now) {
+        let preload = lineup.preload;
+        let flights = if preload && !self.opening(flight_key, now) {
             &self.preloaded
         } else {
             &self.opened
@@ -3676,10 +3665,15 @@ impl<R: Releases> Playback<R> {
         let work = open_release(self.stores(), lineup, pick, now, self.head_start, None);
         let store = Arc::clone(&self.store);
         let mut flight = flights.renew(flight_key, |opened| opened.usable(now), async move {
-            let opened = work.await?;
+            let opened = work.await;
             if let Some(previous) = &previous {
-                opened.follow(previous);
+                match &opened {
+                    Ok(opened) => opened.follow(previous),
+                    Err(_) if preload => {}
+                    Err(_) => previous.unopened.store(true, Ordering::Relaxed),
+                }
             }
+            let opened = opened?;
             remember(&store, &opened, now, opened.sure);
             Ok(opened)
         });

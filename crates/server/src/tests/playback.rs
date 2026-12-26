@@ -3487,6 +3487,30 @@ async fn an_item_opens_another_release_after_the_one_of_a_stream_did_not_open_ag
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_item_opens_another_release_after_the_client_of_a_stream_did_not_wait_for_the_error() {
+    for starts in [false, true] {
+        let client = Client::new().await;
+        let releases = &client.harness.releases;
+        let movie = ItemKey::Movie(ARRIVAL);
+        streams_the_choice_without_its_link(&client, movie).await;
+        releases.broken_better.store(true, Ordering::SeqCst);
+        releases.slow_better.store(true, Ordering::SeqCst);
+        let impatient = tokio::time::timeout(POLL_PAUSE, client.direct(movie)).await;
+        assert!(impatient.is_err());
+        if starts {
+            let (_, value) = client.info(movie, &direct_profile()).await;
+            assert_eq!(value["ErrorCode"], json!("NoCompatibleStream"));
+        }
+        assert!(eventually(|| client.marked(movie, BETTER_HASH)).await);
+        let opens = asked(releases, BETTER);
+        let next = streams_after_an_error(&client, movie).await;
+        assert_eq!(next.as_deref(), Some(WORKING));
+        assert_eq!(asked(releases, BETTER), opens);
+        assert_eq!(releases.searched().len(), 2);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_item_is_searched_again_after_no_release_opened_in_place_of_the_failed_one_of_a_stream()
 {
     let client = Client::new().await;
