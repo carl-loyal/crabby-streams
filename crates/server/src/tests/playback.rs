@@ -3235,6 +3235,18 @@ impl Client {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_gets_no_file_of_a_hidden_item() {
+    let client = Client::new().await;
+    let hidden = ItemKey::Episode {
+        show: ANIME_SHOW,
+        season: 1,
+        episode: 1,
+    };
+    assert_eq!(client.direct(hidden).await.status(), StatusCode::NOT_FOUND);
+    assert!(client.harness.releases.searched().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stream_without_a_session_keeps_its_file_when_a_new_playback_starts() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
@@ -4435,6 +4447,17 @@ async fn a_page_view_does_not_start_the_wait_of_the_fallback_that_it_opens() {
     assert_eq!(client.plays(movie).await, json!(MIDDLE));
     assert_eq!(releases.searched().len(), 2);
     assert_eq!(client.waits_with(movie).as_deref(), Some(MIDDLE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_view_saves_a_release_that_is_not_a_fallback() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    assert!(chosen(&client, movie).is_none());
+    let opened = client.preloaded(movie).await;
+    assert_eq!(opened.release.title, WORKING);
+    assert!(!opened.is_fallback());
+    assert_eq!(chosen(&client, movie).as_deref(), Some(WORKING));
 }
 
 #[tokio::test(flavor = "multi_thread")]
