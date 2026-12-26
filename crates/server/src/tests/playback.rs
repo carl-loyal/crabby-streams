@@ -2958,6 +2958,22 @@ async fn a_search_that_cannot_open_the_awaited_release_for_the_moment_keeps_the_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_search_in_which_the_awaited_release_is_slow_keeps_the_wait() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    client.open_release(movie).idle();
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.stuck_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.plays_and_rests(movie).await, json!(WORKING));
+    assert!(client.open_release(movie).is_fallback());
+    assert_eq!(client.waits_with(movie).as_deref(), Some(WORKING));
+    releases.stuck_better.store(false, Ordering::SeqCst);
+    takes_the_better_release_next(&client, movie).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_search_after_the_wait_ends_it_when_the_awaited_release_cannot_open_for_the_moment() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
