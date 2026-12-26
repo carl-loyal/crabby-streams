@@ -2813,6 +2813,52 @@ async fn the_awaited_release_ends_the_wait_when_it_opens_in_place_of_the_fallbac
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_release_after_a_failed_fallback_waits_for_a_release_that_the_search_did_not_see() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    client.open_release(movie).idle();
+    releases.better.store(false, Ordering::SeqCst);
+    releases.partial.store(true, Ordering::SeqCst);
+    releases.middle.store(true, Ordering::SeqCst);
+    assert_eq!(client.plays_and_rests(movie).await, json!(MIDDLE));
+    client
+        .harness
+        .play
+        .fail(&client.open_release(movie), "a test");
+    assert_eq!(client.plays_and_rests(movie).await, json!(WORKING));
+    assert!(client.open_release(movie).is_fallback());
+    assert!(chosen(&client, movie).is_none());
+    releases.better.store(true, Ordering::SeqCst);
+    releases.ready_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.plays_and_rests(movie).await, json!(BETTER));
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_after_a_restart_keeps_the_awaited_release() {
+    let client = Client::new().await;
+    let movie = ItemKey::Movie(ARRIVAL);
+    client.rested_fallback(movie).await;
+    let harness = &client.harness;
+    let releases = &harness.releases;
+    let restarted = Playback::new(Arc::clone(releases), Arc::clone(&harness.store));
+    let (streamed, streaming) = restarted
+        .open(&harness.meta, movie, client.taste(), web::now())
+        .await
+        .expect("an open");
+    assert_eq!(streamed.release.title, WORKING);
+    drop(streaming);
+    restarted.pause_streams(movie, client.taste());
+    streamed.rest();
+    releases.partial.store(true, Ordering::SeqCst);
+    releases.ready_better.store(true, Ordering::SeqCst);
+    assert_eq!(started(&restarted, &client, movie).await, BETTER);
+    assert_eq!(chosen(&client, movie).as_deref(), Some(BETTER));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stream_does_not_make_a_fallback_the_choice_when_its_wait_runs_out() {
     let client = Client::new().await;
     let releases = &client.harness.releases;

@@ -549,6 +549,7 @@ enum Pick {
     Known {
         releases: Vec<Ranked>,
         awaited: Option<Awaited>,
+        waits_for: Option<Identity>,
     },
 }
 
@@ -710,6 +711,10 @@ impl<M> Opened<M> {
 
     fn waits_for(&self) -> Option<Identity> {
         lock(&self.waits_for).clone()
+    }
+
+    fn fallback_wait(&self) -> Option<Identity> {
+        self.waits_for().filter(|_| self.is_fallback())
     }
 
     fn settle(&self, now: i64) {
@@ -2503,7 +2508,7 @@ async fn open_release<R: Releases>(
         preload,
     } = lineup;
     let searched = matches!(pick, Pick::Search(..));
-    let (ranked, carried, complete) = match pick {
+    let (ranked, carried, known_wait, complete) = match pick {
         Pick::Search(query, title) => {
             let hits = releases.find(query, title, taste, now).await;
             timeline.mark("search");
@@ -2513,13 +2518,19 @@ async fn open_release<R: Releases>(
                 .enumerate()
                 .map(|(rank, release)| Ranked { rank, release })
                 .collect();
-            (ranked, None, hits.complete)
+            (ranked, None, None, hits.complete)
         }
-        Pick::Known { releases, awaited } => (releases, awaited, false),
+        Pick::Known {
+            releases,
+            awaited,
+            waits_for,
+        } => (releases, awaited, waits_for, false),
     };
+    let waits = again.is_some() || known_wait.is_some();
     let waited_for = again
         .as_ref()
         .and_then(|again| again.waits_for())
+        .or(known_wait)
         .or_else(|| picked::awaited(&marks.0, key, taste, now));
     let seen = ranked
         .iter()
@@ -2726,10 +2737,9 @@ async fn open_release<R: Releases>(
                     .clone()
                     .filter(|best| best.merit < reached)
                     .map(|best| best.release);
-                let undecided =
-                    again.is_some() && !sure && !picked::ran_out(&marks.0, key, taste, now);
+                let undecided = waits && !sure && !picked::ran_out(&marks.0, key, taste, now);
                 let fallback = best.is_some() || undecided;
-                let waits_for = if sure || !searched {
+                let waits_for = if sure {
                     best.or(waited_for)
                 } else {
                     waited_for.or(best)
@@ -3279,6 +3289,7 @@ impl<R: Releases> Playback<R> {
         let known = Pick::Known {
             releases: vec![held.ranked()],
             awaited: None,
+            waits_for: None,
         };
         let open = open_release(
             self.stores(),
@@ -3418,6 +3429,7 @@ impl<R: Releases> Playback<R> {
                 let known = Pick::Known {
                     releases: previous.candidates.clone(),
                     awaited: previous.awaited(),
+                    waits_for: previous.fallback_wait(),
                 };
                 return self.start_open(lineup, known, None, now).await;
             }
@@ -3429,6 +3441,7 @@ impl<R: Releases> Playback<R> {
                 let known = Pick::Known {
                     releases: known,
                     awaited: previous.awaited(),
+                    waits_for: previous.fallback_wait(),
                 };
                 let opened = self
                     .start_open(lineup, known, Some(Arc::clone(&previous)), now)
@@ -3454,6 +3467,7 @@ impl<R: Releases> Playback<R> {
             let saved = Pick::Known {
                 releases: vec![Ranked::first(found)],
                 awaited: None,
+                waits_for: None,
             };
             match self.start_open(lineup.clone(), saved, None, now).await {
                 Ok(opened) => return Ok(opened),
@@ -3843,6 +3857,7 @@ impl<R: Releases> Playback<R> {
                     Pick::Known {
                         releases: known,
                         awaited: active.awaited(),
+                        waits_for: active.fallback_wait(),
                     },
                     now,
                     self.head_start,
