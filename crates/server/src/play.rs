@@ -945,7 +945,7 @@ pub struct Play<M> {
     init: Arc<watch::Sender<Option<Bytes>>>,
     fonts: PathBuf,
     used: AtomicI64,
-    seen: AtomicI64,
+    usage: Arc<Usage>,
     next_preloaded: AtomicBool,
 }
 
@@ -971,13 +971,21 @@ impl<M> Play<M> {
         LOST_RELEASE.to_owned()
     }
 
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
     pub fn stale(&self, now: i64) -> bool {
-        now.saturating_sub(self.seen.load(Ordering::Relaxed)) >= OPEN_LIFETIME_SECONDS
+        !self.usage.lasts(now)
+    }
+
+    pub fn streaming(&self) -> Streaming {
+        Streaming::new(&self.usage)
     }
 
     #[cfg(test)]
     pub fn leave(&self) {
-        self.seen.store(0, Ordering::Relaxed);
+        self.usage.last.store(0, Ordering::SeqCst);
     }
 
     fn burn(&self) -> Option<usize> {
@@ -1378,23 +1386,34 @@ impl<M> Sessions<M> {
 type OpenKey = (ItemKey, Taste);
 
 #[derive(Default)]
-struct Streamed {
+struct Usage {
     running: AtomicUsize,
-    ended: AtomicI64,
+    last: AtomicI64,
 }
 
-impl Streamed {
+impl Usage {
+    fn note(&self, now: i64) {
+        self.last.fetch_max(now, Ordering::SeqCst);
+    }
+
     fn lasts(&self, now: i64) -> bool {
         self.running.load(Ordering::SeqCst) > 0
-            || now.saturating_sub(self.ended.load(Ordering::SeqCst)) < OPEN_LIFETIME_SECONDS
+            || now.saturating_sub(self.last.load(Ordering::SeqCst)) < OPEN_LIFETIME_SECONDS
     }
 }
 
-pub struct Streaming(Arc<Streamed>);
+pub struct Streaming(Arc<Usage>);
+
+impl Streaming {
+    fn new(usage: &Arc<Usage>) -> Self {
+        usage.running.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(usage))
+    }
+}
 
 impl Drop for Streaming {
     fn drop(&mut self) {
-        self.0.ended.fetch_max(crate::web::now(), Ordering::SeqCst);
+        self.0.note(crate::web::now());
         self.0.running.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -1424,7 +1443,7 @@ pub struct Playback<R: Releases> {
     opened: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     preloaded: Flights<OpenKey, Arc<Opened<R::Media>>, String>,
     checks: Flights<CheckKey, Arc<Opened<R::Media>>, String>,
-    streamed: Mutex<HashMap<OpenKey, Arc<Streamed>>>,
+    streamed: Mutex<HashMap<OpenKey, Arc<Usage>>>,
     sessions: Mutex<Sessions<R::Media>>,
     transcoders: Transcoders,
     preloads: Arc<Semaphore>,
@@ -2899,7 +2918,7 @@ impl<R: Releases> Playback<R> {
     #[cfg(test)]
     pub fn pause_streams(&self, key: ItemKey, taste: Taste) {
         if let Some(item) = lock(&self.streamed).get(&(key, taste)) {
-            item.ended.store(0, Ordering::SeqCst);
+            item.last.store(0, Ordering::SeqCst);
         }
     }
 
@@ -3097,9 +3116,7 @@ impl<R: Releases> Playback<R> {
         if streamed.len() >= MAX_STREAMED_ITEMS {
             streamed.retain(|_, item| item.lasts(now));
         }
-        let item = Arc::clone(streamed.entry(key).or_default());
-        item.running.fetch_add(1, Ordering::SeqCst);
-        Streaming(item)
+        Streaming::new(streamed.entry(key).or_default())
     }
 
     fn streams(&self, key: OpenKey, now: i64) -> bool {
@@ -3132,7 +3149,7 @@ impl<R: Releases> Playback<R> {
             None => self.reopened(play, now).await?,
         };
         own.touch(now);
-        play.seen.fetch_max(now, Ordering::Relaxed);
+        play.usage.note(now);
         Ok(own)
     }
 
@@ -3143,7 +3160,11 @@ impl<R: Releases> Playback<R> {
     ) -> Result<Arc<Opened<R::Media>>, String> {
         let held = Arc::clone(&play.opened);
         if play.missed.load(Ordering::Relaxed) && self.marks.marked(held.key, &held.release, now) {
-            return Err(LOST_RELEASE.to_owned());
+            return Err(if play.stale(now) {
+                play.lose()
+            } else {
+                LOST_RELEASE.to_owned()
+            });
         }
         let known = Pick::Known {
             releases: vec![held.ranked()],
@@ -3771,7 +3792,10 @@ impl<R: Releases> Playback<R> {
             init: Arc::new(watch::Sender::new(None)),
             fonts: std::env::temp_dir().join(format!("{FONT_DIRECTORY_PREFIX}{}", request.id)),
             used: AtomicI64::new(crate::web::now()),
-            seen: AtomicI64::new(crate::web::now()),
+            usage: Arc::new(Usage {
+                running: AtomicUsize::new(0),
+                last: AtomicI64::new(crate::web::now()),
+            }),
             next_preloaded: AtomicBool::new(false),
         });
         let user = request.user;
@@ -3827,7 +3851,7 @@ impl<R: Releases> Playback<R> {
     }
 
     pub fn used(&self, play: &Play<R::Media>, now: i64) {
-        play.seen.fetch_max(now, Ordering::Relaxed);
+        play.usage.note(now);
         play.opened.touch(now);
         let active = play.active();
         if !Arc::ptr_eq(&active, &play.opened) {

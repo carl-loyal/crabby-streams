@@ -22,7 +22,7 @@ use crate::playback;
 use crate::web;
 
 type Media<B> = <<B as Backend>::Releases as crate::play::Releases>::Media;
-type Served<B> = (Arc<Opened<Media<B>>>, Option<Streaming>);
+type Served<B> = (Arc<Opened<Media<B>>>, Streaming);
 
 const SESSION_KEY: &str = "playsessionid";
 const PLAYLIST_TYPE: &str = "application/vnd.apple.mpegurl";
@@ -128,37 +128,39 @@ async fn opened<B: Backend>(
     let now = web::now();
     let query = web::query(uri);
     if let Some(play) = own_session(app, viewer, key, &query) {
-        if !play.opened.expired() {
-            return Ok((Arc::clone(&play.opened), None));
-        }
-        return Ok((resumed(app, &play, now).await?, None));
+        let opened = if play.opened.expired() {
+            resumed(app, &play, now).await?
+        } else {
+            Arc::clone(&play.opened)
+        };
+        return Ok((opened, play.streaming()));
     }
     if let Some(play) = app.play.latest(viewer.user.id, key) {
         if play.opened.fresh(now) {
             app.play.used(&play, now);
-            return Ok((Arc::clone(&play.opened), None));
+            return Ok((Arc::clone(&play.opened), play.streaming()));
         }
         match resumed(app, &play, now).await {
-            Ok(opened) => return Ok((opened, None)),
-            Err(status) if !play.stale(now) => return Err(status),
-            Err(_) => {}
+            Ok(opened) => return Ok((opened, play.streaming())),
+            Err(_) if play.is_lost() && play.stale(now) => {}
+            Err(status) => return Err(status),
         }
     }
     if !visible(app, viewer, key, now).await {
         return Err(StatusCode::NOT_FOUND);
     }
-    match app.play.open(&app.meta, key, viewer.taste(), now).await {
-        Ok((opened, streaming)) => Ok((opened, Some(streaming))),
-        Err(error) => {
+    app.play
+        .open(&app.meta, key, viewer.taste(), now)
+        .await
+        .map_err(|error| {
             eprintln!("{}: the item cannot be opened: {error}", crate::NAME);
-            Err(StatusCode::NOT_FOUND)
-        }
-    }
+            StatusCode::NOT_FOUND
+        })
 }
 
 struct Held<S> {
     feed: S,
-    _streaming: Option<Streaming>,
+    _streaming: Streaming,
 }
 
 impl<S: futures_core::Stream + Unpin> futures_core::Stream for Held<S> {

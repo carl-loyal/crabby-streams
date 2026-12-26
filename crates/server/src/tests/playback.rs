@@ -16,7 +16,9 @@ use crate::external::External;
 use crate::items::{TICKS_PER_SECOND, id};
 use crate::media_cache::MediaCache;
 use crate::play::checked;
-use crate::play::{Hits, Keep, Lease, Opening, Playback, Refusal, Releases, anilist, refused};
+use crate::play::{
+    Hits, Keep, Lease, Opening, Play, Playback, Refusal, Releases, anilist, refused,
+};
 use crate::probes::{Probed, Probes};
 use crate::web;
 use crabby_subtitles::{
@@ -5090,6 +5092,111 @@ async fn a_stream_without_a_session_id_passes_a_playback_that_lost_its_release_l
     assert_eq!(asked(releases, SPARE), 1);
     client.ping(&session).await;
     assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+}
+
+async fn unused_playback_of_the_better_release(client: &Client, movie: ItemKey) -> Arc<Play<Clip>> {
+    let releases = &client.harness.releases;
+    releases.better.store(true, Ordering::SeqCst);
+    releases.ready_better.store(true, Ordering::SeqCst);
+    releases.dubbed_better.store(true, Ordering::SeqCst);
+    let (session, source) = client.session(movie, &direct_profile()).await;
+    assert_eq!(source["Name"], json!(BETTER));
+    client.expire(&session);
+    let harness = &client.harness;
+    let play = harness
+        .play
+        .latest(harness.user.id, movie)
+        .expect("the session");
+    play.opened.idle();
+    play.leave();
+    play
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_id_does_not_pass_an_unused_playback_when_the_service_is_busy() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let play = unused_playback_of_the_better_release(&client, movie).await;
+    releases.busy_better.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+    }
+    assert!(play.stale(web::now()));
+    assert_eq!(asked(releases, WORKING), 0);
+    releases.busy_better.store(false, Ordering::SeqCst);
+    assert_eq!(data(client.direct(movie).await).await.len(), DUBBED.len());
+    assert!(!play.stale(web::now()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_id_passes_an_unused_playback_whose_release_is_dead() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    unused_playback_of_the_better_release(&client, movie).await;
+    releases.broken_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+    assert!(eventually(|| client.marked(movie, BETTER_HASH)).await);
+    for _ in 0..2 {
+        assert_eq!(data(client.direct(movie).await).await.len(), CLIP.len());
+    }
+    assert_eq!(asked(releases, BETTER), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unused_playback_that_a_stream_passed_does_not_get_its_release_back() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    let play = unused_playback_of_the_better_release(&client, movie).await;
+    releases.busy_better.store(true, Ordering::SeqCst);
+    assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+    give_mark(&client, movie, BETTER_HASH).await;
+    assert_eq!(data(client.direct(movie).await).await.len(), CLIP.len());
+    releases.busy_better.store(false, Ordering::SeqCst);
+    let without_mark = web::now() + MARK_SECONDS + 1;
+    assert!(
+        client
+            .harness
+            .play
+            .resume(&play, without_mark)
+            .await
+            .is_err()
+    );
+    assert_eq!(asked(releases, BETTER), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_session_id_does_not_pass_a_playback_that_still_sends_a_response() {
+    for with_session_id in [true, false] {
+        let client = Client::new().await;
+        let releases = &client.harness.releases;
+        releases.spare.store(true, Ordering::SeqCst);
+        let movie = ItemKey::Movie(ARRIVAL);
+        let (session, source) = client.session(movie, &direct_profile()).await;
+        assert_eq!(source["Name"], json!(WORKING));
+        let response = if with_session_id {
+            client.own_stream(movie, &session).await
+        } else {
+            client.direct(movie).await
+        };
+        assert_eq!(response.status(), StatusCode::OK);
+        let harness = &client.harness;
+        let play = harness
+            .play
+            .latest(harness.user.id, movie)
+            .expect("the session");
+        play.leave();
+        play.opened.idle();
+        harness.play.fail(&play.opened, "a test");
+        assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+        drop(response);
+        assert_eq!(client.direct(movie).await.status(), StatusCode::NOT_FOUND);
+        play.leave();
+        assert_eq!(client.direct(movie).await.status(), StatusCode::OK);
+        assert_eq!(client.open_release(movie).release.title, SPARE);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
