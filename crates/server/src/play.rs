@@ -2745,7 +2745,8 @@ async fn open_release<R: Releases>(
                 let best = awaited
                     .clone()
                     .filter(|best| best.merit < reached)
-                    .map(|best| best.release);
+                    .map(|best| best.release)
+                    .filter(|best| *best != candidate.release.identity);
                 let waited_out = picked::waited_out(&marks.0, key, taste, now);
                 let undecided = !sure && (known_waits || (again.is_some() && waited_out.is_none()));
                 let decided = searched

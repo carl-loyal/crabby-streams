@@ -2917,6 +2917,28 @@ async fn a_search_after_the_wait_makes_the_same_release_the_choice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_release_does_not_wait_for_itself() {
+    let client = Client::new().await;
+    let releases = &client.harness.releases;
+    let movie = ItemKey::Movie(ARRIVAL);
+    releases.middle.store(true, Ordering::SeqCst);
+    releases.waiting_middle.store(true, Ordering::SeqCst);
+    client.rested_fallback(movie).await;
+    releases.better.store(false, Ordering::SeqCst);
+    assert_eq!(client.plays_and_rests(movie).await, json!(WORKING));
+    client.harness.play.note(
+        &client.open_release(movie),
+        &crabby_pipeline::Error::Expired("a test".to_owned()),
+    );
+    releases.busy_working.store(true, Ordering::SeqCst);
+    releases.broken_better.store(true, Ordering::SeqCst);
+    releases.waiting_middle.store(false, Ordering::SeqCst);
+    assert_eq!(client.streams(movie).await.release.title, MIDDLE);
+    assert!(!client.open_release(movie).is_fallback());
+    assert!(!client.waits(movie));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stream_starts_the_wait_of_a_fallback() {
     let client = Client::new().await;
     let releases = &client.harness.releases;
